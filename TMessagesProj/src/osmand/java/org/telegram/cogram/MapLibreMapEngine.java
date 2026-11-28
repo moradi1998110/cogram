@@ -633,6 +633,19 @@ final class MapLibreMapEngine implements MapEngine {
     private static final String ALTERNATIVE_SOURCE = "phogram-route-alternatives";
     private static final String ALTERNATIVE_CASING = "phogram-route-alternatives-casing";
     private static final String ALTERNATIVE_LINE = "phogram-route-alternatives-line";
+    /**
+     * While driving, the chosen route is drawn as two lines: the near one from the driver to a cut some way ahead,
+     * redrawn with each position, and the far one from the cut on, redrawn only once the driver nears the cut. Redrawing
+     * all of a long trip's line every second kept the phone busy, and hot, for nothing.
+     */
+    private static final String ROUTE_FAR_SOURCE = "phogram-route-far";
+    private static final String ROUTE_FAR_CASING = "phogram-route-far-casing";
+    private static final String ROUTE_FAR_LINE = "phogram-route-far-line";
+    private static final float FAR_CUT_AHEAD_METERS = 1000;
+    /** Closer to the cut than this, it moves ahead again. */
+    private static final float FAR_CUT_NEAR_METERS = 200;
+    /** While driving the map moves all the time; 30 frames a second look as smooth in a car and spare the phone. */
+    private static final int NAVIGATION_MAX_FPS = 30;
     private final List<Route> shownRoutes = new ArrayList<>();
     private int chosenRoute;
     private boolean avoidMotorways;
@@ -905,16 +918,62 @@ final class MapLibreMapEngine implements MapEngine {
 
     /**
      * A route's line with its color, its place in the list and its time, which the labels on the map show. The route
-     * being driven starts at the driver.
+     * being driven starts at the driver and, once cut, ends at the cut.
      */
     private Feature lineOf(Route route) {
-        final List<Point> points = new ArrayList<>(route.points.size());
-        int from = 0;
-        if (navigator != null && aheadOf == navigator && navigator.route == route) {
-            from = Math.min(aheadSegment + 1, route.points.size() - 1);
-            points.add(Point.fromLngLat(aheadStart[1], aheadStart[0]));
+        if (!isDriven(route)) {
+            return routeFeature(route, null, 0, route.points.size() - 1);
         }
-        for (int i = from; i < route.points.size(); i++) {
+        final int from = Math.min(aheadSegment + 1, route.points.size() - 1);
+        final int cut = farFrom(route);
+        return routeFeature(route, aheadStart, from, cut < 0 ? route.points.size() - 1 : cut);
+    }
+
+    /** The far part of the route being driven, from the cut to the end; none before it is cut or near its end. */
+    private FeatureCollection farLines(Route route) {
+        final int cut = route == null ? -1 : farFrom(route);
+        return FeatureCollection.fromFeatures(cut < 0 ? new Feature[0]
+                : new Feature[] { routeFeature(route, null, cut, route.points.size() - 1) });
+    }
+
+    private boolean isDriven(Route route) {
+        return navigator != null && aheadOf == navigator && navigator.route == route;
+    }
+
+    /** Where the far line starts, when it is ahead of the near line's start and leaves it two points or more. */
+    private int farFrom(Route route) {
+        if (!isDriven(route)) return -1;
+        final int from = Math.min(aheadSegment + 1, route.points.size() - 1);
+        return farCut > from && farCut < route.points.size() - 1 ? farCut : -1;
+    }
+
+    /**
+     * Moves the cut ahead once the driver nears it, or starts it on a new route: FAR_CUT_AHEAD_METERS along the road
+     * from the driver. Returns whether it moved, so the far line is redrawn only then.
+     */
+    private boolean moveFarCut(Route route) {
+        final int last = route.points.size() - 1;
+        if (last < 1) {
+            farCut = -1;
+            return false;
+        }
+        final int segment = Math.max(0, Math.min(aheadSegment, last));
+        final float here = route.along[segment];
+        if (farCut > segment && farCut <= last && route.along[farCut] - here >= FAR_CUT_NEAR_METERS) return false;
+        int cut = Math.min(segment + 1, last);
+        while (cut < last && route.along[cut] - here < FAR_CUT_AHEAD_METERS) cut++;
+        final boolean moved = cut != farCut;
+        farCut = cut;
+        return moved;
+    }
+
+    /** The points from index from to index to of a route's line, after start when it is given. */
+    private static Feature routeFeature(Route route, double[] start, int from, int to) {
+        final List<Point> points = new ArrayList<>(Math.max(0, to - from + 2));
+        if (start != null) {
+            points.add(Point.fromLngLat(start[1], start[0]));
+        }
+        for (int i = from; i <= to; i++) {
             final double[] point = route.points.get(i);
             points.add(Point.fromLngLat(point[1], point[0]));
         }
@@ -942,6 +1001,7 @@ final class MapLibreMapEngine implements MapEngine {
         }
         final FeatureCollection chosenLines = FeatureCollection.fromFeatures(chosen == null ? new Feature[0] : new Feature[] { chosen });
         final FeatureCollection alternativeLines = FeatureCollection.fromFeatures(alternatives);
+        final FeatureCollection farLines = farLines(chosenRoute < shownRoutes.size() ? shownRoutes.get(chosenRoute) : null);
         GeoJsonSource source = style.getSourceAs(ROUTE_SOURCE);
         GeoJsonSource alternativeSource = style.getSourceAs(ALTERNATIVE_SOURCE);
         if (source == null || alternativeSource == null) {
@@ -949,6 +1009,7 @@ final class MapLibreMapEngine implements MapEngine {
             source = new GeoJsonSource(ROUTE_SOURCE, chosenLines);
             style.addSource(alternativeSource);
             style.addSource(source);
+            style.addSource(new GeoJsonSource(ROUTE_FAR_SOURCE, farLines));
             final Expression color = Expression.get("color");
             final LineLayer alternativeCasing = new LineLayer(ALTERNATIVE_CASING, ALTERNATIVE_SOURCE).withProperties(
                     PropertyFactory.lineColor(0xFFFFFFFF), PropertyFactory.lineWidth(8f),
@@ -956,12 +1017,8 @@ final class MapLibreMapEngine implements MapEngine {
             final LineLayer alternativeLine = new LineLayer(ALTERNATIVE_LINE, ALTERNATIVE_SOURCE).withProperties(
                     PropertyFactory.lineColor(color), PropertyFactory.lineWidth(5f), PropertyFactory.lineOpacity(0.6f),
                     PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND));
-            final LineLayer casing = new LineLayer(ROUTE_CASING, ROUTE_SOURCE).withProperties(
-                    PropertyFactory.lineColor(0xFFFFFFFF), PropertyFactory.lineWidth(10f),
-                    PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND));
-            final LineLayer line = new LineLayer(ROUTE_LINE, ROUTE_SOURCE).withProperties(
-                    PropertyFactory.lineColor(color), PropertyFactory.lineWidth(6.5f),
-                    PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND));
+            final LineLayer casing = routeCasing(ROUTE_CASING, ROUTE_SOURCE);
+            final LineLayer line = routeLine(ROUTE_LINE, ROUTE_SOURCE, color);
             // Each route's time in the middle of its line, in its color on a white halo, as the bubbles of map apps.
             final SymbolLayer alternativeLabels = labels(ALTERNATIVE_LABELS, ALTERNATIVE_SOURCE, color);
             final SymbolLayer labels = labels(ROUTE_LABELS, ROUTE_SOURCE, color);
@@ -973,11 +1030,15 @@ final class MapLibreMapEngine implements MapEngine {
             style.addLayerAbove(alternativeLine, ALTERNATIVE_CASING);
             style.addLayerAbove(casing, ALTERNATIVE_LINE);
             style.addLayerAbove(line, ROUTE_CASING);
+            // The far line looks as the near one, both casings under both lines, so the two meet without a seam.
+            style.addLayerBelow(routeCasing(ROUTE_FAR_CASING, ROUTE_FAR_SOURCE), ROUTE_CASING);
+            style.addLayerBelow(routeLine(ROUTE_FAR_LINE, ROUTE_FAR_SOURCE, color), ROUTE_LINE);
             style.addLayer(alternativeLabels);
             style.addLayer(labels);
         } else {
             source.setGeoJson(chosenLines);
             alternativeSource.setGeoJson(alternativeLines);
+            setSource(ROUTE_FAR_SOURCE, farLines);
         }
         drawLinks();
         final boolean navigating = navigator != null;
@@ -986,6 +1047,18 @@ final class MapLibreMapEngine implements MapEngine {
         // While driving, the strip at the top tells the time; the labels would only cover the road.
         if (chosenLabels != null) chosenLabels.setProperties(PropertyFactory.visibility(navigating ? Property.NONE : Property.VISIBLE));
         if (otherLabels != null) otherLabels.setProperties(PropertyFactory.visibility(navigating ? Property.NONE : Property.VISIBLE));
+    }
+
+    private static LineLayer routeCasing(String id, String source) {
+        return new LineLayer(id, source).withProperties(
+                PropertyFactory.lineColor(0xFFFFFFFF), PropertyFactory.lineWidth(10f),
+                PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND));
+    }
+
+    private static LineLayer routeLine(String id, String source, Expression color) {
+        return new LineLayer(id, source).withProperties(
+                PropertyFactory.lineColor(color), PropertyFactory.lineWidth(6.5f),
+                PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND));
     }
 
     private static SymbolLayer labels(String id, String source, Expression color) {
@@ -1633,6 +1706,7 @@ final class MapLibreMapEngine implements MapEngine {
         smoothSpeed = -1;
         navigator = new RouteNavigator(route);
         navigationListener = listener;
+        view.setMaximumFps(NAVIGATION_MAX_FPS);
         shownRoutes.clear();
         shownRoutes.add(route);
         chosenRoute = 0;
@@ -1672,20 +1746,27 @@ final class MapLibreMapEngine implements MapEngine {
     private RouteNavigator aheadOf;
     private int aheadSegment;
     private double[] aheadStart;
+    /** The point the far line starts at, on aheadOf's route; -1 before it is cut. */
+    private int farCut = -1;
 
     /**
      * While driving, only the way ahead is drawn, as in Waze: the line starts at the driver's point on the route. (A
      * gradient along the line cut it in steps of 1/256 of the route, some 200 m on a long trip.)
      */
     private void showAhead(RouteNavigator current, NavigationState state, Location real) {
+        if (aheadOf != current) {
+            farCut = -1;
+        }
         aheadOf = current;
         aheadSegment = current.pointIndex();
         aheadStart = new double[] { state.onRouteLatitude, state.onRouteLongitude };
         final double[] here = new double[] { real.getLatitude(), real.getLongitude() };
         joinFrom = state.toRoad > 0 ? here : null;
         finishFrom = state.toDestination > 0 ? here : null;
-        final GeoJsonSource source = style == null ? null : style.getSourceAs(ROUTE_SOURCE);
-        if (source != null) source.setGeoJson(FeatureCollection.fromFeatures(new Feature[] { lineOf(current.route) }));
+        if (moveFarCut(current.route)) {
+            setSource(ROUTE_FAR_SOURCE, farLines(current.route));
+        }
+        setSource(ROUTE_SOURCE, FeatureCollection.fromFeatures(new Feature[] { lineOf(current.route) }));
         drawLinks();
     }
 
@@ -1845,8 +1926,11 @@ final class MapLibreMapEngine implements MapEngine {
         if (navigator == null) return;
         navigator = null;
         navigationListener = null;
+        // MapLibre has no way back to no limit (it ignores 0); a rate above any screen's is none.
+        view.setMaximumFps(Integer.MAX_VALUE);
         rerouting = false;
         aheadOf = null;
+        farCut = -1;
         joinFrom = null;
         finishFrom = null;
         drawRoute();
