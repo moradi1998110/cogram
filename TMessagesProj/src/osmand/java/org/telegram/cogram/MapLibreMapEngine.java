@@ -1170,6 +1170,9 @@ final class MapLibreMapEngine implements MapEngine {
         for (int type = Warning.TRAFFIC_LIGHTS; type <= Warning.PEDESTRIANS; type++) {
             target.addImage("phogram-warning-" + type, MapKinds.warningImage(type));
         }
+        for (int type = 0; type < RoadReports.COUNT; type++) {
+            target.addImage("phogram-report-" + type, MapKinds.reportImage(type));
+        }
         for (int kind = KIND_OTHER; kind <= KIND_PIN; kind++) {
             target.addImage("phogram-pin-" + kind, MapKinds.pinImage(kind));
         }
@@ -1298,7 +1301,21 @@ final class MapLibreMapEngine implements MapEngine {
                 features.add(feature);
             }
         }
+        for (Report report : reports) {
+            final Feature feature = Feature.fromGeometry(Point.fromLngLat(report.longitude, report.latitude));
+            feature.addStringProperty("icon", "phogram-report-" + report.type);
+            features.add(feature);
+        }
         return FeatureCollection.fromFeatures(features);
+    }
+
+    private final List<Report> reports = new ArrayList<>();
+
+    @Override
+    public void showReports(List<Report> list) {
+        reports.clear();
+        if (list != null) reports.addAll(list);
+        setSource(WARNINGS_SOURCE, warningFeatures());
     }
 
     /** Takes the signs and the weather just passed off the map, redrawing only when one more is behind. */

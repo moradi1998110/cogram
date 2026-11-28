@@ -343,6 +343,25 @@ public interface MapEngine {
         }
     }
 
+    /** Something a driver reported on the road: its kind (RoadReports), the detail picked (-1 none) and where. */
+    final class Report {
+        public final int type;
+        public final int detail;
+        public final double latitude;
+        public final double longitude;
+
+        public Report(int type, int detail, double latitude, double longitude) {
+            this.type = type;
+            this.detail = detail;
+            this.latitude = latitude;
+            this.longitude = longitude;
+        }
+    }
+
+    /** Shows the reports on the map beside the road's signs; an empty list clears them. */
+    default void showReports(java.util.List<Report> reports) {
+    }
+
     /** A place near the route: how far ahead along the route it is, in meters. */
     final class AlongPlace {
         public final Place place;

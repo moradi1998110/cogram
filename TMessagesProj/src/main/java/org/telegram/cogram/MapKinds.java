@@ -639,11 +639,7 @@ final class MapKinds {
             final float r = size / 2f;
             final boolean over = limit > 0 && speed > limit + 2;
             final boolean dark = Theme.isCurrentThemeDark();
-            final int surface = Theme.getColor(Theme.key_windowBackgroundWhite) | 0xFF000000;
-            // On the dark map the gauge is a step lighter than the map, with a soft shadow, so it stands out.
-            fill.setColor(dark ? ColorUtils.blendARGB(surface, 0xFFFFFFFF, 0.10f) : 0xFFFFFFFF);
-            fill.setShadowLayer(dp(3), 0, dp(1), dark ? 0x80000000 : 0x40000000);
-            canvas.drawCircle(r, r, r - dp(4), fill);
+            drawDisc(canvas, fill, r);
             final float stroke = dp(5);
             ring.setStrokeWidth(stroke);
             arc.set(stroke + dp(4), stroke + dp(4), size - stroke - dp(4), size - stroke - dp(4));
@@ -693,6 +689,76 @@ final class MapKinds {
             unit.setColor(ColorUtils.setAlphaComponent(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText), 0xA0));
             canvas.drawText(org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.PhogramNavKmh), r, r + size * 0.3f, unit);
         }
+    }
+
+    /** The gauges' disc: on the dark map a step lighter than the map, with a soft shadow, so it stands out. */
+    private static void drawDisc(android.graphics.Canvas canvas, Paint fill, float r) {
+        final boolean dark = Theme.isCurrentThemeDark();
+        final int surface = Theme.getColor(Theme.key_windowBackgroundWhite) | 0xFF000000;
+        fill.setColor(dark ? ColorUtils.blendARGB(surface, 0xFFFFFFFF, 0.10f) : 0xFFFFFFFF);
+        fill.setShadowLayer(dp(3), 0, dp(1), dark ? 0x80000000 : 0x40000000);
+        canvas.drawCircle(r, r, r - dp(4), fill);
+    }
+
+    private static final int REPORT_YELLOW = 0xFFFFB300;
+    private static final int REPORT_YELLOW_DARK = 0xFFFFC400;
+
+    /** The report button: the speed gauge's disc with a yellow warning triangle, Telegram's red mark in it. */
+    static final class ReportView extends View {
+
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Path triangle = new android.graphics.Path();
+
+        ReportView(Context context) {
+            super(context);
+            // The disc's shadow is a paint shadow, which needs a software layer.
+            setLayerType(LAYER_TYPE_SOFTWARE, null);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setPathEffect(new android.graphics.CornerPathEffect(dp(3)));
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            final float r = Math.min(w, h) / 2f;
+            triangle.reset();
+            triangle.moveTo(r, r * 0.52f);
+            triangle.lineTo(r * 1.50f, r * 1.38f);
+            triangle.lineTo(r * 0.50f, r * 1.38f);
+            triangle.close();
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas canvas) {
+            final float r = Math.min(getWidth(), getHeight()) / 2f;
+            final boolean dark = Theme.isCurrentThemeDark();
+            drawDisc(canvas, fill, r);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(5));
+            paint.setColor(dark ? REPORT_YELLOW_DARK : REPORT_YELLOW);
+            canvas.drawPath(triangle, paint);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(dark ? 0xFFFF5A52 : 0xFFE53935);
+            final float w = r * 0.09f;
+            canvas.drawRoundRect(r - w, r * 0.84f, r + w, r * 1.12f, w, w, paint);
+            canvas.drawCircle(r, r * 1.24f, w * 1.05f, paint);
+        }
+    }
+
+    /** A report on the map: its emoji on white in the report button's yellow ring. */
+    static android.graphics.Bitmap reportImage(int type) {
+        final int size = dp(34);
+        final float c = size / 2f;
+        final android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888);
+        final android.graphics.Canvas canvas = new android.graphics.Canvas(bitmap);
+        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(REPORT_YELLOW);
+        canvas.drawCircle(c, c, c, paint);
+        paint.setColor(0xFFFFFFFF);
+        canvas.drawCircle(c, c, c - dp(3), paint);
+        drawEmoji(canvas, RoadReports.emoji(type), c, c, size * 0.56f);
+        return bitmap;
     }
 
     /** A speed limit sign: the number on white in a red ring. */
