@@ -378,18 +378,23 @@ public interface MapEngine {
     default void showOverview() {
     }
 
-    /** A weather bubble on the route: its image, drawn with its tail at the point, and its rank (0 shows first). */
+    /**
+     * A weather bubble on the route: its image, drawn with its tail at the point, its rank (0 shows first), and its
+     * meters from the route's start, so it goes once the driver has passed it.
+     */
     final class WeatherMark {
         public final double latitude;
         public final double longitude;
         public final android.graphics.Bitmap image;
         public final int order;
+        public final float along;
 
-        public WeatherMark(double latitude, double longitude, android.graphics.Bitmap image, int order) {
+        public WeatherMark(double latitude, double longitude, android.graphics.Bitmap image, int order, float along) {
             this.latitude = latitude;
             this.longitude = longitude;
             this.image = image;
             this.order = order;
+            this.along = along;
         }
     }
 

@@ -1029,7 +1029,7 @@ final class MapsRouteUi {
                 final String when = LocaleController.formatString(R.string.PhogramWeatherAt,
                         LocaleController.getInstance().getFormatterDay().format(p.time));
                 final int order = p.level >= RouteWeather.LEVEL_DANGER ? 0 : p.level == RouteWeather.LEVEL_CAUTION ? 100 : 1000 + calm++;
-                marks.add(new MapEngine.WeatherMark(p.latitude, p.longitude, MapKinds.weatherBubble(RouteWeather.headline(p), when, p.level), order));
+                marks.add(new MapEngine.WeatherMark(p.latitude, p.longitude, MapKinds.weatherBubble(RouteWeather.headline(p), when, p.level), order, p.along));
             }
             engine.showWeather(marks);
         }
