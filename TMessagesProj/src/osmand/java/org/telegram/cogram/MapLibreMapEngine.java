@@ -109,6 +109,11 @@ final class MapLibreMapEngine implements MapEngine {
                 .foregroundLoadColor(Theme.getColor(Theme.key_windowBackgroundGray));
         view = new MapView(context, options);
         view.onCreate(null);
+        // The arrow's place depends on the map's height: moved into the small window and back, the map is laid out
+        // at its new size only after the page has asked for the anchor, so it is placed again then.
+        view.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (bottom - top != oldBottom - oldTop) applyDriverPadding();
+        });
         MapData.addListener(mapDataChanged);
         org.telegram.messenger.NotificationCenter.getGlobalInstance().addObserver(themeChanged, org.telegram.messenger.NotificationCenter.didSetNewTheme);
         MapData.refreshCatalog();
@@ -1256,23 +1261,60 @@ final class MapLibreMapEngine implements MapEngine {
         ensureRoadLayers();
         if (style == null || style.getSource(MANEUVER_SOURCE) == null) return;
         shownManeuver = -2;
-        final RouteNavigator current = navigator;
-        final List<Feature> warnings = new ArrayList<>();
-        if (current != null) {
-            for (Warning warning : current.route.warnings) {
-                final Feature feature = Feature.fromGeometry(Point.fromLngLat(warning.longitude, warning.latitude));
-                feature.addStringProperty("icon", "phogram-warning-" + warning.type);
-                warnings.add(feature);
-            }
-        } else {
+        if (navigator == null) {
             setSource(MANEUVER_SOURCE, FeatureCollection.fromFeatures(new Feature[0]));
             setSource(MANEUVER_HEAD_SOURCE, FeatureCollection.fromFeatures(new Feature[0]));
             setSource(NAMES_SOURCE, FeatureCollection.fromFeatures(new Feature[0]));
             alongPlaces.clear();
         }
-        setSource(WARNINGS_SOURCE, FeatureCollection.fromFeatures(warnings));
+        setSource(WARNINGS_SOURCE, warningFeatures());
         drawAlong();
         drawWeather();
+    }
+
+    /** Farther behind the driver than this, a mark on the route has been passed and leaves the map. */
+    private static final float BEHIND_METERS = 50;
+    /** How many of the route's signs and weather bubbles were behind the driver when last drawn. */
+    private int passedWarnings;
+    private int passedWeather;
+
+    private boolean passed(float along) {
+        return navigator != null && along < travelled - BEHIND_METERS;
+    }
+
+    /** The road signs still ahead of the driver. */
+    private FeatureCollection warningFeatures() {
+        final List<Feature> features = new ArrayList<>();
+        final RouteNavigator current = navigator;
+        passedWarnings = 0;
+        if (current != null) {
+            for (Warning warning : current.route.warnings) {
+                if (passed(warning.distance)) {
+                    passedWarnings++;
+                    continue;
+                }
+                final Feature feature = Feature.fromGeometry(Point.fromLngLat(warning.longitude, warning.latitude));
+                feature.addStringProperty("icon", "phogram-warning-" + warning.type);
+                features.add(feature);
+            }
+        }
+        return FeatureCollection.fromFeatures(features);
+    }
+
+    /** Takes the signs and the weather just passed off the map, redrawing only when one more is behind. */
+    private void hidePassedMarks() {
+        final RouteNavigator current = navigator;
+        if (current == null) return;
+        int warnings = 0;
+        for (Warning warning : current.route.warnings) {
+            if (passed(warning.distance)) warnings++;
+        }
+        if (warnings != passedWarnings) setSource(WARNINGS_SOURCE, warningFeatures());
+        int weather = 0;
+        for (WeatherMark mark : weatherMarks) {
+            if (passed(mark.along)) weather++;
+        }
+        if (weather != passedWeather) setSource(WEATHER_SOURCE, weatherFeatures());
     }
 
     // The weather on the route: bubbles the page makes (RouteWeather), each an image of its own, the most serious
@@ -1310,16 +1352,28 @@ final class MapLibreMapEngine implements MapEngine {
             style.removeImage("phogram-wx-" + i);
         }
         weatherImages = weatherMarks.size();
+        for (int i = 0; i < weatherMarks.size(); i++) {
+            style.addImage("phogram-wx-" + i, weatherMarks.get(i).image);
+        }
+        setSource(WEATHER_SOURCE, weatherFeatures());
+    }
+
+    /** The weather bubbles still ahead of the driver, each on its image. */
+    private FeatureCollection weatherFeatures() {
         final List<Feature> features = new ArrayList<>();
+        passedWeather = 0;
         for (int i = 0; i < weatherMarks.size(); i++) {
             final WeatherMark mark = weatherMarks.get(i);
-            style.addImage("phogram-wx-" + i, mark.image);
+            if (passed(mark.along)) {
+                passedWeather++;
+                continue;
+            }
             final Feature feature = Feature.fromGeometry(Point.fromLngLat(mark.longitude, mark.latitude));
             feature.addStringProperty("icon", "phogram-wx-" + i);
             feature.addNumberProperty("order", mark.order);
             features.add(feature);
         }
-        setSource(WEATHER_SOURCE, FeatureCollection.fromFeatures(features));
+        return FeatureCollection.fromFeatures(features);
     }
 
     private void setSource(String id, FeatureCollection features) {
@@ -1386,6 +1440,7 @@ final class MapLibreMapEngine implements MapEngine {
                     if (road.isEmpty() || road.equals(previous) || route.along[end] - route.along[start] < 120) continue;
                     previous = road;
                     final int middle = Math.min((start + end) / 2, route.points.size() - 1);
+                    if (passed(route.along[middle])) continue;
                     final Feature name = Feature.fromGeometry(Point.fromLngLat(route.points.get(middle)[1], route.points.get(middle)[0]));
                     name.addStringProperty("name", road);
                     name.addNumberProperty("order", names.size());
@@ -1424,12 +1479,21 @@ final class MapLibreMapEngine implements MapEngine {
         return ahead > -50 && ahead < 1000;
     }
 
-    /** Redraws the places only when one comes near or leaves, not on every position. */
+    private boolean passed(AlongPlace along) {
+        return passed(alongBase + along.ahead);
+    }
+
+    /** Redraws the places only when one comes near, leaves or is passed, not on every position. */
     private void updateNearPlaces() {
         if (alongPlaces.isEmpty()) return;
         final StringBuilder key = new StringBuilder();
         for (int i = 0; i < alongPlaces.size(); i++) {
-            if (near(alongPlaces.get(i))) key.append(i).append(',');
+            final AlongPlace along = alongPlaces.get(i);
+            if (passed(along)) {
+                key.append(i).append('-');
+            } else if (near(along)) {
+                key.append(i).append(',');
+            }
         }
         if (!key.toString().equals(nearKey)) {
             nearKey = key.toString();
@@ -1441,6 +1505,7 @@ final class MapLibreMapEngine implements MapEngine {
         final List<Feature> features = new ArrayList<>();
         int order = 0;
         for (AlongPlace along : alongPlaces) {
+            if (passed(along)) continue;
             final Feature feature = Feature.fromGeometry(Point.fromLngLat(along.place.longitude, along.place.latitude));
             feature.addStringProperty("icon", "phogram-pin-" + along.place.kind);
             feature.addStringProperty("label", MapsFormat.distance(along.ahead));
@@ -1514,6 +1579,7 @@ final class MapLibreMapEngine implements MapEngine {
             route.index = index;
             route.stops = stops;
             navigator = new RouteNavigator(route);
+            travelled = 0;
             shownRoutes.clear();
             shownRoutes.add(route);
             chosenRoute = 0;
@@ -1584,23 +1650,44 @@ final class MapLibreMapEngine implements MapEngine {
     private double shownZoom = NAVIGATION_ZOOM;
     private float smoothSpeed = -1;
     private static final long ZOOM_MS = 1500;
-    /** Closer to the next turn than this, the map is zoomed in on it. */
+    /** The next turn is zoomed in on from this many seconds of driving before it, and never later than 250 m. */
+    private static final float TURN_NEAR_SECONDS = 12;
     private static final float TURN_NEAR_METERS = 250;
+    /** Slower for this long before the map comes closer: a traffic light or a jam does not move it in and out. */
+    private static final long ZOOM_IN_DELAY_MS = 8000;
+    /** When the map first wanted to come closer without a turn near; 0 when it does not. */
+    private long zoomInSince;
 
     /**
-     * As in Waze, the faster the car the farther the map sees: close in town, wide on the highway, and close again
-     * as a turn comes near. Only a change worth seeing moves it, in one slow glide.
+     * As in Waze, the faster the car the farther the map sees: close in town, wide on the highway, and close again,
+     * little by little, as a turn comes near. Only a change worth seeing moves it, in one slow glide; the map widens
+     * at once as the car speeds up and comes closer only after a while slower.
      */
     private void followZoom(NavigationState state) {
         if (map == null || freeCamera || !map.getLocationComponent().isLocationComponentActivated()) return;
         final LocationComponent location = map.getLocationComponent();
         if (location.getCameraMode() != CameraMode.TRACKING_GPS) return;
         smoothSpeed = smoothSpeed < 0 ? state.speed : smoothSpeed + 0.3f * (state.speed - smoothSpeed);
-        // 17.3 up to 30 km/h, 15.5 from 100 km/h, in a line between.
-        final float t = Math.max(0, Math.min(1, (smoothSpeed - 30) / 70));
-        double zoom = 17.3 - 1.8 * t;
-        if (state.next != null && state.toNext < TURN_NEAR_METERS) zoom = Math.max(zoom, 17);
-        if (Math.abs(zoom - shownZoom) < 0.25) return;
+        // 17.3 up to 30 km/h, 15 from 120 km/h, in a line between.
+        final float t = Math.max(0, Math.min(1, (smoothSpeed - 30) / 90));
+        double zoom = 17.3 - 2.3 * t;
+        final float near = Math.max(TURN_NEAR_METERS, smoothSpeed / 3.6f * TURN_NEAR_SECONDS);
+        final boolean turning = state.next != null && state.toNext < near;
+        if (turning) {
+            // Halfway there the map is as close as at the turn itself.
+            final double closer = Math.min(1, 2 * (1 - state.toNext / near));
+            zoom = Math.max(zoom, zoom + (17 - zoom) * closer);
+        }
+        if (Math.abs(zoom - shownZoom) < 0.25) {
+            zoomInSince = 0;
+            return;
+        }
+        if (zoom > shownZoom && !turning) {
+            final long now = android.os.SystemClock.elapsedRealtime();
+            if (zoomInSince == 0) zoomInSince = now;
+            if (now - zoomInSince < ZOOM_IN_DELAY_MS) return;
+        }
+        zoomInSince = 0;
         shownZoom = zoom;
         location.zoomWhileTracking(zoom, ZOOM_MS);
     }
@@ -1619,6 +1706,11 @@ final class MapLibreMapEngine implements MapEngine {
     public void setDriverAnchor(int fromBottom) {
         if (driverAnchor == fromBottom) return;
         driverAnchor = fromBottom;
+        applyDriverPadding();
+    }
+
+    /** Moves the following camera's padding to the anchor at the map's present height. */
+    private void applyDriverPadding() {
         if (map == null || navigator == null || freeCamera || !map.getLocationComponent().isLocationComponentActivated()) return;
         final LocationComponent location = map.getLocationComponent();
         if (location.getCameraMode() == CameraMode.TRACKING_GPS) {
@@ -1704,7 +1796,9 @@ final class MapLibreMapEngine implements MapEngine {
         freeCamera = false;
         shownZoom = NAVIGATION_ZOOM;
         smoothSpeed = -1;
+        zoomInSince = 0;
         navigator = new RouteNavigator(route);
+        travelled = 0;
         navigationListener = listener;
         view.setMaximumFps(NAVIGATION_MAX_FPS);
         shownRoutes.clear();
@@ -1832,7 +1926,8 @@ final class MapLibreMapEngine implements MapEngine {
         state.speed = location.hasSpeed() ? location.getSpeed() * 3.6f : 0;
         showDriver(location, state);
         showAhead(current, state, location);
-        followZoom(state);
+        // A position without a speed (a tunnel, a weak signal) is not a stop: the zoom stays as it is.
+        if (location.hasSpeed()) followZoom(state);
         // A stop reached leaves the route's stops, so a new route after a wrong turn does not go back to it.
         if (state.passedStop != null) {
             current.route.stops.remove(state.passedStop);
@@ -1840,6 +1935,7 @@ final class MapLibreMapEngine implements MapEngine {
         drawManeuver(state);
         travelled = state.route != null && state.route.along.length > 0 ? state.route.along[state.route.along.length - 1] - state.remainingMeters : 0;
         updateNearPlaces();
+        hidePassedMarks();
         if (current.isOffRoute() && !rerouting && current.route.destination != null) {
             // The driver left the route: a new one from here, through the stops still ahead, drawn once found.
             rerouting = true;
@@ -1855,6 +1951,7 @@ final class MapLibreMapEngine implements MapEngine {
                     route.index = current.route.index;
                     route.stops = stops;
                     navigator = new RouteNavigator(route);
+                    travelled = 0;
                     shownRoutes.clear();
                     shownRoutes.add(route);
                     chosenRoute = 0;
@@ -1931,6 +2028,7 @@ final class MapLibreMapEngine implements MapEngine {
         rerouting = false;
         aheadOf = null;
         farCut = -1;
+        travelled = 0;
         joinFrom = null;
         finishFrom = null;
         drawRoute();
