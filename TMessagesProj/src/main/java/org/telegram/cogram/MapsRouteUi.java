@@ -293,17 +293,25 @@ final class MapsRouteUi {
         updateColors();
     }
 
-    // While driving: the speed in Telegram's round ring with the limit sign, the road's name under it, the warning
-    // ahead under the strip, the overview and re-center buttons, and the panel that opens for stops and sharing.
+    // While driving: the speed in Telegram's round ring with the limit sign and the report button across from it, the
+    // road's name between them, the warning ahead under the strip, the voice and overview buttons under it, the way
+    // back to driving, and the panel that opens for stops and sharing.
 
     private MapKinds.SpeedView speedView;
     private MapKinds.LimitView limitView;
     private TextView streetPill;
     private LinearLayout speedGroup;
+    private MapKinds.ReportView reportButton;
+    /** The reports made on this trip, shown on this phone only until the reports service exists. */
+    private final ArrayList<MapEngine.Report> reports = new ArrayList<>();
+    private double drivingLatitude;
+    private double drivingLongitude;
     private TextView warningChip;
     private int warningChipType = -1;
     private ImageView overviewButton;
+    private LinearLayout recenterPill;
     private CountdownButton recenterButton;
+    private TextView recenterText;
     /** How long the map waits, after the driver last moved it, before it goes back to following them. */
     private static final int BACK_TO_DRIVING_SECONDS = 10;
     private LinearLayout expanded;
@@ -340,16 +348,45 @@ final class MapsRouteUi {
         limitView.setVisibility(View.GONE);
         gauges.addView(limitView, LayoutHelper.createFrame(38, 38, Gravity.LEFT | Gravity.TOP, 60, 0, 0, 0));
         speedGroup.addView(gauges, LayoutHelper.createLinear(104, 96));
+        // The speed on the left and the report button on the right, the same in every language.
+        parent.addView(speedGroup, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.LEFT | Gravity.BOTTOM, 12, 0, 0, 0));
+        reportButton = new MapKinds.ReportView(context);
+        reportButton.setContentDescription(getString(R.string.PhogramReport));
+        reportButton.setVisibility(View.GONE);
+        reportButton.setOnClickListener(v -> report());
+        ScaleStateListAnimator.apply(reportButton);
+        parent.addView(reportButton, LayoutHelper.createFrame(82, 82, Gravity.RIGHT | Gravity.BOTTOM, 0, 0, 12, 0));
+
+        // The road's name between the two, and the way back to driving in its place while the map is moved.
         streetPill = new TextView(context);
         streetPill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
         streetPill.setTypeface(AndroidUtilities.bold());
         streetPill.setSingleLine(true);
         streetPill.setEllipsize(TextUtils.TruncateAt.END);
-        streetPill.setMaxWidth(dp(200));
         streetPill.setPadding(dp(10), dp(4), dp(10), dp(5));
         streetPill.setTranslationZ(dp(3));
-        speedGroup.addView(streetPill, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
-        parent.addView(speedGroup, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, (rtl ? Gravity.RIGHT : Gravity.LEFT) | Gravity.BOTTOM, 12, 0, 12, 0));
+        streetPill.setVisibility(View.GONE);
+        parent.addView(streetPill, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM, 104, 0, 104, 0));
+        recenterPill = new LinearLayout(context);
+        recenterPill.setOrientation(LinearLayout.HORIZONTAL);
+        recenterPill.setGravity(Gravity.CENTER_VERTICAL);
+        recenterPill.setPadding(dp(4), 0, dp(14), 0);
+        recenterPill.setTranslationZ(dp(3));
+        recenterPill.setVisibility(View.GONE);
+        recenterPill.setOnClickListener(v -> backToDriving());
+        ScaleStateListAnimator.apply(recenterPill);
+        recenterButton = new CountdownButton(context);
+        recenterButton.setImageResource(R.drawable.msg_current_location);
+        recenterButton.setScaleType(ImageView.ScaleType.CENTER);
+        recenterPill.addView(recenterButton, LayoutHelper.createLinear(36, 36));
+        recenterText = new TextView(context);
+        recenterText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        recenterText.setTypeface(AndroidUtilities.bold());
+        recenterText.setSingleLine(true);
+        recenterText.setEllipsize(TextUtils.TruncateAt.END);
+        recenterText.setText(getString(R.string.PhogramNavRecenter));
+        recenterPill.addView(recenterText, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 4, 0, 0, 0));
+        parent.addView(recenterPill, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, 44, Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM, 100, 0, 100, 0));
 
         warningChip = new TextView(context);
         // A small chip under the turn card, so a warning ahead never covers the map.
@@ -367,17 +404,13 @@ final class MapsRouteUi {
             if (engine != null) engine.showOverview();
             showBackToDriving();
         });
-        parent.addView(overviewButton, LayoutHelper.createFrame(44, 44, (rtl ? Gravity.LEFT : Gravity.RIGHT) | Gravity.BOTTOM, 12, 0, 12, 0));
+        parent.addView(overviewButton, LayoutHelper.createFrame(44, 44, Gravity.LEFT | Gravity.TOP, 12, 0, 0, 0));
         // The voice: on or off with one tap, as Telegram's mute button; its language in the trip panel.
         muteButton = roundButton(context, R.drawable.msg_unmute, getString(R.string.PhogramNavVoice));
         muteButton.setOnClickListener(v -> toggleVoice());
-        parent.addView(muteButton, LayoutHelper.createFrame(44, 44, (rtl ? Gravity.LEFT : Gravity.RIGHT) | Gravity.BOTTOM, 12, 0, 12, 0));
+        parent.addView(muteButton, LayoutHelper.createFrame(44, 44, Gravity.LEFT | Gravity.TOP, 12, 0, 0, 0));
         muteButton.setVisibility(View.GONE);
-        recenterButton = styleRound(new CountdownButton(context), R.drawable.msg_current_location, getString(R.string.PhogramNavRecenter));
-        recenterButton.setOnClickListener(v -> backToDriving());
-        parent.addView(recenterButton, LayoutHelper.createFrame(44, 44, (rtl ? Gravity.LEFT : Gravity.RIGHT) | Gravity.BOTTOM, 12, 0, 12, 0));
         overviewButton.setVisibility(View.GONE);
-        recenterButton.setVisibility(View.GONE);
 
         // The panel opens, by its handle or a tap, onto the trip: where to, stops on the way, sharing, continue.
         panelHandle = new View(context);
@@ -549,23 +582,36 @@ final class MapsRouteUi {
     /** The map moved away from the driver: the way back shows and counts down, from the top on each new move. */
     private void showBackToDriving() {
         if (mode != MODE_NAVIGATION) return;
-        recenterButton.setVisibility(View.VISIBLE);
+        streetPill.setVisibility(View.GONE);
+        recenterPill.setVisibility(View.VISIBLE);
         recenterButton.start(BACK_TO_DRIVING_SECONDS, this::backToDriving);
     }
 
-    /** Back to following the driver, centered, tilted and turning with the road. */
+    /** Back to following the driver, centered, tilted and turning with the road; the road's name returns with it. */
     private void backToDriving() {
         recenterButton.stop();
-        recenterButton.setVisibility(View.GONE);
+        recenterPill.setVisibility(View.GONE);
         final MapEngine engine = host.engine();
         if (engine != null && mode == MODE_NAVIGATION) engine.recenter();
     }
 
-    private static ImageView roundButton(Context context, int icon, String description) {
-        return styleRound(new ImageView(context), icon, description);
+    /** The report sheet; the report is put where the driver was on the road when they tapped the button. */
+    private void report() {
+        final double latitude = drivingLatitude;
+        final double longitude = drivingLongitude;
+        if (latitude == 0 && longitude == 0) return;
+        RoadReports.pick(host.fragment(), (type, detail) -> {
+            if (mode != MODE_NAVIGATION) return;
+            reports.add(new MapEngine.Report(type, detail, latitude, longitude));
+            final MapEngine engine = host.engine();
+            if (engine != null) engine.showReports(reports);
+            BulletinFactory.of(host.fragment()).createSimpleBulletin(R.raw.contact_check,
+                    LocaleController.formatString(R.string.PhogramReportSent, RoadReports.name(type, detail))).show();
+        });
     }
 
-    private static <T extends ImageView> T styleRound(T button, int icon, String description) {
+    private static ImageView roundButton(Context context, int icon, String description) {
+        final ImageView button = new ImageView(context);
         button.setImageResource(icon);
         button.setScaleType(ImageView.ScaleType.CENTER);
         button.setContentDescription(description);
@@ -708,7 +754,9 @@ final class MapsRouteUi {
         limitView.setLimit(Math.round(state.speedLimit));
         // Over the limit, the small sign on the gauge beats like a pulse instead of anything covering the map.
         limitView.setPulsing(state.speedLimit > 0 && state.speed > state.speedLimit + 2);
-        if (state.street.isEmpty()) {
+        drivingLatitude = state.onRouteLatitude;
+        drivingLongitude = state.onRouteLongitude;
+        if (state.street.isEmpty() || recenterPill.getVisibility() == View.VISIBLE) {
             streetPill.setVisibility(View.GONE);
         } else {
             streetPill.setText(state.street);
@@ -767,11 +815,15 @@ final class MapsRouteUi {
         chip.setStroke(dp(1.5f), 0xFFE53935);
         warningChip.setBackground(chip);
         warningChip.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
-        for (ImageView button : new ImageView[] { overviewButton, recenterButton, muteButton }) {
+        for (ImageView button : new ImageView[] { overviewButton, muteButton }) {
             button.setBackground(Theme.createSimpleSelectorCircleDrawable(dp(44), Theme.getColor(Theme.key_location_actionBackground), Theme.getColor(Theme.key_location_actionPressedBackground)));
             button.setColorFilter(new PorterDuffColorFilter(Theme.getColor(Theme.key_location_actionActiveIcon), PorterDuff.Mode.MULTIPLY));
         }
-        recenterButton.setColors(Theme.getColor(Theme.key_featuredStickers_addButton), Theme.getColor(Theme.key_location_actionActiveIcon));
+        recenterPill.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(22), Theme.getColor(Theme.key_location_actionBackground), Theme.getColor(Theme.key_location_actionPressedBackground)));
+        recenterButton.setColorFilter(new PorterDuffColorFilter(Theme.getColor(Theme.key_location_actionActiveIcon), PorterDuff.Mode.MULTIPLY));
+        recenterButton.setColors(accent, Theme.getColor(Theme.key_location_actionActiveIcon));
+        recenterText.setTextColor(Theme.getColor(Theme.key_location_actionActiveIcon));
+        reportButton.invalidate();
         final GradientDrawable handle = new GradientDrawable();
         handle.setCornerRadius(dp(2));
         handle.setColor(Theme.getColor(Theme.key_sheet_scrollUp));
@@ -1427,11 +1479,19 @@ final class MapsRouteUi {
         if (mode != MODE_NAVIGATION) bannerThen.setVisibility(View.GONE);
         final boolean driving = mode == MODE_NAVIGATION;
         speedGroup.setVisibility(driving ? View.VISIBLE : View.GONE);
+        reportButton.setVisibility(driving ? View.VISIBLE : View.GONE);
         overviewButton.setVisibility(driving ? View.VISIBLE : View.GONE);
         muteButton.setVisibility(driving ? View.VISIBLE : View.GONE);
         if (!driving) {
             recenterButton.stop();
-            recenterButton.setVisibility(View.GONE);
+            recenterPill.setVisibility(View.GONE);
+            streetPill.setVisibility(View.GONE);
+            drivingLatitude = drivingLongitude = 0;
+            if (!reports.isEmpty()) {
+                reports.clear();
+                final MapEngine engine = host.engine();
+                if (engine != null) engine.showReports(reports);
+            }
             warningChip.setVisibility(View.GONE);
             limitView.setPulsing(false);
             alongKind = MapEngine.KIND_OTHER;
@@ -1453,10 +1513,15 @@ final class MapsRouteUi {
         // The driving extras sit above the panel, and the warning under the strip.
         final int above = (panel.getHeight() > 0 ? panel.getHeight() : dp(110)) + dp(12);
         ((FrameLayout.LayoutParams) speedGroup.getLayoutParams()).bottomMargin = above;
-        ((FrameLayout.LayoutParams) overviewButton.getLayoutParams()).bottomMargin = above;
-        ((FrameLayout.LayoutParams) muteButton.getLayoutParams()).bottomMargin = above + dp(56);
-        ((FrameLayout.LayoutParams) recenterButton.getLayoutParams()).bottomMargin = above + dp(112);
-        ((FrameLayout.LayoutParams) warningChip.getLayoutParams()).topMargin = padding[1] + dp(8) + Math.max(banner.getHeight(), dp(100)) + dp(8);
+        ((FrameLayout.LayoutParams) reportButton.getLayoutParams()).bottomMargin = above;
+        // The road's name and the way back sit level with the middle of the two discs.
+        ((FrameLayout.LayoutParams) streetPill.getLayoutParams()).bottomMargin = above + dp(29);
+        ((FrameLayout.LayoutParams) recenterPill.getLayoutParams()).bottomMargin = above + dp(19);
+        final int underBanner = padding[1] + dp(8) + Math.max(banner.getHeight(), dp(100));
+        ((FrameLayout.LayoutParams) warningChip.getLayoutParams()).topMargin = underBanner + dp(8);
+        // The voice and the overview under the warning chip and the next turn, out of the thumb's way.
+        ((FrameLayout.LayoutParams) muteButton.getLayoutParams()).topMargin = underBanner + dp(48);
+        ((FrameLayout.LayoutParams) overviewButton.getLayoutParams()).topMargin = underBanner + dp(100);
         // While driving, the arrow sits a little above the panel and the speed, with the road ahead filling the rest.
         final MapEngine engine = host.engine();
         if (engine != null) engine.setDriverAnchor(mode == MODE_NAVIGATION ? above + dp(96) : 0);
