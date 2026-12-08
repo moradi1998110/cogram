@@ -11942,6 +11942,7 @@
     <string name="PhogramSendUnencrypted">Send unencrypted</string>
     <string name="PhogramTimedMediaUnavailable">Photos and videos that disappear after viewing can only be sent one at a time, encrypted, in a one-to-one chat with someone who uses Phogram on all their devices. Your file wasn\'t sent, so it won\'t stay with the receiver for good.</string>
     <string name="PhogramScheduleTextOnly">Only text messages can be scheduled for now. Send this one now, or schedule its text.</string>
+    <string name="PhogramPollUnavailable">This poll can\'t be sent. Polls work in one-to-one chats and in groups that show who their members are, without pictures, limits by country, or answers added by others.</string>
     <string name="PhogramBackground">Background activity</string>
     <string name="PhogramBackgroundNotifications">Notifications</string>
     <string name="PhogramBackgroundCallScreen">Incoming call screen</string>

@@ -6118,7 +6118,7 @@ public class ChatAttachAlert extends BottomSheet implements NotificationCenter.N
                 plainTextEnabled = ChatObject.canSendPlain(chat);
                 documentsEnabled = ChatObject.canSendDocument(chat);
             } else {
-                pollsEnabled = UserObject.isBot(user) || UserObject.isUserSelf(user);
+                pollsEnabled = UserObject.isBot(user) || UserObject.isUserSelf(user) || org.telegram.cogram.CogramGateway.ENABLED;
                 todoEnabled = !(baseFragment instanceof ChatActivity) || ((ChatActivity) baseFragment).getCurrentEncryptedChat() == null;
             }
         }

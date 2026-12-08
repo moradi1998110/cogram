@@ -113,6 +113,9 @@ final class XmppBackend implements GatewayBackend {
     private static final String PREFERENCE_TIMED = "timed_";
     private static final String PREFERENCE_TIMED_OPENED = "timed_opened_";
     private static final String PREFERENCE_TIMED_PEER = "timed_peer_";
+    // Polls: what is known of each poll's votes, and the room of each room poll by its author and id.
+    private static final String PREFERENCE_POLL = "poll_";
+    private static final String PREFERENCE_POLL_ROOM = "poll_room_";
 
     private final Context context = ApplicationLoader.applicationContext;
     private final SharedPreferences preferences = context.getSharedPreferences("cogram_xmpp", Activity.MODE_PRIVATE);
@@ -135,6 +138,10 @@ final class XmppBackend implements GatewayBackend {
     private final Set<Integer> pendingDeletes = java.util.concurrent.ConcurrentHashMap.newKeySet();
     // What Telegram last received of each message's text and reactions, so changes are sent as edits.
     private final Map<Integer, String> snapshots = new HashMap<>();
+    // Each poll's votes as read from storage, changed only under this object's lock.
+    private final Map<String, Polls.Record> pollRecords = new java.util.concurrent.ConcurrentHashMap<>();
+    // Our anonymous polls whose counts are on their way to the room.
+    private final Set<String> talliesSending = java.util.concurrent.ConcurrentHashMap.newKeySet();
     // Called from the engine's threads, so it takes no lock of this class, which calls into the engine.
     private final XmppConnectionService.OnMessageChange messageChange = new XmppConnectionService.OnMessageChange() {
         @Override
@@ -911,6 +918,358 @@ final class XmppBackend implements GatewayBackend {
         return peerUser(message.getStatus() != Message.STATUS_RECEIVED ? selfId : isRoom(message) ? senderId(message) : peerOf(message));
     }
 
+    // Polls: a poll and each vote, closing and count are text messages, see Polls. Votes count by who
+    // sent them, which only a one-to-one chat or a room that shows its members' addresses can tell, so
+    // in a room that hides them a poll stays a text. A poll keeping its voters anonymous in a room has
+    // its votes sent to its author alone, whose Phogram publishes the counts to the room.
+
+    /** A poll message, with its id, its author, and the key its votes are kept under. */
+    private static final class PollRef {
+        final Message message;
+        final Conversation conversation;
+        final Polls.Definition poll;
+        final String id;
+        final String key;
+        final long author;
+        final boolean tallied;
+
+        PollRef(Message message, Conversation conversation, Polls.Definition poll, String id, long author) {
+            this.message = message;
+            this.conversation = conversation;
+            this.poll = poll;
+            this.id = id;
+            this.key = pollKey(conversation, id);
+            this.author = author;
+            this.tallied = isRoom(conversation) && !poll.publicVoters;
+        }
+    }
+
+    private static String pollKey(Conversation conversation, String id) {
+        return conversation.getAddress().asBareJid() + "/" + id;
+    }
+
+    /** The poll a message is, or null. One a sender corrected afterwards is not, so its answers cannot change under the votes. */
+    private PollRef pollOf(Message message) {
+        if (message.getType() != Message.TYPE_TEXT || message.edited() || !(message.getConversation() instanceof Conversation)) {
+            return null;
+        }
+        Polls.Definition poll = Polls.parse(message.getBody());
+        String id = message.getMessageId();
+        if (poll == null || id == null) {
+            return null;
+        }
+        Conversation conversation = (Conversation) message.getConversation();
+        long author = voterId(message);
+        String authorAddress = voterAddress(message);
+        boolean room = isRoom(conversation);
+        if (author == 0 || authorAddress == null || room && !conversation.getMucOptions().isPrivateAndNonAnonymous()) {
+            return null;
+        }
+        if (room) {
+            String key = PREFERENCE_POLL_ROOM + authorAddress + "/" + id;
+            String address = conversation.getAddress().asBareJid().toString();
+            if (!address.equals(preferences.getString(key, null))) {
+                preferences.edit().putString(key, address).apply();
+            }
+        }
+        return new PollRef(message, conversation, poll, id, author);
+    }
+
+    /** Who sent a message, as votes count them: ourselves, the contact, or a room member by their address; 0 when unknown. */
+    private long voterId(Message message) {
+        if (message.getStatus() != Message.STATUS_RECEIVED) {
+            return selfId;
+        }
+        if (!isRoom(message)) {
+            return peerOf(message);
+        }
+        return message.getTrueCounterpart() == null ? 0 : senderId(message);
+    }
+
+    private String voterAddress(Message message) {
+        if (message.getStatus() != Message.STATUS_RECEIVED) {
+            Account account = account();
+            return account == null ? null : account.getJid().asBareJid().toString();
+        }
+        Jid sender = isRoom(message) ? message.getTrueCounterpart() : message.getConversation().getAddress();
+        return sender == null ? null : sender.asBareJid().toString();
+    }
+
+    private Polls.Record pollRecord(String key) {
+        Polls.Record record = pollRecords.get(key);
+        if (record == null) {
+            record = Polls.Record.decode(preferences.getString(PREFERENCE_POLL + key, null));
+            pollRecords.put(key, record);
+        }
+        return record;
+    }
+
+    private void savePollRecord(String key, Polls.Record record) {
+        preferences.edit().putString(PREFERENCE_POLL + key, record.encode()).apply();
+    }
+
+    /**
+     * Keeps a vote, closing or count with its poll's others, since the engine holds only a chat's latest
+     * messages in memory. A vote on a room's anonymous poll comes in a chat with its author, and counts
+     * only from a member of that room.
+     */
+    private void notePollChange(Message message) {
+        Polls.Change change = message.getType() == Message.TYPE_TEXT ? Polls.parseChange(message.getBody()) : null;
+        Account account = account();
+        if (change == null || account == null || !(message.getConversation() instanceof Conversation)) {
+            return;
+        }
+        Conversation conversation = (Conversation) message.getConversation();
+        long sender = voterId(message);
+        if (sender == 0) {
+            return;
+        }
+        String key = pollKey(conversation, change.poll);
+        if (!isRoom(conversation) && change.kind == Polls.Change.VOTE) {
+            boolean ours = message.getStatus() != Message.STATUS_RECEIVED;
+            Jid author = ours ? conversation.getAddress() : account.getJid();
+            String room = preferences.getString(PREFERENCE_POLL_ROOM + author.asBareJid() + "/" + change.poll, null);
+            if (room != null) {
+                if (!ours && !isRoomMember(account, room, conversation.getAddress())) {
+                    return;
+                }
+                key = room + "/" + change.poll;
+            }
+        }
+        Polls.Record record = pollRecord(key);
+        long time = message.getTimeSent();
+        boolean changed = change.kind == Polls.Change.VOTE ? record.vote(sender, time, change.values)
+                : change.kind == Polls.Change.CLOSE ? record.close(sender, time)
+                : record.tally(sender, time, change.values, change.voters);
+        if (changed) {
+            savePollRecord(key, record);
+        }
+    }
+
+    private boolean isRoomMember(Account account, String roomAddress, Jid member) {
+        Conversation room = service.find(account, Jid.of(roomAddress));
+        if (room == null || !isRoom(room)) {
+            return false;
+        }
+        for (Jid jid : room.getMucOptions().getMembers()) {
+            if (jid.asBareJid().equals(member.asBareJid())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Polls.Results pollResults(PollRef ref) {
+        return pollRecord(ref.key).results(ref.poll, ref.author, selfId, System.currentTimeMillis(), ref.tallied && ref.author != selfId);
+    }
+
+    private TLRPC.TL_messageMediaPoll pollMedia(PollRef ref) {
+        long id = java.util.UUID.nameUUIDFromBytes(ref.key.getBytes(java.nio.charset.StandardCharsets.UTF_8)).getMostSignificantBits();
+        return Polls.media(ref.poll, pollResults(ref), id == 0 ? 1 : id, ref.author == selfId);
+    }
+
+    /** The poll as it is now, the way Telegram's server answers a vote or a request for results. */
+    private TLRPC.Updates pollUpdate(PollRef ref, int messageId) {
+        TLRPC.TL_messageMediaPoll media = pollMedia(ref);
+        TL_update.TL_updateMessagePoll update = new TL_update.TL_updateMessagePoll();
+        update.poll_id = media.poll.id;
+        update.poll = media.poll;
+        update.results = media.results;
+        update.peer = peerOf(peerId(ref.conversation), isRoom(ref.conversation));
+        update.msg_id = messageId;
+        update.flags = TLObject.FLAG_0 | TLObject.FLAG_1;
+        // Telegram has it now, so the next sync does not send it again as an edit.
+        snapshots.put(messageId, snapshot(ref.message));
+        TLRPC.TL_updates updates = new TLRPC.TL_updates();
+        updates.updates.add(update);
+        updates.date = now();
+        return updates;
+    }
+
+    private PollRef pollWithId(int messageId) {
+        Message message = engineMessage(messageId);
+        return message == null ? null : pollOf(message);
+    }
+
+    private static DeferredReply pollError(String text) {
+        DeferredReply reply = new DeferredReply();
+        reply.complete(null, roomError(text));
+        return reply;
+    }
+
+    @Override
+    public synchronized TLObject sendPoll(long userId, TLRPC.Poll poll, List<Integer> correct, String solution, String description, long randomId) {
+        PendingSend resumed = resumeSend(userId, randomId);
+        if (resumed != null) {
+            return resumed.reply;
+        }
+        Conversation conversation = conversation(userId);
+        String body = Polls.pollBody(poll, correct, solution, description, now());
+        Account account = account();
+        boolean room = conversation != null && isRoom(conversation);
+        if (conversation == null || body == null || account == null || room && !conversation.getMucOptions().isPrivateAndNonAnonymous()) {
+            return null;
+        }
+        Message message = new Message(conversation, body, Message.ENCRYPTION_NONE);
+        if (room) {
+            // Before it is out, so that a vote coming back at once finds its poll.
+            preferences.edit().putString(PREFERENCE_POLL_ROOM + account.getJid().asBareJid() + "/" + message.getUuid(),
+                    conversation.getAddress().asBareJid().toString()).apply();
+        }
+        int id = ids.messageId(message.getUuid(), message.getTimeSent());
+        int date = (int) (message.getTimeSent() / 1000);
+        PendingSend send = track(message, randomId, () -> {
+            if (room) {
+                return roomSent(message, userId, randomId);
+            }
+            PollRef ref = pollOf(message);
+            return ref == null ? textSent(id, date, message.getBody()) : mediaSent(userId, id, date, pollMedia(ref), randomId, ref.poll.description, 0);
+        });
+        whenEncryptionDecided(conversation, message, reason -> failSend(send, reason), () -> service.sendMessage(message));
+        return send.reply;
+    }
+
+    /**
+     * Votes, or takes the vote back when no answer is given. The vote goes where the poll is, or to its
+     * author alone for a room's anonymous poll; our own vote on such a poll of ours stays here and
+     * reaches the room with the counts.
+     */
+    @Override
+    public synchronized TLObject votePoll(int messageId, List<byte[]> chosen) {
+        PollRef ref = pollWithId(messageId);
+        int[] options = ref == null ? null : Polls.options(chosen, ref.poll);
+        if (options == null) {
+            return null;
+        }
+        Polls.Results results = pollResults(ref);
+        if (results.closed) {
+            return pollError("MESSAGE_POLL_CLOSED");
+        }
+        if (results.chosen != null && ref.poll.keepsFirstVote()) {
+            return pollError("REVOTE_NOT_ALLOWED");
+        }
+        if (ref.tallied && ref.author == selfId) {
+            recordOwnVote(ref, System.currentTimeMillis(), options);
+            scheduleSync();
+            return pollUpdate(ref, messageId);
+        }
+        Conversation target = ref.tallied ? conversation(ref.author) : ref.conversation;
+        if (target == null) {
+            return null;
+        }
+        Message vote = new Message(target, Polls.voteBody(ref.id, ref.poll, options), Message.ENCRYPTION_NONE);
+        DeferredReply reply = new DeferredReply();
+        whenEncryptionDecided(target, vote, reason -> reply.complete(null, roomError(reason)), () -> {
+            service.sendMessage(vote);
+            TLRPC.Updates updates;
+            synchronized (XmppBackend.this) {
+                recordOwnVote(ref, vote.getTimeSent(), options);
+                updates = pollUpdate(ref, messageId);
+            }
+            reply.complete(updates, null);
+            scheduleSync();
+        });
+        return reply;
+    }
+
+    private void recordOwnVote(PollRef ref, long time, int[] options) {
+        Polls.Record record = pollRecord(ref.key);
+        if (record.vote(selfId, time, options)) {
+            savePollRecord(ref.key, record);
+        }
+    }
+
+    /** Closes a poll of ours for everyone, as Telegram's "Stop poll" does. */
+    @Override
+    public synchronized TLObject closePoll(int messageId) {
+        PollRef ref = pollWithId(messageId);
+        if (ref == null || ref.author != selfId) {
+            return null;
+        }
+        if (pollResults(ref).closed) {
+            return pollUpdate(ref, messageId);
+        }
+        Message close = new Message(ref.conversation, Polls.closeBody(ref.id, ref.poll), Message.ENCRYPTION_NONE);
+        DeferredReply reply = new DeferredReply();
+        whenEncryptionDecided(ref.conversation, close, reason -> reply.complete(null, roomError(reason)), () -> {
+            service.sendMessage(close);
+            TLRPC.Updates updates;
+            synchronized (XmppBackend.this) {
+                Polls.Record record = pollRecord(ref.key);
+                if (record.close(selfId, close.getTimeSent())) {
+                    savePollRecord(ref.key, record);
+                }
+                updates = pollUpdate(ref, messageId);
+            }
+            reply.complete(updates, null);
+            scheduleSync();
+        });
+        return reply;
+    }
+
+    @Override
+    public synchronized TLObject pollResults(int messageId) {
+        PollRef ref = pollWithId(messageId);
+        if (ref == null) {
+            TLRPC.TL_updates none = new TLRPC.TL_updates();
+            none.date = now();
+            return none;
+        }
+        return pollUpdate(ref, messageId);
+    }
+
+    /** Who voted in a poll that shows its voters, once Telegram would show them: to its author, after our vote, or once it closed. */
+    @Override
+    public synchronized TLObject pollVotes(int messageId, byte[] option, String offset, int limit) {
+        PollRef ref = pollWithId(messageId);
+        Polls.Results results = ref == null ? null : pollResults(ref);
+        boolean shown = results != null && ref.poll.publicVoters && !ref.tallied
+                && (results.closed || ref.author == selfId || results.chosen != null && !ref.poll.hideResults);
+        if (!shown) {
+            return new TLRPC.TL_messages_votesList();
+        }
+        TLRPC.TL_messages_votesList list = Polls.votes(ref.poll, results, option, offset, limit);
+        Set<Long> added = new HashSet<>();
+        for (TLRPC.MessagePeerVote vote : list.votes) {
+            TLRPC.User user = added.add(vote.peer.user_id) ? user(vote.peer.user_id) : null;
+            if (user != null) {
+                list.users.add(user);
+            }
+        }
+        return list;
+    }
+
+    /**
+     * Publishes the counts of an anonymous room poll of ours when they changed, since only we learn its
+     * votes. A poll hiding its results until closed publishes them only then.
+     */
+    private void publishTally(Message message) {
+        PollRef ref = pollOf(message);
+        if (ref == null || !ref.tallied || ref.author != selfId || talliesSending.contains(ref.key)) {
+            return;
+        }
+        Polls.Results results = pollResults(ref);
+        int[] counts = java.util.Arrays.copyOf(results.counts, results.counts.length + 1);
+        counts[results.counts.length] = results.total;
+        int[] published = pollRecord(ref.key).publishedTally(selfId);
+        if (ref.poll.hideResults && !results.closed || java.util.Arrays.equals(published, counts)
+                || published == null && results.total == 0 && !results.closed) {
+            return;
+        }
+        talliesSending.add(ref.key);
+        Message tally = new Message(ref.conversation, Polls.tallyBody(ref.id, ref.poll, results.counts, results.total), Message.ENCRYPTION_NONE);
+        whenEncryptionDecided(ref.conversation, tally, reason -> talliesSending.remove(ref.key), () -> {
+            service.sendMessage(tally);
+            synchronized (XmppBackend.this) {
+                Polls.Record record = pollRecord(ref.key);
+                if (record.tally(selfId, tally.getTimeSent(), results.counts, results.total)) {
+                    savePollRecord(ref.key, record);
+                }
+            }
+            talliesSending.remove(ref.key);
+        });
+    }
+
     private TLRPC.TL_updateShortSentMessage textSent(int id, int date, String text) {
         pts++;
         savePts();
@@ -1098,6 +1457,9 @@ final class XmppBackend implements GatewayBackend {
                     if (message.getStatus() == Message.STATUS_SEND_DISPLAYED) {
                         readMax = Math.max(readMax, ids.messageId(message.getUuid(), message.getTimeSent()));
                     }
+                    if (isRoom(conversation)) {
+                        publishTally(message);
+                    }
                 }
                 if (isRoom(conversation)) {
                     storePendingRoomReads();
@@ -1214,6 +1576,14 @@ final class XmppBackend implements GatewayBackend {
             for (TLRPC.TodoCompletion done : todo.completions) {
                 snapshot.append(',').append(done.id).append(':').append(done.completed_by.user_id).append(':').append(done.date);
             }
+        }
+        PollRef poll = todo == null ? pollOf(message) : null;
+        if (poll != null) {
+            // So is a poll with its votes, closing and counts, and with its closing time passing.
+            Polls.Results results = pollResults(poll);
+            snapshot.append('\u0003').append(results.closed).append(java.util.Arrays.toString(results.counts))
+                    .append(results.total).append(java.util.Arrays.toString(results.chosen))
+                    .append(results.voters.isEmpty() ? 0 : results.voters.get(0).id);
         }
         for (eu.siacs.conversations.entities.Reaction reaction : message.getReactions()) {
             snapshot.append('\u0000').append(reaction.normalizedReaction()).append(reaction.received);
@@ -1720,7 +2090,8 @@ final class XmppBackend implements GatewayBackend {
     /** What every member may do, which the room's own settings decide. */
     private static TLRPC.TL_chatBannedRights roomDefaultRights(MucOptions options) {
         TLRPC.TL_chatBannedRights rights = new TLRPC.TL_chatBannedRights();
-        rights.send_polls = true;
+        // A poll needs to know who voted, which a room hiding its members' addresses never tells.
+        rights.send_polls = !options.isPrivateAndNonAnonymous();
         rights.change_info = !options.participantsCanChangeSubject();
         rights.invite_users = !options.allowInvites();
         rights.pin_messages = true;
@@ -1945,6 +2316,9 @@ final class XmppBackend implements GatewayBackend {
         Set<String> captions = attachedCaptions(loaded);
         ArrayList<Message> shown = new ArrayList<>();
         for (Message message : loaded) {
+            notePollChange(message);
+        }
+        for (Message message : loaded) {
             if (captions.contains(message.getUuid())) {
                 continue;
             }
@@ -2148,9 +2522,10 @@ final class XmppBackend implements GatewayBackend {
     }
 
     private static boolean isShown(Message message) {
-        // A timed file's marker is part of its file, not a message of its own.
+        // A timed file's marker is part of its file, not a message of its own; nor is a vote, closing or count part of the chat.
         return message.getType() != Message.TYPE_STATUS
-                && !(message.getType() == Message.TYPE_TEXT && TimedMedia.parse(message.getBody()) != null);
+                && !(message.getType() == Message.TYPE_TEXT && (TimedMedia.parse(message.getBody()) != null
+                        || Polls.parseChange(message.getBody()) != null));
     }
 
     private static String textOf(Message message) {
@@ -2220,12 +2595,16 @@ final class XmppBackend implements GatewayBackend {
             }
         } else if (message.getType() == Message.TYPE_TEXT && !TEXT_UNREADABLE.equals(tl.message)) {
             TLRPC.TL_messageMediaToDo todo = todoMedia(message);
-            TLRPC.Message change = todo == null ? todoChange(message, tl) : null;
-            Quote quote = todo == null && change == null ? Quote.of(message.getBody()) : null;
+            PollRef poll = todo == null ? pollOf(message) : null;
+            TLRPC.Message change = todo == null && poll == null ? todoChange(message, tl) : null;
+            Quote quote = todo == null && poll == null && change == null ? Quote.of(message.getBody()) : null;
             int replyTo = quote == null ? 0 : quotedMessageId(message, quote);
             if (todo != null) {
                 tl.message = "";
                 tl.media = todo;
+            } else if (poll != null) {
+                tl.message = poll.poll.description;
+                tl.media = pollMedia(poll);
             } else if (change != null) {
                 snapshots.putIfAbsent(tl.id, snapshot(message));
                 return change;
@@ -3516,6 +3895,9 @@ final class XmppBackend implements GatewayBackend {
             // Newest first, so a file comes before its marker here.
             rememberTimedMarkers(scanned);
             Map<String, Message> calls = callEntries(scanned);
+            for (Message message : scanned) {
+                notePollChange(message);
+            }
             for (Message message : scanned) {
                 if (isShown(message) && (!isLoggedCall(message) || isShownCall(message, calls))) {
                     converted.add(toTl(message, userId));

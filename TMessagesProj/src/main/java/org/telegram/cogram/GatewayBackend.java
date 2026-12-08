@@ -189,6 +189,30 @@ public interface GatewayBackend {
         return null;
     }
 
+    default TLObject sendPoll(long peerId, TLRPC.Poll poll, List<Integer> correct, String solution, String description, long randomId) {
+        return null;
+    }
+
+    /** Votes in a poll, or takes the vote back when no answer is given. */
+    default TLObject votePoll(int messageId, List<byte[]> options) {
+        return null;
+    }
+
+    /** Stops a poll of ours, after which nobody can vote. */
+    default TLObject closePoll(int messageId) {
+        return null;
+    }
+
+    /** A poll's results as they are now, as an update. */
+    default TLObject pollResults(int messageId) {
+        return null;
+    }
+
+    /** Who voted in a poll, for one answer or for any, a page at a time. */
+    default TLObject pollVotes(int messageId, byte[] option, String offset, int limit) {
+        return null;
+    }
+
     /** Lets messages to this contact go unencrypted for as long as they publish no encryption keys. */
     default void allowUnencrypted(long userId) {
     }

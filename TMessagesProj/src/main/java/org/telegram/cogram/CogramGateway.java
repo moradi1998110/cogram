@@ -42,6 +42,8 @@ public final class CogramGateway {
     private static final String ERROR_SCHEDULE_TEXT_ONLY = "COGRAM_SCHEDULE_TEXT_ONLY";
     // A file to be seen once, for a contact not on Phogram on every device, or without encryption.
     static final String ERROR_TIMED_MEDIA_UNAVAILABLE = "COGRAM_TIMED_MEDIA_UNAVAILABLE";
+    // A poll with what XMPP cannot carry, or in a chat where votes cannot be told apart.
+    private static final String ERROR_POLL_UNAVAILABLE = "COGRAM_POLL_UNAVAILABLE";
 
     public interface Reply {
         void run(TLObject response, TLRPC.TL_error error);
@@ -217,9 +219,10 @@ public final class CogramGateway {
         if (!ENABLED || error == null) {
             return false;
         }
-        if (ERROR_SCHEDULE_TEXT_ONLY.equals(error.text) || ERROR_TIMED_MEDIA_UNAVAILABLE.equals(error.text)) {
+        if (ERROR_SCHEDULE_TEXT_ONLY.equals(error.text) || ERROR_TIMED_MEDIA_UNAVAILABLE.equals(error.text) || ERROR_POLL_UNAVAILABLE.equals(error.text)) {
             org.telegram.ui.Components.AlertsCreator.showSimpleAlert(null, org.telegram.messenger.LocaleController.getString(
                     ERROR_SCHEDULE_TEXT_ONLY.equals(error.text) ? org.telegram.messenger.R.string.PhogramScheduleTextOnly
+                            : ERROR_POLL_UNAVAILABLE.equals(error.text) ? org.telegram.messenger.R.string.PhogramPollUnavailable
                             : org.telegram.messenger.R.string.PhogramTimedMediaUnavailable));
             return true;
         }
@@ -516,6 +519,24 @@ public final class CogramGateway {
                 throw new GatewayError("MESSAGE_EDIT_TIME_EXPIRED");
             }
             return updates;
+        } else if (request instanceof TLRPC.TL_messages_editMessage
+                && ((TLRPC.TL_messages_editMessage) request).media instanceof TLRPC.TL_inputMediaPoll) {
+            // Telegram edits a poll only to stop it.
+            TLRPC.TL_messages_editMessage edit = (TLRPC.TL_messages_editMessage) request;
+            TLRPC.Poll poll = ((TLRPC.TL_inputMediaPoll) edit.media).poll;
+            TLObject closed = poll != null && poll.closed ? backend.closePoll(edit.id) : null;
+            if (closed == null) {
+                throw new GatewayError("MESSAGE_EDIT_TIME_EXPIRED");
+            }
+            return closed;
+        } else if (request instanceof TLRPC.TL_messages_sendVote) {
+            TLRPC.TL_messages_sendVote vote = (TLRPC.TL_messages_sendVote) request;
+            return backend.votePoll(vote.msg_id, vote.options);
+        } else if (request instanceof TLRPC.TL_messages_getPollResults) {
+            return backend.pollResults(((TLRPC.TL_messages_getPollResults) request).msg_id);
+        } else if (request instanceof TLRPC.TL_messages_getPollVotes) {
+            TLRPC.TL_messages_getPollVotes get = (TLRPC.TL_messages_getPollVotes) request;
+            return backend.pollVotes(get.id, get.option, get.offset, get.limit);
         } else if (request instanceof TLRPC.TL_messages_editMessage) {
             TLRPC.TL_messages_editMessage edit = (TLRPC.TL_messages_editMessage) request;
             if (edit.message == null || edit.media != null) {
@@ -971,6 +992,15 @@ public final class CogramGateway {
         if (media instanceof TLRPC.TL_inputMediaTodo) {
             return backend.sendTodo(peerId(request.peer), ((TLRPC.TL_inputMediaTodo) media).todo, request.random_id);
         }
+        if (media instanceof TLRPC.TL_inputMediaPoll) {
+            TLRPC.TL_inputMediaPoll poll = (TLRPC.TL_inputMediaPoll) media;
+            TLObject sent = carriesPoll(poll) ? backend.sendPoll(peerId(request.peer), poll.poll, poll.correct_answers,
+                    poll.solution, request.message, request.random_id) : null;
+            if (sent == null) {
+                throw new GatewayError(ERROR_POLL_UNAVAILABLE);
+            }
+            return sent;
+        }
         long sentBefore = mediaRef(media);
         if (sentBefore != 0) {
             // A picture sent before, which Telegram names instead of uploading it again.
@@ -993,6 +1023,20 @@ public final class CogramGateway {
             return backend.sendTimedFile(peerId(request.peer), file, mime, attributes, photo, request.random_id, request.message, media.ttl_seconds);
         }
         return backend.sendFile(peerId(request.peer), file, mime, attributes, photo, request.random_id, request.message, null);
+    }
+
+    /** Whether a poll is one XMPP can carry: without pictures, a limit by country, or answers others add. */
+    private static boolean carriesPoll(TLRPC.TL_inputMediaPoll poll) {
+        if (poll.poll == null || poll.attached_media != null || poll.solution_media != null || poll.poll.open_answers
+                || poll.poll.countries_iso2 != null && !poll.poll.countries_iso2.isEmpty()) {
+            return false;
+        }
+        for (TLRPC.PollAnswer answer : poll.poll.answers) {
+            if (answer.media != null || answer.input_media != null) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** The id of a photo or file Telegram names instead of uploading, or 0. */
