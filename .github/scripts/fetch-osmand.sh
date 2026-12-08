@@ -5,11 +5,15 @@
 # exists. OsmAnd-java reads its routing, POI and abbreviation rules from OsmAnd's resources repository at build time.
 set -e
 OSMAND_COMMIT=b8136d9c410350ccf6e31ff027f52bae9bd9a9cb
+# The resources are pinned too: OsmAnd-java's tests check routing against them, so a newer copy can fail the build.
+RESOURCES_COMMIT=9c443958191e4bf1f761414e25640c602380c036
 mkdir -p osmand && cd osmand
 git init -q android
 git -C android fetch -q --depth 1 https://github.com/osmandapp/OsmAnd.git "$OSMAND_COMMIT"
 git -C android checkout -q FETCH_HEAD
-git clone -q --depth 1 https://github.com/osmandapp/OsmAnd-resources.git resources
+git init -q resources
+git -C resources fetch -q --depth 1 https://github.com/osmandapp/OsmAnd-resources.git "$RESOURCES_COMMIT"
+git -C resources checkout -q FETCH_HEAD
 for d in android resources; do
   echo "$d $(git -C $d rev-parse HEAD)"
 done
