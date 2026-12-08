@@ -2,6 +2,7 @@ package org.telegram.cogram;
 
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tgnet.tl.TL_stories;
 
 import java.util.Collections;
 import java.util.List;
@@ -35,6 +36,11 @@ public interface GatewayBackend {
     /** Returns the response, which may be a {@link DeferredReply} that completes once the message is really sent. */
     TLObject sendText(long userId, String text, int replyToId, long randomId);
 
+    /** A reply to one of this person's stories; a backend without stories sends the text alone. */
+    default TLObject sendStoryReply(long userId, String text, int storyId, long randomId) {
+        return sendText(userId, text, 0, randomId);
+    }
+
     TLRPC.TL_messages_affectedMessages markRead(long userId, int maxId);
 
     /** What the user is doing in a private chat (typing, recording, sending a file), for the other side to see. */
@@ -59,6 +65,18 @@ public interface GatewayBackend {
 
     /** Removes the account and everything kept for it, after the user logs out. */
     default void signOut() {
+    }
+
+    /** Answers one of Telegram's story requests, or returns null when this backend has no answer for it. */
+    default TLObject stories(TLObject request) {
+        return null;
+    }
+
+    /** Posts a story with an uploaded picture or video, or returns null when this backend has no stories. */
+    default TLObject sendStory(java.io.File file, String mime, boolean photo, List<TLRPC.DocumentAttribute> attributes,
+                               TL_stories.TL_stories_sendStory request) {
+        file.delete();
+        return null;
     }
 
     default TLRPC.User user(long userId) {

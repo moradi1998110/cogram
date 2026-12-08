@@ -172,7 +172,7 @@ public class StoryPrivacyBottomSheet extends BottomSheet implements Notification
     private boolean isLive;
     private boolean liveSettings;
     private int activePage = PAGE_TYPE_CLOSE_FRIENDS;
-    private int selectedType = TYPE_EVERYONE;
+    private int selectedType = org.telegram.cogram.CogramGateway.ENABLED ? TYPE_CONTACTS : TYPE_EVERYONE;
     private boolean startedFromSendAsMessage;
     private boolean sendAsMessageEnabled = false;
 
@@ -1127,16 +1127,19 @@ public class StoryPrivacyBottomSheet extends BottomSheet implements Notification
                     }
                 }
                 if (containsPrivacy && !liveSettings) {
-                    items.add(item = ItemInner.asType(TYPE_EVERYONE, selectedType == TYPE_EVERYONE, excludedEveryoneCount));
-                    pad.subtractHeight += dp(56);
-                    if (excludedEveryoneCount == 1) {
-                        if (excludedEveryone.size() == 1) {
-                            item.user = MessagesController.getInstance(currentAccount).getUser(excludedEveryone.get(0));
-                        } else {
-                            for (ArrayList<Long> userIds : excludedEveryoneByGroup.values()) {
-                                if (userIds.size() >= 1) {
-                                    item.user = MessagesController.getInstance(currentAccount).getUser(userIds.get(0));
-                                    break;
+                    // Phogram posts to contacts only, never to everyone.
+                    if (!org.telegram.cogram.CogramGateway.ENABLED) {
+                        items.add(item = ItemInner.asType(TYPE_EVERYONE, selectedType == TYPE_EVERYONE, excludedEveryoneCount));
+                        pad.subtractHeight += dp(56);
+                        if (excludedEveryoneCount == 1) {
+                            if (excludedEveryone.size() == 1) {
+                                item.user = MessagesController.getInstance(currentAccount).getUser(excludedEveryone.get(0));
+                            } else {
+                                for (ArrayList<Long> userIds : excludedEveryoneByGroup.values()) {
+                                    if (userIds.size() >= 1) {
+                                        item.user = MessagesController.getInstance(currentAccount).getUser(userIds.get(0));
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -2657,7 +2660,7 @@ public class StoryPrivacyBottomSheet extends BottomSheet implements Notification
         if (privacy == null) {
             return this;
         }
-        selectedType = privacy.type;
+        selectedType = privacy.type == TYPE_EVERYONE && org.telegram.cogram.CogramGateway.ENABLED ? TYPE_CONTACTS : privacy.type;
         if (selectedType == TYPE_CONTACTS) {
             excludedContacts.clear();
             excludedContacts.addAll(privacy.selectedUserIds);
