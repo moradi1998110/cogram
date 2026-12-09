@@ -72,9 +72,9 @@ import eu.siacs.conversations.xmpp.manager.DiscoManager;
 import eu.siacs.conversations.xmpp.manager.DisplayedManager;
 import eu.siacs.conversations.xmpp.manager.MessageArchiveManager;
 import eu.siacs.conversations.xmpp.manager.ModerationManager;
-import eu.siacs.conversations.xmpp.manager.PubSubManager;
 import eu.siacs.conversations.xmpp.manager.MultiUserChatManager;
 import eu.siacs.conversations.xmpp.manager.PresenceManager;
+import eu.siacs.conversations.xmpp.manager.PubSubManager;
 import eu.siacs.conversations.xmpp.manager.ReactionManager;
 
 /**
@@ -4101,6 +4101,8 @@ final class XmppBackend implements GatewayBackend {
     // When each person's posts were last fetched for their profile, so opening it often fetches them once.
     private final Map<Long, Long> postsFetched = new java.util.concurrent.ConcurrentHashMap<>();
     private static final long POSTS_FETCH_MS = 5 * 60 * 1000;
+    private volatile long feedSynced;
+    private static final long FEED_SYNC_MS = 10 * 60 * 1000;
 
     @Override
     public TLObject posts(TLObject request) {
@@ -4419,8 +4421,7 @@ final class XmppBackend implements GatewayBackend {
     private static long postsChannelOf(TLObject request) {
         long channelId = 0;
         if (request instanceof TLRPC.TL_messages_getHistory) {
-            TLRPC.InputPeer peer = ((TLRPC.TL_messages_getHistory) request).peer;
-            channelId = peer instanceof TLRPC.TL_inputPeerChannel ? peer.channel_id : 0;
+            channelId = channelId(((TLRPC.TL_messages_getHistory) request).peer);
         } else if (request instanceof TLRPC.TL_channels_getFullChannel) {
             channelId = channelId(((TLRPC.TL_channels_getFullChannel) request).channel);
         } else if (request instanceof TLRPC.TL_channels_getMessages) {
@@ -4434,24 +4435,19 @@ final class XmppBackend implements GatewayBackend {
         } else if (request instanceof TLRPC.TL_channels_leaveChannel) {
             channelId = channelId(((TLRPC.TL_channels_leaveChannel) request).channel);
         } else if (request instanceof TLRPC.TL_messages_search) {
-            TLRPC.InputPeer peer = ((TLRPC.TL_messages_search) request).peer;
-            channelId = peer instanceof TLRPC.TL_inputPeerChannel ? peer.channel_id : 0;
+            channelId = channelId(((TLRPC.TL_messages_search) request).peer);
         } else if (request instanceof TLRPC.TL_messages_getSearchCounters) {
-            TLRPC.InputPeer peer = ((TLRPC.TL_messages_getSearchCounters) request).peer;
-            channelId = peer instanceof TLRPC.TL_inputPeerChannel ? peer.channel_id : 0;
+            channelId = channelId(((TLRPC.TL_messages_getSearchCounters) request).peer);
         } else if (request instanceof TLRPC.TL_channels_toggleJoinRequest) {
             channelId = channelId(((TLRPC.TL_channels_toggleJoinRequest) request).channel);
         } else if (request instanceof TLRPC.TL_channels_getParticipants) {
             channelId = channelId(((TLRPC.TL_channels_getParticipants) request).channel);
         } else if (request instanceof TLRPC.TL_messages_getChatInviteImporters) {
-            TLRPC.InputPeer peer = ((TLRPC.TL_messages_getChatInviteImporters) request).peer;
-            channelId = peer instanceof TLRPC.TL_inputPeerChannel ? peer.channel_id : 0;
+            channelId = channelId(((TLRPC.TL_messages_getChatInviteImporters) request).peer);
         } else if (request instanceof TLRPC.TL_messages_hideChatJoinRequest) {
-            TLRPC.InputPeer peer = ((TLRPC.TL_messages_hideChatJoinRequest) request).peer;
-            channelId = peer instanceof TLRPC.TL_inputPeerChannel ? peer.channel_id : 0;
+            channelId = channelId(((TLRPC.TL_messages_hideChatJoinRequest) request).peer);
         } else if (request instanceof TLRPC.TL_messages_hideAllChatJoinRequests) {
-            TLRPC.InputPeer peer = ((TLRPC.TL_messages_hideAllChatJoinRequests) request).peer;
-            channelId = peer instanceof TLRPC.TL_inputPeerChannel ? peer.channel_id : 0;
+            channelId = channelId(((TLRPC.TL_messages_hideAllChatJoinRequests) request).peer);
         } else if (request instanceof TLRPC.TL_channels_getChannels) {
             for (TLRPC.InputChannel channel : ((TLRPC.TL_channels_getChannels) request).id) {
                 if (Posts.ownerOf(channelId(channel)) >= 0) {
@@ -4466,6 +4462,10 @@ final class XmppBackend implements GatewayBackend {
         return channel == null ? 0 : channel.channel_id;
     }
 
+    private static long channelId(TLRPC.InputPeer peer) {
+        return peer instanceof TLRPC.TL_inputPeerChannel ? peer.channel_id : 0;
+    }
+
     /** A posts channel: the feed, or a person's own posts, named after them; ours is where we post. */
     private TLRPC.TL_channel postsChat(long channelId) {
         long owner = Posts.ownerOf(channelId);
@@ -4473,7 +4473,9 @@ final class XmppBackend implements GatewayBackend {
             return Posts.feedChat();
         }
         TLRPC.User user = user(owner);
-        String name = user == null ? "" : (user.first_name == null ? "" : user.first_name);
+        String jid = ids.peerJid(owner);
+        String name = user != null && user.first_name != null ? user.first_name
+                : jid == null ? "" : jid.substring(0, Math.max(0, jid.indexOf('@')));
         TLRPC.TL_channel chat = Posts.chat(channelId, name, owner == selfId);
         Boolean requested = ids.follows().get(owner);
         // Someone's channel is joined while we follow them: Telegram's Join and Leave follow and unfollow. Joining
@@ -4511,13 +4513,7 @@ final class XmppBackend implements GatewayBackend {
                     reply.complete(null, roomError("INVITE_REQUEST_SENT"));
                     return;
                 }
-                TLRPC.TL_updates updates = new TLRPC.TL_updates();
-                updates.date = now();
-                TL_update.TL_updateChannel changed = new TL_update.TL_updateChannel();
-                changed.channel_id = channelId;
-                updates.updates.add(changed);
-                updates.chats.add(postsChat(channelId));
-                reply.complete(updates, null);
+                reply.complete(channelUpdate(channelId), null);
             }
         });
         return reply;
@@ -4629,21 +4625,24 @@ final class XmppBackend implements GatewayBackend {
      * search for them is the channel's history; any other kind, or a text, finds nothing.
      */
     private TLRPC.TL_messages_channelMessages postsSearch(long channelId, long owner, TLRPC.TL_messages_search request) {
+        TLRPC.MessagesFilter filter = request.filter;
+        boolean media = filter instanceof TLRPC.TL_inputMessagesFilterPhotoVideo || filter instanceof TLRPC.TL_inputMessagesFilterPhotos
+                || filter instanceof TLRPC.TL_inputMessagesFilterVideo;
+        return postsPage(channelId, owner, request.offset_id, media && TextUtils.isEmpty(request.q) ? request.limit : 0,
+                message -> filter instanceof TLRPC.TL_inputMessagesFilterPhotoVideo
+                        || message.media instanceof TLRPC.TL_messageMediaDocument == filter instanceof TLRPC.TL_inputMessagesFilterVideo);
+    }
+
+    /** A page of a posts channel's messages below an id, newest first, those {@code wanted}; none for limit 0. */
+    private TLRPC.TL_messages_channelMessages postsPage(long channelId, long owner, int offsetId, int limit,
+                                                        java.util.function.Predicate<TLRPC.Message> wanted) {
         TLRPC.TL_messages_channelMessages result = new TLRPC.TL_messages_channelMessages();
         result.pts = postsPts();
-        boolean media = request.filter instanceof TLRPC.TL_inputMessagesFilterPhotoVideo
-                || request.filter instanceof TLRPC.TL_inputMessagesFilterPhotos
-                || request.filter instanceof TLRPC.TL_inputMessagesFilterVideo;
-        if (media && TextUtils.isEmpty(request.q)) {
-            int limit = Math.max(1, Math.min(request.limit, 100));
-            for (XmppIdMap.PostRow row : ids.posts(owner, selfId, request.offset_id, limit)) {
-                for (TLRPC.Message message : postMessages(row, channelId)) {
-                    boolean video = message.media instanceof TLRPC.TL_messageMediaDocument;
-                    boolean wanted = request.filter instanceof TLRPC.TL_inputMessagesFilterPhotoVideo
-                            || video == request.filter instanceof TLRPC.TL_inputMessagesFilterVideo;
-                    if (wanted && (request.offset_id == 0 || message.id < request.offset_id) && result.messages.size() < limit) {
-                        result.messages.add(message);
-                    }
+        int max = Math.min(limit, 100);
+        for (XmppIdMap.PostRow row : max <= 0 ? new ArrayList<XmppIdMap.PostRow>() : ids.posts(owner, selfId, offsetId, max)) {
+            for (TLRPC.Message message : postMessages(row, channelId)) {
+                if ((offsetId == 0 || message.id < offsetId) && result.messages.size() < max && wanted.test(message)) {
+                    result.messages.add(message);
                 }
             }
         }
@@ -4657,13 +4656,16 @@ final class XmppBackend implements GatewayBackend {
     private Vector<TLRPC.TL_messages_searchCounter> postsCounters(long owner, List<TLRPC.MessagesFilter> filters) {
         int photos = 0;
         int videos = 0;
-        for (XmppIdMap.PostRow row : ids.posts(owner, selfId, 0, 100)) {
-            Posts.Post post = Posts.fromJson(row.body);
-            for (Posts.Media media : post == null ? new ArrayList<Posts.Media>() : post.media) {
-                if (media.isVideo()) {
-                    videos++;
-                } else {
-                    photos++;
+        for (List<XmppIdMap.PostRow> page = ids.posts(owner, selfId, 0, 100); !page.isEmpty();
+             page = ids.posts(owner, selfId, page.get(page.size() - 1).id, 100)) {
+            for (XmppIdMap.PostRow row : page) {
+                Posts.Post post = Posts.fromJson(row.body);
+                for (Posts.Media media : post == null ? new ArrayList<Posts.Media>() : post.media) {
+                    if (media.isVideo()) {
+                        videos++;
+                    } else {
+                        photos++;
+                    }
                 }
             }
         }
@@ -4711,24 +4713,25 @@ final class XmppBackend implements GatewayBackend {
      * follow) or one person's. Each picture or video of a post is a message of an album, with the caption on the
      * first.
      */
-    private TLRPC.TL_messages_channelMessages postsHistory(long channelId, long owner, TLRPC.TL_messages_getHistory request) {
-        TLRPC.TL_messages_channelMessages result = new TLRPC.TL_messages_channelMessages();
-        result.pts = postsPts();
-        int limit = Math.max(1, Math.min(request.limit, 100));
+    private TLObject postsHistory(long channelId, long owner, TLRPC.TL_messages_getHistory request) {
         // Newer than an id is asked for only after a jump into the channel, which it does not offer.
-        if (request.add_offset >= 0) {
-            for (XmppIdMap.PostRow row : ids.posts(owner, selfId, request.offset_id, limit)) {
-                for (TLRPC.Message message : postMessages(row, channelId)) {
-                    if ((request.offset_id == 0 || message.id < request.offset_id) && result.messages.size() < limit) {
-                        result.messages.add(message);
-                    }
-                }
-            }
+        int limit = request.add_offset >= 0 ? Math.max(1, request.limit) : 0;
+        long now = System.currentTimeMillis();
+        if (owner != 0 || request.offset_id != 0 || now - feedSynced < FEED_SYNC_MS) {
+            return postsPage(channelId, owner, request.offset_id, limit, message -> true);
         }
-        result.count = result.messages.size();
-        result.chats.add(postsChat(channelId));
-        addAuthors(result.users, result.messages);
-        return result;
+        // The feed's first page after a while: our list of followed people and their newest posts are fetched first
+        // (another of our devices may have changed the list), so the feed opens with them.
+        feedSynced = now;
+        DeferredReply reply = new DeferredReply();
+        postsWork.execute(() -> {
+            posts.syncFollowing();
+            posts.catchUp();
+            synchronized (XmppBackend.this) {
+                reply.complete(postsPage(channelId, owner, 0, limit, message -> true), null);
+            }
+        });
+        return reply;
     }
 
     private TLRPC.TL_messages_messages postsMessages(long channelId, List<Integer> messageIds) {
