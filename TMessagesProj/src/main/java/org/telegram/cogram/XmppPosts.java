@@ -5,6 +5,7 @@ import org.telegram.messenger.FileLog;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
@@ -59,6 +60,9 @@ final class XmppPosts {
 
     private final XmppIdMap ids;
     private final Host host;
+    /** Posts the server pushed, new or changed, and those it said were deleted, until the next sync takes them. */
+    final ConcurrentLinkedQueue<XmppIdMap.PostRow> arrived = new ConcurrentLinkedQueue<>();
+    final ConcurrentLinkedQueue<XmppIdMap.PostRow> deleted = new ConcurrentLinkedQueue<>();
 
     XmppPosts(XmppIdMap ids, Host host) {
         this.ids = ids;
@@ -125,8 +129,12 @@ final class XmppPosts {
         host.postsChanged();
     }
 
-    /** Keeps the posts an items element carries and forgets those it retracts. Returns whether any changed. */
+    /**
+     * Keeps the posts an items element carries and forgets those it retracts. Returns whether any changed. Those an
+     * event pushed wait in {@link #arrived} and {@link #deleted}, for Telegram to see them in a feed already open.
+     */
     private boolean readItems(long owner, Element items, String namespace) {
+        boolean live = namespace.equals(PUBSUB_EVENT);
         boolean changed = false;
         int now = host.now();
         int read = 0;
@@ -138,10 +146,18 @@ final class XmppPosts {
             if ("item".equals(child.getName())) {
                 Posts.Post post = Posts.parse(child.getAttribute("id"), child.findChild("entry", Posts.ATOM), now);
                 String body = post == null ? null : Posts.json(post);
-                changed |= body != null && ids.putPost(owner, post.id, post.published, post.updated, body) != null;
-            } else if ("retract".equals(child.getName()) && namespace.equals(PUBSUB_EVENT)) {
+                XmppIdMap.PostRow row = body == null ? null : ids.putPost(owner, post.id, post.published, post.updated, body);
+                if (row != null && live) {
+                    arrived.add(row);
+                }
+                changed |= row != null;
+            } else if ("retract".equals(child.getName()) && live) {
                 String item = child.getAttribute("id");
-                changed |= Posts.isId(item) && ids.deletePost(owner, item) != 0;
+                XmppIdMap.PostRow row = Posts.isId(item) ? ids.post(owner, item) : null;
+                if (row != null && ids.deletePost(owner, item) != 0) {
+                    deleted.add(row);
+                    changed = true;
+                }
             }
         }
         return changed;

@@ -1521,6 +1521,10 @@ final class XmppBackend implements GatewayBackend {
             }
             stories.cleanUp();
             updates.addAll(stories.takeUpdates());
+            TLRPC.Updates feed = feedUpdates();
+            if (feed != null) {
+                updates.add(feed);
+            }
         }
     }
 
@@ -4091,7 +4095,7 @@ final class XmppBackend implements GatewayBackend {
 
     // Posts (see Posts, XmppPosts): the feed and each person's own posts, answered as Telegram's requests for channels.
 
-    private static final String PREFERENCE_POSTS_PTS = "posts_pts";
+    private static final String PREFERENCE_POSTS_PTS = "posts_pts_";
     private static final String PREFERENCE_POSTS_PRIVATE = "posts_private";
     // Our followers and those asking to follow our private account, as the server last said; fetched again whenever
     // Telegram asks for our channel's info.
@@ -4128,7 +4132,7 @@ final class XmppBackend implements GatewayBackend {
                 return postsMessages(channelId, ((TLRPC.TL_channels_getMessages) request).id);
             } else if (request instanceof TLRPC.TL_updates_getChannelDifference) {
                 TLRPC.TL_updates_channelDifferenceEmpty empty = new TLRPC.TL_updates_channelDifferenceEmpty();
-                empty.pts = postsPts();
+                empty.pts = postsPts(channelId);
                 empty.flags = TLObject.FLAG_0;
                 empty.isFinal = true;
                 return empty;
@@ -4183,7 +4187,7 @@ final class XmppBackend implements GatewayBackend {
             full.about = "";
             full.chat_photo = new TLRPC.TL_photoEmpty();
             full.notify_settings = new TLRPC.TL_peerNotifySettings();
-            full.pts = postsPts();
+            full.pts = postsPts(Posts.DISCUSSION_ID);
             full.available_reactions = new TLRPC.TL_chatReactionsNone();
             full.flags = TLObject.FLAG_30;
             TLRPC.TL_messages_chatFull result = new TLRPC.TL_messages_chatFull();
@@ -4193,14 +4197,14 @@ final class XmppBackend implements GatewayBackend {
         } else if (request instanceof TLRPC.TL_messages_getHistory) {
             // The group is seen only through its threads.
             TLRPC.TL_messages_channelMessages empty = new TLRPC.TL_messages_channelMessages();
-            empty.pts = postsPts();
+            empty.pts = postsPts(Posts.DISCUSSION_ID);
             empty.chats.add(Posts.discussionChat());
             return empty;
         } else if (request instanceof TLRPC.TL_messages_readDiscussion || request instanceof TLRPC.TL_channels_readHistory) {
             return new TLRPC.TL_boolTrue();
         } else if (request instanceof TLRPC.TL_updates_getChannelDifference) {
             TLRPC.TL_updates_channelDifferenceEmpty empty = new TLRPC.TL_updates_channelDifferenceEmpty();
-            empty.pts = postsPts();
+            empty.pts = postsPts(Posts.DISCUSSION_ID);
             empty.flags = TLObject.FLAG_0;
             empty.isFinal = true;
             return empty;
@@ -4288,7 +4292,7 @@ final class XmppBackend implements GatewayBackend {
     /** A thread's comments, as Telegram pages them: below an id, or around it with a negative add_offset. */
     private TLRPC.TL_messages_channelMessages replies(TLRPC.TL_messages_getReplies request) {
         TLRPC.TL_messages_channelMessages result = new TLRPC.TL_messages_channelMessages();
-        result.pts = postsPts();
+        result.pts = postsPts(Posts.DISCUSSION_ID);
         result.chats.add(Posts.discussionChat());
         XmppIdMap.PostPart part = ids.postPart(request.msg_id);
         if (part == null) {
@@ -4344,7 +4348,7 @@ final class XmppBackend implements GatewayBackend {
         TLRPC.TL_messageReplies replies = new TLRPC.TL_messageReplies();
         replies.comments = true;
         replies.replies = comments.size();
-        replies.replies_pts = postsPts();
+        replies.replies_pts = postsPts(Posts.DISCUSSION_ID);
         replies.channel_id = Posts.DISCUSSION_ID;
         if (!comments.isEmpty()) {
             replies.max_id = comments.get(comments.size() - 1).id;
@@ -4380,8 +4384,8 @@ final class XmppBackend implements GatewayBackend {
                 updates.updates.add(sentId);
                 TL_update.TL_updateNewChannelMessage sent = new TL_update.TL_updateNewChannelMessage();
                 sent.message = message;
-                int pts = postsPts() + 1;
-                preferences.edit().putInt(PREFERENCE_POSTS_PTS, pts).apply();
+                int pts = postsPts(Posts.DISCUSSION_ID) + 1;
+                savePostsPts(Posts.DISCUSSION_ID, pts);
                 sent.pts = pts;
                 sent.pts_count = 1;
                 updates.updates.add(sent);
@@ -4409,7 +4413,7 @@ final class XmppBackend implements GatewayBackend {
                 posts.deleteComment(comment);
             }
             synchronized (XmppBackend.this) {
-                affected.pts = postsPts();
+                affected.pts = postsPts(Posts.DISCUSSION_ID);
                 affected.pts_count = 0;
                 reply.complete(affected, null);
             }
@@ -4637,7 +4641,7 @@ final class XmppBackend implements GatewayBackend {
     private TLRPC.TL_messages_channelMessages postsPage(long channelId, long owner, int offsetId, int limit,
                                                         java.util.function.Predicate<TLRPC.Message> wanted) {
         TLRPC.TL_messages_channelMessages result = new TLRPC.TL_messages_channelMessages();
-        result.pts = postsPts();
+        result.pts = postsPts(channelId);
         int max = Math.min(limit, 100);
         for (XmppIdMap.PostRow row : max <= 0 ? new ArrayList<XmppIdMap.PostRow>() : ids.posts(owner, selfId, offsetId, max)) {
             for (TLRPC.Message message : postMessages(row, channelId)) {
@@ -4703,9 +4707,57 @@ final class XmppBackend implements GatewayBackend {
         }
     }
 
-    /** The pts of the posts channels, which moves once for each post we publish, so Telegram takes it as new. */
-    private int postsPts() {
-        return preferences.getInt(PREFERENCE_POSTS_PTS, 1);
+    /**
+     * Telegram's updates for the posts the server pushed since the last sync: new or changed ones, and deleted ones,
+     * in the feed, so a feed already open shows them. Null when there are none.
+     */
+    private TLRPC.Updates feedUpdates() {
+        if (posts.arrived.isEmpty() && posts.deleted.isEmpty()) {
+            return null;
+        }
+        TLRPC.TL_updates updates = new TLRPC.TL_updates();
+        updates.date = now();
+        int pts = postsPts(Posts.FEED_ID);
+        List<TLRPC.Message> shown = new ArrayList<>();
+        for (XmppIdMap.PostRow row = posts.arrived.poll(); row != null; row = posts.arrived.poll()) {
+            for (TLRPC.Message message : postMessages(row, Posts.FEED_ID)) {
+                TL_update.TL_updateNewChannelMessage update = new TL_update.TL_updateNewChannelMessage();
+                update.message = message;
+                update.pts = ++pts;
+                update.pts_count = 1;
+                updates.updates.add(update);
+                shown.add(message);
+            }
+        }
+        for (XmppIdMap.PostRow row = posts.deleted.poll(); row != null; row = posts.deleted.poll()) {
+            Posts.Post post = Posts.fromJson(row.body);
+            TL_update.TL_updateDeleteChannelMessages gone = new TL_update.TL_updateDeleteChannelMessages();
+            gone.channel_id = Posts.FEED_ID;
+            for (int index = 0; post != null && index < post.media.size(); index++) {
+                gone.messages.add(ids.postMessageId(row, index));
+            }
+            gone.pts = pts += gone.messages.size();
+            gone.pts_count = gone.messages.size();
+            if (!gone.messages.isEmpty()) {
+                updates.updates.add(gone);
+            }
+        }
+        savePostsPts(Posts.FEED_ID, pts);
+        updates.chats.add(Posts.feedChat());
+        addAuthors(updates.users, shown);
+        return updates.updates.isEmpty() ? null : updates;
+    }
+
+    /**
+     * The pts of a posts channel (the feed, a person's own, or the comments' group), which moves once for each message
+     * Telegram is told of there; each channel counts its own, as Telegram expects, so none sees a gap.
+     */
+    private int postsPts(long channelId) {
+        return preferences.getInt(PREFERENCE_POSTS_PTS + channelId, 1);
+    }
+
+    private void savePostsPts(long channelId, int pts) {
+        preferences.edit().putInt(PREFERENCE_POSTS_PTS + channelId, pts).apply();
     }
 
     /**
@@ -4765,7 +4817,7 @@ final class XmppBackend implements GatewayBackend {
         full.read_outbox_max_id = full.read_inbox_max_id;
         full.chat_photo = new TLRPC.TL_photoEmpty();
         full.notify_settings = new TLRPC.TL_peerNotifySettings();
-        full.pts = postsPts();
+        full.pts = postsPts(channelId);
         full.available_reactions = new TLRPC.TL_chatReactionsNone();
         // Its posts' comments are threads of the discussion group.
         full.linked_chat_id = Posts.DISCUSSION_ID;
@@ -4922,7 +4974,7 @@ final class XmppBackend implements GatewayBackend {
         }
         long channelId = Posts.channelOf(selfId);
         List<TLRPC.Message> messages = postMessages(row, channelId);
-        int pts = postsPts();
+        int pts = postsPts(channelId);
         for (int i = 0; i < messages.size(); i++) {
             TLRPC.Message message = messages.get(i);
             // The messages come newest first: the last picture first.
@@ -4937,7 +4989,7 @@ final class XmppBackend implements GatewayBackend {
             sent.pts_count = 1;
             updates.updates.add(sent);
         }
-        preferences.edit().putInt(PREFERENCE_POSTS_PTS, pts).apply();
+        savePostsPts(channelId, pts);
         updates.chats.add(postsChat(channelId));
         addAuthors(updates.users, messages);
         return updates;
