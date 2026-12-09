@@ -28,7 +28,7 @@ final class XmppIdMap extends SQLiteOpenHelper {
     private final Map<String, Integer> messageIds = new HashMap<>();
 
     XmppIdMap(Context context) {
-        super(context, DATABASE, null, 10);
+        super(context, DATABASE, null, 12);
     }
 
     /** Forgets every id, so the next account starts with fresh message ids and pts. */
@@ -50,6 +50,8 @@ final class XmppIdMap extends SQLiteOpenHelper {
         createAlbums(db);
         createStories(db);
         addStoryColumns(db);
+        createPosts(db);
+        createComments(db);
     }
 
     @Override
@@ -80,6 +82,12 @@ final class XmppIdMap extends SQLiteOpenHelper {
         }
         if (oldVersion < 10) {
             addStoryColumns(db);
+        }
+        if (oldVersion < 11) {
+            createPosts(db);
+        }
+        if (oldVersion < 12) {
+            createComments(db);
         }
     }
 
@@ -170,6 +178,253 @@ final class XmppIdMap extends SQLiteOpenHelper {
                 new String[]{String.valueOf(owner), story, String.valueOf(viewer)})) {
             return cursor.moveToFirst() ? new StoryView(cursor.getLong(0), cursor.getInt(1), cursor.getString(2)) : null;
         }
+    }
+
+    /**
+     * Posts (see {@link Posts}): {@code posts} keeps the posts read here, by whose they are (peer id) and the id of
+     * their item, with Telegram's id for each ({@code id}: a message id by the time it was posted, so the feed and its
+     * author's channel list posts in that order, however late one is read), the times, and the post itself as
+     * {@link Posts#json}. {@code follows} has the people we follow, and those whose
+     * private account has our request ({@code requested}).
+     */
+    private static void createPosts(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE posts (id INTEGER PRIMARY KEY, owner INTEGER NOT NULL, item TEXT NOT NULL,"
+                + " published INTEGER NOT NULL, updated INTEGER NOT NULL, body TEXT NOT NULL, UNIQUE (owner, item))");
+        db.execSQL("CREATE INDEX posts_published ON posts (published)");
+        db.execSQL("CREATE TABLE follows (peer INTEGER PRIMARY KEY, requested INTEGER NOT NULL)");
+    }
+
+    /**
+     * The comments read here of each post ({@code owner} and {@code item} name the post), by the id of their item,
+     * with who wrote them as the server said, and Telegram's id for each in the discussion group, by its time.
+     */
+    private static void createComments(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE comments (id INTEGER PRIMARY KEY, owner INTEGER NOT NULL, item TEXT NOT NULL, comment TEXT NOT NULL,"
+                + " author INTEGER NOT NULL, published INTEGER NOT NULL, body TEXT NOT NULL, UNIQUE (owner, item, comment))");
+    }
+
+    /** A comment read from a row of {@code comments}. */
+    static final class CommentRow {
+        final int id;
+        final long owner;
+        final String item;
+        final String comment;
+        final long author;
+        final int published;
+        final String body;
+
+        CommentRow(Cursor cursor) {
+            id = cursor.getInt(0);
+            owner = cursor.getLong(1);
+            item = cursor.getString(2);
+            comment = cursor.getString(3);
+            author = cursor.getLong(4);
+            published = cursor.getInt(5);
+            body = cursor.getString(6);
+        }
+    }
+
+    private static final String COMMENT_COLUMNS = "id, owner, item, comment, author, published, body";
+
+    /** Keeps a comment of a post, once; returns its row. */
+    synchronized CommentRow putComment(long owner, String item, String comment, long author, int published, String body) {
+        String key = "comment:" + owner + "/" + item + "/" + comment;
+        ContentValues values = new ContentValues();
+        values.put("id", messageId(key, published * 1000L));
+        values.put("owner", owner);
+        values.put("item", item);
+        values.put("comment", comment);
+        values.put("author", author);
+        values.put("published", published);
+        values.put("body", body);
+        getWritableDatabase().insertWithOnConflict("comments", null, values, SQLiteDatabase.CONFLICT_IGNORE);
+        List<CommentRow> rows = commentRows("SELECT " + COMMENT_COLUMNS + " FROM comments WHERE owner = ? AND item = ? AND comment = ?",
+                new String[]{String.valueOf(owner), item, comment});
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /** A post's comments, oldest first. */
+    synchronized List<CommentRow> comments(long owner, String item) {
+        return commentRows("SELECT " + COMMENT_COLUMNS + " FROM comments WHERE owner = ? AND item = ? ORDER BY id",
+                new String[]{String.valueOf(owner), item});
+    }
+
+    synchronized CommentRow commentById(int id) {
+        List<CommentRow> rows = commentRows("SELECT " + COMMENT_COLUMNS + " FROM comments WHERE id = ?", new String[]{String.valueOf(id)});
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /** Forgets the comments of a post that are no longer on the server, keeping those listed. */
+    synchronized void keepComments(long owner, String item, java.util.Collection<String> kept) {
+        for (CommentRow row : comments(owner, item)) {
+            if (!kept.contains(row.comment)) {
+                deleteComment(row.id);
+            }
+        }
+    }
+
+    synchronized void deleteComment(int id) {
+        getWritableDatabase().delete("comments", "id = ?", new String[]{String.valueOf(id)});
+    }
+
+    private List<CommentRow> commentRows(String query, String[] args) {
+        ArrayList<CommentRow> rows = new ArrayList<>();
+        try (Cursor cursor = getReadableDatabase().rawQuery(query, args)) {
+            while (cursor.moveToNext()) {
+                rows.add(new CommentRow(cursor));
+            }
+        }
+        return rows;
+    }
+
+    /** A post read from a row of {@code posts}. */
+    static final class PostRow {
+        final int id;
+        final long owner;
+        final String item;
+        final int published;
+        final String body;
+
+        PostRow(Cursor cursor) {
+            id = cursor.getInt(0);
+            owner = cursor.getLong(1);
+            item = cursor.getString(2);
+            published = cursor.getInt(3);
+            body = cursor.getString(4);
+        }
+    }
+
+    private static final String POST_COLUMNS = "id, owner, item, published, body";
+    // The name a post's id is kept under among the message ids.
+    private static final String POST_PREFIX = "post:";
+
+    /**
+     * Keeps a post read from its author's node: new, or replacing the one kept when it was updated since. Returns
+     * its row, or null when the one kept is newer.
+     */
+    synchronized PostRow putPost(long owner, String item, int published, int updated, String body) {
+        SQLiteDatabase db = getWritableDatabase();
+        String[] key = {String.valueOf(owner), item};
+        ContentValues values = new ContentValues();
+        values.put("published", published);
+        values.put("updated", updated);
+        values.put("body", body);
+        if (db.update("posts", values, "owner = ? AND item = ? AND updated <= ?",
+                new String[]{key[0], key[1], String.valueOf(updated)}) == 0) {
+            if (post(owner, item) != null) {
+                return null;
+            }
+            values.put("id", messageId(POST_PREFIX + owner + "/" + item, published * 1000L));
+            values.put("owner", owner);
+            values.put("item", item);
+            db.insertOrThrow("posts", null, values);
+        }
+        return post(owner, item);
+    }
+
+    synchronized PostRow post(long owner, String item) {
+        List<PostRow> rows = postRows("SELECT " + POST_COLUMNS + " FROM posts WHERE owner = ? AND item = ?",
+                new String[]{String.valueOf(owner), item});
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    synchronized PostRow postById(int id) {
+        List<PostRow> rows = postRows("SELECT " + POST_COLUMNS + " FROM posts WHERE id = ?", new String[]{String.valueOf(id)});
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /** Forgets a post its author deleted. Returns its Telegram id, or 0 when it was not kept. */
+    synchronized int deletePost(long owner, String item) {
+        PostRow row = post(owner, item);
+        if (row != null) {
+            getWritableDatabase().delete("posts", "id = ?", new String[]{String.valueOf(row.id)});
+        }
+        return row == null ? 0 : row.id;
+    }
+
+    /**
+     * Posts newest first, below {@code beforeId} unless it is 0: one person's, or (owner 0) the feed's, which is ours
+     * and those of the people we follow.
+     */
+    synchronized List<PostRow> posts(long owner, long self, int beforeId, int limit) {
+        String who = owner != 0 ? "owner = ?" : "(owner = ? OR owner IN (SELECT peer FROM follows WHERE requested = 0))";
+        String where = who + (beforeId != 0 ? " AND id < ?" : "");
+        String first = String.valueOf(owner != 0 ? owner : self);
+        String[] args = beforeId != 0 ? new String[]{first, String.valueOf(beforeId)} : new String[]{first};
+        return postRows("SELECT " + POST_COLUMNS + " FROM posts WHERE " + where + " ORDER BY id DESC LIMIT "
+                + Math.max(1, Math.min(limit, 100)), args);
+    }
+
+    private List<PostRow> postRows(String query, String[] args) {
+        ArrayList<PostRow> rows = new ArrayList<>();
+        try (Cursor cursor = getReadableDatabase().rawQuery(query, args)) {
+            while (cursor.moveToNext()) {
+                rows.add(new PostRow(cursor));
+            }
+        }
+        return rows;
+    }
+
+    /**
+     * Telegram's id for one picture or video of a post: the post's own id for the first, and for the others ids taken
+     * by the same time, so an album's messages stay together and in order.
+     */
+    synchronized int postMessageId(PostRow row, int index) {
+        return index == 0 ? row.id : messageId(POST_PREFIX + row.owner + "/" + row.item + "#" + index, row.published * 1000L);
+    }
+
+    /** The post and the index of its picture or video a Telegram id names, or null for any other id. */
+    synchronized PostPart postPart(int messageId) {
+        String uuid = messageUuid(messageId);
+        if (uuid == null || !uuid.startsWith(POST_PREFIX)) {
+            return null;
+        }
+        String rest = uuid.substring(POST_PREFIX.length());
+        int slash = rest.indexOf('/');
+        int hash = rest.indexOf('#');
+        try {
+            long owner = Long.parseLong(rest.substring(0, slash));
+            String item = hash < 0 ? rest.substring(slash + 1) : rest.substring(slash + 1, hash);
+            int index = hash < 0 ? 0 : Integer.parseInt(rest.substring(hash + 1));
+            PostRow row = post(owner, item);
+            return row == null ? null : new PostPart(row, index);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** One picture or video of a post kept here. */
+    static final class PostPart {
+        final PostRow row;
+        final int index;
+
+        PostPart(PostRow row, int index) {
+            this.row = row;
+            this.index = index;
+        }
+    }
+
+    /** Records that we follow someone, or asked to ({@code requested}, for a private account). */
+    synchronized void putFollow(long peer, boolean requested) {
+        ContentValues values = new ContentValues();
+        values.put("peer", peer);
+        values.put("requested", requested ? 1 : 0);
+        getWritableDatabase().insertWithOnConflict("follows", null, values, SQLiteDatabase.CONFLICT_REPLACE);
+    }
+
+    synchronized void deleteFollow(long peer) {
+        getWritableDatabase().delete("follows", "peer = ?", new String[]{String.valueOf(peer)});
+    }
+
+    /** The people we follow (requested false) or asked to follow (true), by peer id. */
+    synchronized Map<Long, Boolean> follows() {
+        HashMap<Long, Boolean> follows = new HashMap<>();
+        try (Cursor cursor = getReadableDatabase().rawQuery("SELECT peer, requested FROM follows", null)) {
+            while (cursor.moveToNext()) {
+                follows.put(cursor.getLong(0), cursor.getInt(1) != 0);
+            }
+        }
+        return follows;
     }
 
     /** A story read from a row of {@code stories}. */

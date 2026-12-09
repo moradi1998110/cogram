@@ -8,6 +8,7 @@ import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.MoreExecutors;
 import eu.siacs.conversations.Config;
+import eu.siacs.conversations.entities.Account;
 import eu.siacs.conversations.xml.Namespace;
 import eu.siacs.conversations.xmpp.Jid;
 import eu.siacs.conversations.xmpp.XmppConnection;
@@ -32,10 +33,17 @@ import im.conversations.android.xmpp.model.pubsub.owner.PubSubOwner;
 import im.conversations.android.xmpp.model.stanza.Iq;
 import im.conversations.android.xmpp.model.stanza.Message;
 import java.util.Map;
+import java.util.function.BiConsumer;
 
 public class PubSubManager extends AbstractManager {
 
     private static final String SINGLETON_ITEM_ID = "current";
+
+    /**
+     * Phogram: told of every PubSub event the server sends this account, after the engine's own handling, so the
+     * app can follow nodes of its own (posts, comments, likes). It ignores the nodes it does not know.
+     */
+    public static volatile BiConsumer<Account, Message> appEvents;
 
     public PubSubManager(Context context, XmppConnection connection) {
         super(context, connection);
@@ -63,6 +71,10 @@ public class PubSubManager extends AbstractManager {
         } else if (action instanceof Delete delete) {
             // delete is the deletion of the node itself
             handleDelete(message, delete);
+        }
+        final var listener = appEvents;
+        if (listener != null) {
+            listener.accept(getAccount(), message);
         }
     }
 

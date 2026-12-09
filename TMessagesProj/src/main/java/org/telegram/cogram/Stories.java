@@ -394,8 +394,8 @@ final class Stories {
         }
     }
 
-    /** A new story's name: random, so nothing about the sender or the time can be read from it. */
-    private static String newId() {
+    /** A new story's or post's name: random, so nothing about the sender or the time can be read from it. */
+    static String newId() {
         byte[] bytes = new byte[16];
         new java.security.SecureRandom().nextBytes(bytes);
         return android.util.Base64.encodeToString(bytes, android.util.Base64.URL_SAFE | android.util.Base64.NO_PADDING | android.util.Base64.NO_WRAP);
@@ -445,16 +445,20 @@ final class Stories {
     // Formatting: the kinds a story's caption can have in Telegram, by a short name each.
 
     private static TLRPC.MessageEntity entity(JSONObject json, int captionLength) {
-        if (json == null) {
-            return null;
-        }
-        int offset = json.optInt("o", -1);
-        int length = json.optInt("l", -1);
-        if (offset < 0 || length < 1 || offset > captionLength || length > captionLength - offset) {
+        return json == null ? null
+                : entityOf(json.optString("t", ""), json.optInt("o", -1), json.optInt("l", -1), json.optString("u", ""), captionLength);
+    }
+
+    /**
+     * Telegram's formatting of a kind by its short name (b, i, u, s, c, p, sp, q, l, tu with a web link), over a part
+     * of a text of {@code textLength}; null for any other kind or a part outside the text. Posts use it too.
+     */
+    static TLRPC.MessageEntity entityOf(String type, int offset, int length, String url, int textLength) {
+        if (offset < 0 || length < 1 || offset > textLength || length > textLength - offset) {
             return null;
         }
         TLRPC.MessageEntity entity;
-        switch (json.optString("t", "")) {
+        switch (type) {
             case "b": entity = new TLRPC.TL_messageEntityBold(); break;
             case "i": entity = new TLRPC.TL_messageEntityItalic(); break;
             case "u": entity = new TLRPC.TL_messageEntityUnderline(); break;
@@ -465,12 +469,12 @@ final class Stories {
             case "q": entity = new TLRPC.TL_messageEntityBlockquote(); break;
             case "l": entity = new TLRPC.TL_messageEntityUrl(); break;
             case "tu": {
-                String url = webUrl(json.optString("u", ""));
-                if (url == null) {
+                String web = webUrl(url);
+                if (web == null) {
                     return null;
                 }
                 TLRPC.TL_messageEntityTextUrl link = new TLRPC.TL_messageEntityTextUrl();
-                link.url = url;
+                link.url = web;
                 entity = link;
                 break;
             }
@@ -486,8 +490,23 @@ final class Stories {
     }
 
     private static JSONObject entityJson(TLRPC.MessageEntity entity) throws JSONException {
+        String type = entityType(entity);
+        if (type == null) {
+            return null;
+        }
+        JSONObject json = new JSONObject();
+        json.put("t", type);
+        json.put("o", entity.offset);
+        json.put("l", entity.length);
+        if ("tu".equals(type)) {
+            json.put("u", entity.url);
+        }
+        return json;
+    }
+
+    /** The short name of a formatting Phogram carries (see {@link #entityOf}), or null for any other or a bad link. */
+    static String entityType(TLRPC.MessageEntity entity) {
         String type;
-        String url = null;
         if (entity instanceof TLRPC.TL_messageEntityBold) {
             type = "b";
         } else if (entity instanceof TLRPC.TL_messageEntityItalic) {
@@ -507,22 +526,11 @@ final class Stories {
         } else if (entity instanceof TLRPC.TL_messageEntityUrl) {
             type = "l";
         } else if (entity instanceof TLRPC.TL_messageEntityTextUrl) {
-            type = "tu";
-            url = webUrl(entity.url);
-            if (url == null) {
-                return null;
-            }
+            type = webUrl(entity.url) != null ? "tu" : null;
         } else {
-            return null;
+            type = null;
         }
-        JSONObject json = new JSONObject();
-        json.put("t", type);
-        json.put("o", entity.offset);
-        json.put("l", entity.length);
-        if (url != null) {
-            json.put("u", url);
-        }
-        return json;
+        return type;
     }
 
     // Areas: a link, a place by its coordinates, or a reaction sticker, each at a spot on the picture
@@ -633,7 +641,7 @@ final class Stories {
     }
 
     /** A link a story may carry: http or https only, so no other app is opened by a scheme it handles. */
-    private static String webUrl(String url) {
+    static String webUrl(String url) {
         if (url == null || url.isEmpty() || url.length() > MAX_URL) {
             return null;
         }

@@ -74,6 +74,7 @@ import eu.siacs.conversations.xmpp.manager.MessageArchiveManager;
 import eu.siacs.conversations.xmpp.manager.ModerationManager;
 import eu.siacs.conversations.xmpp.manager.MultiUserChatManager;
 import eu.siacs.conversations.xmpp.manager.PresenceManager;
+import eu.siacs.conversations.xmpp.manager.PubSubManager;
 import eu.siacs.conversations.xmpp.manager.ReactionManager;
 
 /**
@@ -127,6 +128,7 @@ final class XmppBackend implements GatewayBackend {
     private final SharedPreferences preferences = context.getSharedPreferences("cogram_xmpp", Activity.MODE_PRIVATE);
     private final XmppIdMap ids = new XmppIdMap(context);
     private final XmppStories stories = new XmppStories(ids, new StoriesHost());
+    private final XmppPosts posts = new XmppPosts(ids, new PostsHost());
     private final ExecutorService events = Executors.newSingleThreadExecutor();
     private static final long SYNC_WAKE_LOCK_MS = 5_000;
     private final PowerManager.WakeLock syncWakeLock = createSyncWakeLock(context);
@@ -298,6 +300,9 @@ final class XmppBackend implements GatewayBackend {
         DiscoManager.APP_FEATURES.add(TimedMedia.FEATURE);
         // Likewise for stories, which only a Phogram that shows them is sent.
         DiscoManager.APP_FEATURES.add(Stories.FEATURE);
+        // Posts of the people we follow, which the server pushes as PubSub events.
+        PubSubManager.appEvents = posts::onEvent;
+        posts.privateAccount = preferences.getBoolean(PREFERENCE_POSTS_PRIVATE, false);
         // Started as a foreground service, the one way Android lets its connection run on with no screen open.
         // Android refuses it in the background without an exemption; the binding below still creates the service,
         // and the app's next time on screen starts it again (BackgroundHealth.keepEngineRunning).
@@ -1524,6 +1529,10 @@ final class XmppBackend implements GatewayBackend {
             }
             stories.cleanUp();
             updates.addAll(stories.takeUpdates());
+            TLRPC.Updates feed = feedUpdates();
+            if (feed != null) {
+                updates.add(feed);
+            }
         }
     }
 
@@ -3409,6 +3418,8 @@ final class XmppBackend implements GatewayBackend {
         if (contact == null) {
             return;
         }
+        // Someone blocked can no longer read or follow our posts; unblocked, they may again.
+        postsWork.execute(() -> posts.setBlocked(userId, blocked));
         if (!blocked) {
             service.sendUnblockRequest(contact);
             return;
@@ -3481,6 +3492,13 @@ final class XmppBackend implements GatewayBackend {
      */
     @Override
     public TLRPC.TL_upload_file mediaFile(long mediaId, long offset, int limit) {
+        // A post's picture or video is no message of the engine's: it is fetched from its link (see PostMedia).
+        XmppIdMap.PostPart post = ids.postPart((int) (mediaId & 0xffffffffL));
+        if (post != null) {
+            Posts.Post kept = Posts.fromJson(post.row.body);
+            File postFile = kept == null || post.index >= kept.media.size() ? null : PostMedia.file(context, kept.media.get(post.index));
+            return postFile == null ? null : filePart(postFile, offset, limit);
+        }
         // An older file, such as a story's that its chat does not show, may be only in the engine's database.
         String uuid = ids.messageUuid((int) (mediaId & 0xffffffffL));
         Message message = uuid == null ? null : messageWithUuid(uuid);
@@ -3520,6 +3538,11 @@ final class XmppBackend implements GatewayBackend {
             }
             file = service.getFileBackend().getFile(message);
         }
+        return filePart(file, offset, limit);
+    }
+
+    /** Part of a file on this device, as Telegram's loaders ask for it. */
+    private static TLRPC.TL_upload_file filePart(File file, long offset, int limit) {
         try (RandomAccessFile input = new RandomAccessFile(file, "r")) {
             int length = (int) Math.max(0, Math.min(limit, input.length() - offset));
             byte[] bytes = new byte[length];
@@ -3710,6 +3733,7 @@ final class XmppBackend implements GatewayBackend {
         }
         // The profile's stories tab, shown once its owner keeps a story there.
         full.stories_pinned_available = !ids.storiesBefore(userId, true, 0, 1).isEmpty();
+        personalChannel(full, userId);
         Contact contact = userId == selfId ? null : contact(userId);
         if (contact != null && calls != null) {
             // Telegram shows its call buttons only when the contact's client can answer.
@@ -4099,6 +4123,968 @@ final class XmppBackend implements GatewayBackend {
         return ids.peerId(message.getConversation().getAddress().asBareJid().toString());
     }
 
+    // Posts (see Posts, XmppPosts): the feed and each person's own posts, answered as Telegram's requests for channels.
+
+    private static final String PREFERENCE_POSTS_PTS = "posts_pts_";
+    private static final String PREFERENCE_POSTS_PRIVATE = "posts_private";
+    // Our followers and those asking to follow our private account, as the server last said; fetched again whenever
+    // Telegram asks for our channel's info.
+    private volatile List<Long> followers = new ArrayList<>();
+    private volatile List<Long> followRequests = new ArrayList<>();
+    private final ExecutorService postsWork = Executors.newSingleThreadExecutor();
+    // When each person's posts were last fetched for their profile, so opening it often fetches them once.
+    private final Map<Long, Long> postsFetched = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long POSTS_FETCH_MS = 5 * 60 * 1000;
+    private volatile long feedSynced;
+    private static final long FEED_SYNC_MS = 10 * 60 * 1000;
+
+    @Override
+    public TLObject posts(TLObject request) {
+        if (isDiscussionRequest(request)) {
+            synchronized (this) {
+                return service == null ? null : discussion(request);
+            }
+        }
+        long channelId = postsChannelOf(request);
+        if (channelId == 0) {
+            return null;
+        }
+        synchronized (this) {
+            if (service == null) {
+                return null;
+            }
+            long owner = Posts.ownerOf(channelId);
+            if (request instanceof TLRPC.TL_messages_getHistory) {
+                return postsHistory(channelId, owner, (TLRPC.TL_messages_getHistory) request);
+            } else if (request instanceof TLRPC.TL_channels_getFullChannel) {
+                return postsFull(channelId, owner);
+            } else if (request instanceof TLRPC.TL_channels_getMessages) {
+                return postsMessages(channelId, ((TLRPC.TL_channels_getMessages) request).id);
+            } else if (request instanceof TLRPC.TL_updates_getChannelDifference) {
+                TLRPC.TL_updates_channelDifferenceEmpty empty = new TLRPC.TL_updates_channelDifferenceEmpty();
+                empty.pts = postsPts(channelId);
+                empty.flags = TLObject.FLAG_0;
+                empty.isFinal = true;
+                return empty;
+            } else if (request instanceof TLRPC.TL_channels_readHistory) {
+                return new TLRPC.TL_boolTrue();
+            } else if (request instanceof TLRPC.TL_channels_joinChannel || request instanceof TLRPC.TL_channels_leaveChannel) {
+                return follow(channelId, owner, request instanceof TLRPC.TL_channels_joinChannel);
+            } else if (owner == selfId && request instanceof TLRPC.TL_channels_toggleJoinRequest) {
+                return setPrivate(channelId, ((TLRPC.TL_channels_toggleJoinRequest) request).enabled);
+            } else if (owner == selfId && request instanceof TLRPC.TL_messages_getChatInviteImporters) {
+                return importers(((TLRPC.TL_messages_getChatInviteImporters) request).requested);
+            } else if (owner == selfId && request instanceof TLRPC.TL_channels_getParticipants) {
+                return subscribers();
+            } else if (owner == selfId && request instanceof TLRPC.TL_messages_hideChatJoinRequest) {
+                TLRPC.TL_messages_hideChatJoinRequest hide = (TLRPC.TL_messages_hideChatJoinRequest) request;
+                return answerRequests(channelId, java.util.Collections.singletonList(hide.user_id.user_id), hide.approved);
+            } else if (owner == selfId && request instanceof TLRPC.TL_messages_hideAllChatJoinRequests) {
+                return answerRequests(channelId, followRequests, ((TLRPC.TL_messages_hideAllChatJoinRequests) request).approved);
+            } else if (request instanceof TLRPC.TL_messages_search) {
+                return postsSearch(channelId, owner, (TLRPC.TL_messages_search) request);
+            } else if (request instanceof TLRPC.TL_messages_getSearchCounters) {
+                return postsCounters(owner, ((TLRPC.TL_messages_getSearchCounters) request).filters);
+            } else if (request instanceof TLRPC.TL_channels_getChannels) {
+                TLRPC.TL_messages_chats chats = new TLRPC.TL_messages_chats();
+                chats.chats.addAll(roomChats());
+                for (TLRPC.InputChannel channel : ((TLRPC.TL_channels_getChannels) request).id) {
+                    if (channel != null && Posts.ownerOf(channel.channel_id) >= 0) {
+                        chats.chats.add(postsChat(channel.channel_id));
+                    }
+                }
+                return chats;
+            }
+            return null;
+        }
+    }
+
+    // Comments (see XmppPosts#fetchComments): each post's comments are a thread of one discussion group, as Telegram
+    // shows a channel post's comments. The thread's id is the post's own message id.
+
+    /** Answers Telegram's requests about comments: a post's thread, its comments, and deleting them. */
+    private TLObject discussion(TLObject request) {
+        if (request instanceof TLRPC.TL_messages_getDiscussionMessage) {
+            TLRPC.TL_messages_getDiscussionMessage get = (TLRPC.TL_messages_getDiscussionMessage) request;
+            return discussionMessage(get.peer.channel_id, get.msg_id);
+        } else if (request instanceof TLRPC.TL_messages_getReplies) {
+            return replies((TLRPC.TL_messages_getReplies) request);
+        } else if (request instanceof TLRPC.TL_channels_deleteMessages) {
+            return deleteComments(((TLRPC.TL_channels_deleteMessages) request).id);
+        } else if (request instanceof TLRPC.TL_channels_getFullChannel) {
+            TLRPC.TL_channelFull full = new TLRPC.TL_channelFull();
+            full.id = Posts.DISCUSSION_ID;
+            full.about = "";
+            full.chat_photo = new TLRPC.TL_photoEmpty();
+            full.notify_settings = new TLRPC.TL_peerNotifySettings();
+            full.pts = postsPts(Posts.DISCUSSION_ID);
+            full.available_reactions = new TLRPC.TL_chatReactionsNone();
+            full.flags = TLObject.FLAG_30;
+            TLRPC.TL_messages_chatFull result = new TLRPC.TL_messages_chatFull();
+            result.full_chat = full;
+            result.chats.add(Posts.discussionChat());
+            return result;
+        } else if (request instanceof TLRPC.TL_messages_getHistory) {
+            // The group is seen only through its threads.
+            TLRPC.TL_messages_channelMessages empty = new TLRPC.TL_messages_channelMessages();
+            empty.pts = postsPts(Posts.DISCUSSION_ID);
+            empty.chats.add(Posts.discussionChat());
+            return empty;
+        } else if (request instanceof TLRPC.TL_messages_readDiscussion || request instanceof TLRPC.TL_channels_readHistory) {
+            return new TLRPC.TL_boolTrue();
+        } else if (request instanceof TLRPC.TL_updates_getChannelDifference) {
+            TLRPC.TL_updates_channelDifferenceEmpty empty = new TLRPC.TL_updates_channelDifferenceEmpty();
+            empty.pts = postsPts(Posts.DISCUSSION_ID);
+            empty.flags = TLObject.FLAG_0;
+            empty.isFinal = true;
+            return empty;
+        }
+        return null;
+    }
+
+    /** Whether a request is about comments: the discussion group, or a post's thread asked of its channel. */
+    private static boolean isDiscussionRequest(TLObject request) {
+        if (request instanceof TLRPC.TL_messages_getDiscussionMessage) {
+            TLRPC.InputPeer peer = ((TLRPC.TL_messages_getDiscussionMessage) request).peer;
+            return peer instanceof TLRPC.TL_inputPeerChannel && Posts.ownerOf(peer.channel_id) >= 0;
+        } else if (request instanceof TLRPC.TL_messages_readDiscussion) {
+            TLRPC.InputPeer peer = ((TLRPC.TL_messages_readDiscussion) request).peer;
+            return peer instanceof TLRPC.TL_inputPeerChannel && (Posts.ownerOf(peer.channel_id) >= 0 || peer.channel_id == Posts.DISCUSSION_ID);
+        } else if (request instanceof TLRPC.TL_messages_getReplies) {
+            return isDiscussion(((TLRPC.TL_messages_getReplies) request).peer);
+        } else if (request instanceof TLRPC.TL_messages_getHistory) {
+            return isDiscussion(((TLRPC.TL_messages_getHistory) request).peer);
+        } else if (request instanceof TLRPC.TL_channels_deleteMessages) {
+            return channelId(((TLRPC.TL_channels_deleteMessages) request).channel) == Posts.DISCUSSION_ID;
+        } else if (request instanceof TLRPC.TL_channels_getFullChannel) {
+            return channelId(((TLRPC.TL_channels_getFullChannel) request).channel) == Posts.DISCUSSION_ID;
+        } else if (request instanceof TLRPC.TL_channels_readHistory) {
+            return channelId(((TLRPC.TL_channels_readHistory) request).channel) == Posts.DISCUSSION_ID;
+        } else if (request instanceof TLRPC.TL_updates_getChannelDifference) {
+            return channelId(((TLRPC.TL_updates_getChannelDifference) request).channel) == Posts.DISCUSSION_ID;
+        }
+        return false;
+    }
+
+    private static boolean isDiscussion(TLRPC.InputPeer peer) {
+        return peer instanceof TLRPC.TL_inputPeerChannel && peer.channel_id == Posts.DISCUSSION_ID;
+    }
+
+    /**
+     * A post's thread: its first picture, with the caption, as the discussion group's message the thread starts at.
+     * The comments are fetched first, so the thread opens with them.
+     */
+    private TLObject discussionMessage(long channelId, int messageId) {
+        XmppIdMap.PostPart part = ids.postPart(messageId);
+        Posts.Post post = part == null ? null : Posts.fromJson(part.row.body);
+        DeferredReply reply = new DeferredReply();
+        if (post == null || !post.comments) {
+            reply.complete(null, roomError("MSG_ID_INVALID"));
+            return reply;
+        }
+        XmppIdMap.PostRow row = part.row;
+        postsWork.execute(() -> {
+            posts.fetchComments(row.owner, row.item);
+            synchronized (XmppBackend.this) {
+                TLRPC.TL_messages_discussionMessage result = new TLRPC.TL_messages_discussionMessage();
+                List<TLRPC.Message> messages = postMessages(row, Posts.DISCUSSION_ID);
+                // The first picture, with the caption, whose id is the post's and so the thread's.
+                TLRPC.Message start = messages.get(messages.size() - 1);
+                TLRPC.TL_messageFwdHeader from = new TLRPC.TL_messageFwdHeader();
+                TLRPC.TL_peerChannel channel = new TLRPC.TL_peerChannel();
+                channel.channel_id = channelId;
+                from.from_id = channel;
+                from.channel_post = row.id;
+                from.date = start.date;
+                from.saved_from_peer = channel;
+                from.saved_from_msg_id = row.id;
+                from.flags = TLObject.FLAG_0 | TLObject.FLAG_2 | TLObject.FLAG_4;
+                start.fwd_from = from;
+                start.flags |= TLObject.FLAG_2;
+                result.messages.add(start);
+                List<XmppIdMap.CommentRow> comments = ids.comments(row.owner, row.item);
+                int newest = comments.isEmpty() ? 0 : comments.get(comments.size() - 1).id;
+                result.max_id = newest;
+                result.read_inbox_max_id = newest;
+                result.read_outbox_max_id = newest;
+                result.flags = TLObject.FLAG_0 | TLObject.FLAG_1 | TLObject.FLAG_2;
+                result.chats.add(Posts.discussionChat());
+                result.chats.add(postsChat(channelId));
+                List<TLRPC.Message> all = new ArrayList<>(result.messages);
+                all.addAll(commentMessages(row, comments));
+                addAuthors(result.users, all);
+                reply.complete(result, null);
+            }
+        });
+        return reply;
+    }
+
+    /** A thread's comments, as Telegram pages them: below an id, or around it with a negative add_offset. */
+    private TLRPC.TL_messages_channelMessages replies(TLRPC.TL_messages_getReplies request) {
+        TLRPC.TL_messages_channelMessages result = new TLRPC.TL_messages_channelMessages();
+        result.pts = postsPts(Posts.DISCUSSION_ID);
+        result.chats.add(Posts.discussionChat());
+        XmppIdMap.PostPart part = ids.postPart(request.msg_id);
+        if (part == null) {
+            return result;
+        }
+        List<TLRPC.Message> newestFirst = commentMessages(part.row, ids.comments(part.row.owner, part.row.item));
+        java.util.Collections.reverse(newestFirst);
+        int start = 0;
+        while (request.offset_id != 0 && start < newestFirst.size() && newestFirst.get(start).id >= request.offset_id) {
+            start++;
+        }
+        start = Math.max(0, start + request.add_offset);
+        int end = Math.min(newestFirst.size(), start + Math.max(1, Math.min(request.limit, 100)));
+        for (int i = start; i < end; i++) {
+            TLRPC.Message message = newestFirst.get(i);
+            if ((request.max_id == 0 || message.id < request.max_id) && message.id > request.min_id) {
+                result.messages.add(message);
+            }
+        }
+        result.count = newestFirst.size();
+        addAuthors(result.users, result.messages);
+        return result;
+    }
+
+    /** A post's comments as messages of its thread, oldest first. */
+    private List<TLRPC.Message> commentMessages(XmppIdMap.PostRow row, List<XmppIdMap.CommentRow> comments) {
+        ArrayList<TLRPC.Message> messages = new ArrayList<>();
+        for (XmppIdMap.CommentRow comment : comments) {
+            TLRPC.TL_message tl = new TLRPC.TL_message();
+            tl.id = comment.id;
+            TLRPC.TL_peerChannel group = new TLRPC.TL_peerChannel();
+            group.channel_id = Posts.DISCUSSION_ID;
+            tl.peer_id = group;
+            tl.dialog_id = -Posts.DISCUSSION_ID;
+            tl.from_id = peerUser(comment.author);
+            tl.out = comment.author == selfId;
+            tl.date = comment.published;
+            tl.message = comment.body;
+            tl.media = new TLRPC.TL_messageMediaEmpty();
+            TLRPC.TL_messageReplyHeader header = new TLRPC.TL_messageReplyHeader();
+            header.reply_to_msg_id = row.id;
+            header.flags |= TLObject.FLAG_4;
+            tl.reply_to = header;
+            tl.flags = TLObject.FLAG_8 | TLObject.FLAG_3;
+            messages.add(tl);
+        }
+        return messages;
+    }
+
+    /** What a post shows of its comments: how many, so Telegram puts its Comments button under it. */
+    private TLRPC.TL_messageReplies postReplies(XmppIdMap.PostRow row) {
+        List<XmppIdMap.CommentRow> comments = ids.comments(row.owner, row.item);
+        TLRPC.TL_messageReplies replies = new TLRPC.TL_messageReplies();
+        replies.comments = true;
+        replies.replies = comments.size();
+        replies.replies_pts = postsPts(Posts.DISCUSSION_ID);
+        replies.channel_id = Posts.DISCUSSION_ID;
+        if (!comments.isEmpty()) {
+            replies.max_id = comments.get(comments.size() - 1).id;
+            replies.read_max_id = replies.max_id;
+            replies.flags |= TLObject.FLAG_2 | TLObject.FLAG_3;
+        }
+        return replies;
+    }
+
+    /** Writes a comment of ours in a post's thread; answers once the server took it. */
+    @Override
+    public synchronized TLObject sendComment(int threadId, String text, long randomId) {
+        XmppIdMap.PostPart part = ids.postPart(threadId);
+        DeferredReply reply = new DeferredReply();
+        if (part == null || service == null) {
+            reply.complete(null, roomError("MSG_ID_INVALID"));
+            return reply;
+        }
+        XmppIdMap.PostRow row = part.row;
+        postsWork.execute(() -> {
+            XmppIdMap.CommentRow comment = posts.comment(row.owner, row.item, text);
+            synchronized (XmppBackend.this) {
+                if (comment == null) {
+                    reply.complete(null, roomError(ERROR_SEND_FAILED));
+                    return;
+                }
+                TLRPC.Message message = commentMessages(row, java.util.Collections.singletonList(comment)).get(0);
+                TLRPC.TL_updates updates = new TLRPC.TL_updates();
+                updates.date = now();
+                TL_update.TL_updateMessageID sentId = new TL_update.TL_updateMessageID();
+                sentId.id = message.id;
+                sentId.random_id = randomId;
+                updates.updates.add(sentId);
+                TL_update.TL_updateNewChannelMessage sent = new TL_update.TL_updateNewChannelMessage();
+                sent.message = message;
+                int pts = postsPts(Posts.DISCUSSION_ID) + 1;
+                savePostsPts(Posts.DISCUSSION_ID, pts);
+                sent.pts = pts;
+                sent.pts_count = 1;
+                updates.updates.add(sent);
+                updates.chats.add(Posts.discussionChat());
+                addAuthors(updates.users, java.util.Collections.singletonList(message));
+                reply.complete(updates, null);
+            }
+        });
+        return reply;
+    }
+
+    /** Deletes comments: ours, and any on a post of ours. Answers once the server took them. */
+    private TLObject deleteComments(List<Integer> messageIds) {
+        List<XmppIdMap.CommentRow> comments = new ArrayList<>();
+        for (int id : messageIds) {
+            XmppIdMap.CommentRow comment = ids.commentById(id);
+            if (comment != null && (comment.author == selfId || comment.owner == selfId)) {
+                comments.add(comment);
+            }
+        }
+        DeferredReply reply = new DeferredReply();
+        postsWork.execute(() -> {
+            TLRPC.TL_messages_affectedMessages affected = new TLRPC.TL_messages_affectedMessages();
+            for (XmppIdMap.CommentRow comment : comments) {
+                posts.deleteComment(comment);
+            }
+            synchronized (XmppBackend.this) {
+                affected.pts = postsPts(Posts.DISCUSSION_ID);
+                affected.pts_count = 0;
+                reply.complete(affected, null);
+            }
+        });
+        return reply;
+    }
+
+    /** The posts channel a request is about, or 0 when it is about none. */
+    private static long postsChannelOf(TLObject request) {
+        long channelId = 0;
+        if (request instanceof TLRPC.TL_messages_getHistory) {
+            channelId = channelId(((TLRPC.TL_messages_getHistory) request).peer);
+        } else if (request instanceof TLRPC.TL_channels_getFullChannel) {
+            channelId = channelId(((TLRPC.TL_channels_getFullChannel) request).channel);
+        } else if (request instanceof TLRPC.TL_channels_getMessages) {
+            channelId = channelId(((TLRPC.TL_channels_getMessages) request).channel);
+        } else if (request instanceof TLRPC.TL_updates_getChannelDifference) {
+            channelId = channelId(((TLRPC.TL_updates_getChannelDifference) request).channel);
+        } else if (request instanceof TLRPC.TL_channels_readHistory) {
+            channelId = channelId(((TLRPC.TL_channels_readHistory) request).channel);
+        } else if (request instanceof TLRPC.TL_channels_joinChannel) {
+            channelId = channelId(((TLRPC.TL_channels_joinChannel) request).channel);
+        } else if (request instanceof TLRPC.TL_channels_leaveChannel) {
+            channelId = channelId(((TLRPC.TL_channels_leaveChannel) request).channel);
+        } else if (request instanceof TLRPC.TL_messages_search) {
+            channelId = channelId(((TLRPC.TL_messages_search) request).peer);
+        } else if (request instanceof TLRPC.TL_messages_getSearchCounters) {
+            channelId = channelId(((TLRPC.TL_messages_getSearchCounters) request).peer);
+        } else if (request instanceof TLRPC.TL_channels_toggleJoinRequest) {
+            channelId = channelId(((TLRPC.TL_channels_toggleJoinRequest) request).channel);
+        } else if (request instanceof TLRPC.TL_channels_getParticipants) {
+            channelId = channelId(((TLRPC.TL_channels_getParticipants) request).channel);
+        } else if (request instanceof TLRPC.TL_messages_getChatInviteImporters) {
+            channelId = channelId(((TLRPC.TL_messages_getChatInviteImporters) request).peer);
+        } else if (request instanceof TLRPC.TL_messages_hideChatJoinRequest) {
+            channelId = channelId(((TLRPC.TL_messages_hideChatJoinRequest) request).peer);
+        } else if (request instanceof TLRPC.TL_messages_hideAllChatJoinRequests) {
+            channelId = channelId(((TLRPC.TL_messages_hideAllChatJoinRequests) request).peer);
+        } else if (request instanceof TLRPC.TL_channels_getChannels) {
+            for (TLRPC.InputChannel channel : ((TLRPC.TL_channels_getChannels) request).id) {
+                if (Posts.ownerOf(channelId(channel)) >= 0) {
+                    return channelId(channel);
+                }
+            }
+        }
+        return Posts.ownerOf(channelId) >= 0 ? channelId : 0;
+    }
+
+    private static long channelId(TLRPC.InputChannel channel) {
+        return channel == null ? 0 : channel.channel_id;
+    }
+
+    private static long channelId(TLRPC.InputPeer peer) {
+        return peer instanceof TLRPC.TL_inputPeerChannel ? peer.channel_id : 0;
+    }
+
+    /** A posts channel: the feed, or a person's own posts, named after them; ours is where we post. */
+    private TLRPC.TL_channel postsChat(long channelId) {
+        long owner = Posts.ownerOf(channelId);
+        if (owner == 0) {
+            return Posts.feedChat();
+        }
+        TLRPC.User user = user(owner);
+        String jid = ids.peerJid(owner);
+        String name = user != null && user.first_name != null ? user.first_name
+                : jid == null ? "" : jid.substring(0, Math.max(0, jid.indexOf('@')));
+        TLRPC.TL_channel chat = Posts.chat(channelId, name, owner == selfId);
+        Boolean requested = ids.follows().get(owner);
+        // Someone's channel is joined while we follow them: Telegram's Join and Leave follow and unfollow. Joining
+        // asks first where we asked (a private account), as ours does once we made it private.
+        chat.left = owner != selfId && !Boolean.FALSE.equals(requested);
+        chat.join_request = owner == selfId ? posts.privateAccount : Boolean.TRUE.equals(requested);
+        chat.participants_count = owner == selfId ? followers.size() : 0;
+        return chat;
+    }
+
+    @Override
+    public synchronized TLRPC.Chat postsChannel(long channelId) {
+        return service == null || Posts.ownerOf(channelId) < 0 ? null : postsChat(channelId);
+    }
+
+    /**
+     * Follows or unfollows the owner of a posts channel, as Telegram joins or leaves it; answers once the server
+     * took it, with the channel as it now is.
+     */
+    private TLObject follow(long channelId, long owner, boolean join) {
+        DeferredReply reply = new DeferredReply();
+        if (owner <= 0 || owner == selfId) {
+            reply.complete(null, roomError("CHANNEL_INVALID"));
+            return reply;
+        }
+        postsWork.execute(() -> {
+            boolean done = join ? posts.follow(owner) : posts.unfollow(owner);
+            synchronized (XmppBackend.this) {
+                if (!done) {
+                    reply.complete(null, roomError("CHANNEL_PRIVATE"));
+                    return;
+                }
+                if (join && Boolean.TRUE.equals(ids.follows().get(owner))) {
+                    // A private account: Telegram says the request was sent, as for a channel that approves members.
+                    reply.complete(null, roomError("INVITE_REQUEST_SENT"));
+                    return;
+                }
+                reply.complete(channelUpdate(channelId), null);
+            }
+        });
+        return reply;
+    }
+
+    /** Makes our account private (Telegram's "approve new members" on our channel) or public. */
+    private TLObject setPrivate(long channelId, boolean enabled) {
+        DeferredReply reply = new DeferredReply();
+        postsWork.execute(() -> {
+            boolean done = posts.setPrivate(enabled);
+            synchronized (XmppBackend.this) {
+                if (!done) {
+                    reply.complete(null, roomError(ERROR_SEND_FAILED));
+                    return;
+                }
+                preferences.edit().putBoolean(PREFERENCE_POSTS_PRIVATE, enabled).apply();
+                reply.complete(channelUpdate(channelId), null);
+            }
+        });
+        return reply;
+    }
+
+    /** Telegram's update for a posts channel that changed, with the channel as it now is. */
+    private TLRPC.TL_updates channelUpdate(long channelId) {
+        TLRPC.TL_updates updates = new TLRPC.TL_updates();
+        updates.date = now();
+        TL_update.TL_updateChannel changed = new TL_update.TL_updateChannel();
+        changed.channel_id = channelId;
+        updates.updates.add(changed);
+        updates.chats.add(postsChat(channelId));
+        return updates;
+    }
+
+    /** Fetches our followers and the requests to follow us again, for the next time our channel's info is asked. */
+    private void refreshFollowers() {
+        postsWork.execute(() -> {
+            List<Long> subscribed = posts.followers(false);
+            List<Long> pending = posts.followers(true);
+            if (subscribed != null) {
+                followers = subscribed;
+            }
+            if (pending != null) {
+                followRequests = pending;
+            }
+        });
+    }
+
+    /** The requests to follow our private account ({@code requested}), or our followers, for Telegram's lists of them. */
+    private TLRPC.TL_messages_chatInviteImporters importers(boolean requested) {
+        TLRPC.TL_messages_chatInviteImporters result = new TLRPC.TL_messages_chatInviteImporters();
+        for (long peer : requested ? followRequests : followers) {
+            TLRPC.User user = user(peer);
+            if (user == null) {
+                continue;
+            }
+            TLRPC.TL_chatInviteImporter importer = new TLRPC.TL_chatInviteImporter();
+            importer.user_id = peer;
+            importer.date = now();
+            importer.requested = requested;
+            result.importers.add(importer);
+            result.users.add(user);
+        }
+        result.count = result.importers.size();
+        return result;
+    }
+
+    /** Our followers, as the subscribers of our channel. */
+    private TLRPC.TL_channels_channelParticipants subscribers() {
+        TLRPC.TL_channels_channelParticipants result = new TLRPC.TL_channels_channelParticipants();
+        for (long peer : followers) {
+            TLRPC.User user = user(peer);
+            if (user != null) {
+                TLRPC.TL_channelParticipant participant = new TLRPC.TL_channelParticipant();
+                participant.peer = peerUser(peer);
+                participant.date = now();
+                result.participants.add(participant);
+                result.users.add(user);
+            }
+        }
+        result.count = result.participants.size();
+        return result;
+    }
+
+    /** Approves or declines requests to follow our private account; answers once the server took them. */
+    private TLObject answerRequests(long channelId, List<Long> people, boolean approved) {
+        List<Long> answered = new ArrayList<>(people);
+        DeferredReply reply = new DeferredReply();
+        postsWork.execute(() -> {
+            for (long peer : answered) {
+                posts.answerRequest(peer, approved);
+            }
+            synchronized (XmppBackend.this) {
+                List<Long> left = new ArrayList<>(followRequests);
+                left.removeAll(answered);
+                followRequests = left;
+                if (approved) {
+                    List<Long> grown = new ArrayList<>(followers);
+                    grown.addAll(answered);
+                    followers = grown;
+                }
+                reply.complete(channelUpdate(channelId), null);
+            }
+        });
+        return reply;
+    }
+
+    /**
+     * The search of a posts channel's media for Telegram's grid of them: every post is pictures and videos, so a
+     * search for them is the channel's history; any other kind, or a text, finds nothing.
+     */
+    private TLRPC.TL_messages_channelMessages postsSearch(long channelId, long owner, TLRPC.TL_messages_search request) {
+        TLRPC.MessagesFilter filter = request.filter;
+        boolean media = filter instanceof TLRPC.TL_inputMessagesFilterPhotoVideo || filter instanceof TLRPC.TL_inputMessagesFilterPhotos
+                || filter instanceof TLRPC.TL_inputMessagesFilterVideo;
+        return postsPage(channelId, owner, request.offset_id, media && TextUtils.isEmpty(request.q) ? request.limit : 0,
+                message -> filter instanceof TLRPC.TL_inputMessagesFilterPhotoVideo
+                        || message.media instanceof TLRPC.TL_messageMediaDocument == filter instanceof TLRPC.TL_inputMessagesFilterVideo);
+    }
+
+    /** A page of a posts channel's messages below an id, newest first, those {@code wanted}; none for limit 0. */
+    private TLRPC.TL_messages_channelMessages postsPage(long channelId, long owner, int offsetId, int limit,
+                                                        java.util.function.Predicate<TLRPC.Message> wanted) {
+        TLRPC.TL_messages_channelMessages result = new TLRPC.TL_messages_channelMessages();
+        result.pts = postsPts(channelId);
+        int max = Math.min(limit, 100);
+        for (XmppIdMap.PostRow row : max <= 0 ? new ArrayList<XmppIdMap.PostRow>() : ids.posts(owner, selfId, offsetId, max)) {
+            for (TLRPC.Message message : postMessages(row, channelId)) {
+                if ((offsetId == 0 || message.id < offsetId) && result.messages.size() < max && wanted.test(message)) {
+                    result.messages.add(message);
+                }
+            }
+        }
+        result.count = result.messages.size();
+        result.chats.add(postsChat(channelId));
+        addAuthors(result.users, result.messages);
+        return result;
+    }
+
+    /** How many pictures and videos a posts channel has, for the counters over Telegram's media tabs. */
+    private Vector<TLRPC.TL_messages_searchCounter> postsCounters(long owner, List<TLRPC.MessagesFilter> filters) {
+        int photos = 0;
+        int videos = 0;
+        for (List<XmppIdMap.PostRow> page = ids.posts(owner, selfId, 0, 100); !page.isEmpty();
+             page = ids.posts(owner, selfId, page.get(page.size() - 1).id, 100)) {
+            for (XmppIdMap.PostRow row : page) {
+                Posts.Post post = Posts.fromJson(row.body);
+                for (Posts.Media media : post == null ? new ArrayList<Posts.Media>() : post.media) {
+                    if (media.isVideo()) {
+                        videos++;
+                    } else {
+                        photos++;
+                    }
+                }
+            }
+        }
+        Vector<TLRPC.TL_messages_searchCounter> result = new Vector<>(TLRPC.TL_messages_searchCounter::TLdeserialize);
+        for (TLRPC.MessagesFilter filter : filters) {
+            TLRPC.TL_messages_searchCounter counter = new TLRPC.TL_messages_searchCounter();
+            counter.filter = filter;
+            counter.count = filter instanceof TLRPC.TL_inputMessagesFilterPhotoVideo ? photos + videos
+                    : filter instanceof TLRPC.TL_inputMessagesFilterPhotos ? photos
+                    : filter instanceof TLRPC.TL_inputMessagesFilterVideo ? videos : 0;
+            result.objects.add(counter);
+        }
+        return result;
+    }
+
+    /**
+     * Shows a person's posts on their profile as Telegram shows a personal channel: its newest post, opening the
+     * channel of their posts. Their newest posts are fetched now and then, for the next time the profile opens.
+     */
+    private void personalChannel(TLRPC.UserFull full, long userId) {
+        Long fetched = postsFetched.get(userId);
+        if (userId != selfId && (fetched == null || System.currentTimeMillis() - fetched > POSTS_FETCH_MS)) {
+            postsFetched.put(userId, System.currentTimeMillis());
+            postsWork.execute(() -> posts.fetch(userId, null));
+        }
+        long channelId = Posts.channelOf(userId);
+        for (XmppIdMap.PostRow row : ids.posts(userId, selfId, 0, 1)) {
+            for (TLRPC.Message message : postMessages(row, channelId)) {
+                full.personal_channel_message = Math.max(full.personal_channel_message, message.id);
+            }
+        }
+        if (full.personal_channel_message != 0) {
+            full.personal_channel_id = channelId;
+            full.flags2 |= TLObject.FLAG_6;
+        }
+    }
+
+    /**
+     * Telegram's updates for the posts the server pushed since the last sync: new or changed ones, and deleted ones,
+     * in the feed, so a feed already open shows them. Null when there are none.
+     */
+    private TLRPC.Updates feedUpdates() {
+        if (posts.arrived.isEmpty() && posts.deleted.isEmpty()) {
+            return null;
+        }
+        TLRPC.TL_updates updates = new TLRPC.TL_updates();
+        updates.date = now();
+        int pts = postsPts(Posts.FEED_ID);
+        List<TLRPC.Message> shown = new ArrayList<>();
+        for (XmppIdMap.PostRow row = posts.arrived.poll(); row != null; row = posts.arrived.poll()) {
+            for (TLRPC.Message message : postMessages(row, Posts.FEED_ID)) {
+                TL_update.TL_updateNewChannelMessage update = new TL_update.TL_updateNewChannelMessage();
+                update.message = message;
+                update.pts = ++pts;
+                update.pts_count = 1;
+                updates.updates.add(update);
+                shown.add(message);
+            }
+        }
+        for (XmppIdMap.PostRow row = posts.deleted.poll(); row != null; row = posts.deleted.poll()) {
+            Posts.Post post = Posts.fromJson(row.body);
+            TL_update.TL_updateDeleteChannelMessages gone = new TL_update.TL_updateDeleteChannelMessages();
+            gone.channel_id = Posts.FEED_ID;
+            for (int index = 0; post != null && index < post.media.size(); index++) {
+                gone.messages.add(ids.postMessageId(row, index));
+            }
+            gone.pts = pts += gone.messages.size();
+            gone.pts_count = gone.messages.size();
+            if (!gone.messages.isEmpty()) {
+                updates.updates.add(gone);
+            }
+        }
+        savePostsPts(Posts.FEED_ID, pts);
+        updates.chats.add(Posts.feedChat());
+        addAuthors(updates.users, shown);
+        return updates.updates.isEmpty() ? null : updates;
+    }
+
+    /**
+     * The pts of a posts channel (the feed, a person's own, or the comments' group), which moves once for each message
+     * Telegram is told of there; each channel counts its own, as Telegram expects, so none sees a gap.
+     */
+    private int postsPts(long channelId) {
+        return preferences.getInt(PREFERENCE_POSTS_PTS + channelId, 1);
+    }
+
+    private void savePostsPts(long channelId, int pts) {
+        preferences.edit().putInt(PREFERENCE_POSTS_PTS + channelId, pts).apply();
+    }
+
+    /**
+     * A channel's posts below the id Telegram gives, newest first: the feed's (ours and those of the people we
+     * follow) or one person's. Each picture or video of a post is a message of an album, with the caption on the
+     * first.
+     */
+    private TLObject postsHistory(long channelId, long owner, TLRPC.TL_messages_getHistory request) {
+        // Newer than an id is asked for only after a jump into the channel, which it does not offer.
+        int limit = request.add_offset >= 0 ? Math.max(1, request.limit) : 0;
+        long now = System.currentTimeMillis();
+        if (owner != 0 || request.offset_id != 0 || now - feedSynced < FEED_SYNC_MS) {
+            return postsPage(channelId, owner, request.offset_id, limit, message -> true);
+        }
+        // The feed's first page after a while: our list of followed people and their newest posts are fetched first
+        // (another of our devices may have changed the list), so the feed opens with them.
+        feedSynced = now;
+        DeferredReply reply = new DeferredReply();
+        postsWork.execute(() -> {
+            posts.syncFollowing();
+            posts.catchUp();
+            synchronized (XmppBackend.this) {
+                reply.complete(postsPage(channelId, owner, 0, limit, message -> true), null);
+            }
+        });
+        return reply;
+    }
+
+    private TLRPC.TL_messages_messages postsMessages(long channelId, List<Integer> messageIds) {
+        TLRPC.TL_messages_messages result = new TLRPC.TL_messages_messages();
+        for (int id : messageIds) {
+            XmppIdMap.PostPart part = ids.postPart(id);
+            if (part == null) {
+                continue;
+            }
+            for (TLRPC.Message message : postMessages(part.row, channelId)) {
+                if (message.id == id) {
+                    result.messages.add(message);
+                }
+            }
+        }
+        result.chats.add(postsChat(channelId));
+        addAuthors(result.users, result.messages);
+        return result;
+    }
+
+    private TLRPC.TL_messages_chatFull postsFull(long channelId, long owner) {
+        TLRPC.TL_channelFull full = new TLRPC.TL_channelFull();
+        full.id = channelId;
+        full.about = "";
+        // Everything in it counts as read: posts are no chat to catch up on.
+        for (XmppIdMap.PostRow row : ids.posts(owner, selfId, 0, 1)) {
+            for (TLRPC.Message message : postMessages(row, channelId)) {
+                full.read_inbox_max_id = Math.max(full.read_inbox_max_id, message.id);
+            }
+        }
+        full.read_outbox_max_id = full.read_inbox_max_id;
+        full.chat_photo = new TLRPC.TL_photoEmpty();
+        full.notify_settings = new TLRPC.TL_peerNotifySettings();
+        full.pts = postsPts(channelId);
+        full.available_reactions = new TLRPC.TL_chatReactionsNone();
+        // Its posts' comments are threads of the discussion group.
+        full.linked_chat_id = Posts.DISCUSSION_ID;
+        full.flags = TLObject.FLAG_30 | TLObject.FLAG_14;
+        if (owner == selfId) {
+            // Our followers, and the requests to follow our private account, as Telegram shows a channel's.
+            refreshFollowers();
+            full.participants_count = followers.size();
+            full.flags |= TLObject.FLAG_0;
+            if (posts.privateAccount && !followRequests.isEmpty()) {
+                full.requests_pending = followRequests.size();
+                full.recent_requesters.addAll(followRequests.subList(0, Math.min(3, followRequests.size())));
+                full.flags |= TLObject.FLAG_28;
+            }
+        }
+        TLRPC.TL_messages_chatFull result = new TLRPC.TL_messages_chatFull();
+        result.full_chat = full;
+        result.chats.add(postsChat(channelId));
+        result.chats.add(Posts.discussionChat());
+        return result;
+    }
+
+    /** A post's messages in a channel, newest (the last picture) first; none when the kept post no longer reads. */
+    private List<TLRPC.Message> postMessages(XmppIdMap.PostRow row, long channelId) {
+        ArrayList<TLRPC.Message> messages = new ArrayList<>();
+        Posts.Post post = Posts.fromJson(row.body);
+        if (post == null) {
+            return messages;
+        }
+        for (int index = post.media.size() - 1; index >= 0; index--) {
+            TLRPC.TL_message tl = new TLRPC.TL_message();
+            tl.id = ids.postMessageId(row, index);
+            TLRPC.TL_peerChannel channel = new TLRPC.TL_peerChannel();
+            channel.channel_id = channelId;
+            tl.peer_id = channel;
+            tl.dialog_id = -channelId;
+            tl.from_id = peerUser(row.owner);
+            tl.post = true;
+            tl.out = row.owner == selfId;
+            tl.date = post.published;
+            tl.message = index == 0 ? post.text : "";
+            tl.media = postMedia(tl.id, post.media.get(index), post.published);
+            tl.flags = TLObject.FLAG_8 | TLObject.FLAG_9;
+            if (index == 0 && !post.entities.isEmpty()) {
+                tl.entities.addAll(post.entities);
+                tl.flags |= TLObject.FLAG_7;
+            }
+            if (post.media.size() > 1) {
+                tl.grouped_id = row.id;
+                tl.flags |= TLObject.FLAG_17;
+            }
+            if (post.updated > post.published) {
+                tl.edit_date = post.updated;
+                tl.flags |= TLObject.FLAG_15;
+            }
+            if (post.comments && channelId != Posts.DISCUSSION_ID) {
+                tl.replies = postReplies(row);
+                tl.flags |= TLObject.FLAG_23;
+            }
+            messages.add(tl);
+        }
+        return messages;
+    }
+
+    /**
+     * Publishes a post of ours from what Telegram's composer sent to our posts channel: up to {@link Posts#MAX_MEDIA}
+     * pictures and videos, each uploaded encrypted, and the caption. Answers once the server has the post, as
+     * Telegram's server answers a channel post; returns null, deleting the files, when the post is not one Phogram
+     * publishes.
+     */
+    @Override
+    public synchronized TLObject publishPost(List<Posts.Upload> uploads, String caption, List<TLRPC.MessageEntity> entities) {
+        Posts.Post post = new Posts.Post();
+        post.id = Stories.newId();
+        post.text = caption == null ? "" : caption;
+        if (entities != null) {
+            post.entities.addAll(entities);
+        }
+        for (Posts.Upload upload : uploads) {
+            Posts.Media media = postMediaOf(upload);
+            if (media == null) {
+                break;
+            }
+            post.media.add(media);
+        }
+        if (service == null || post.media.isEmpty() || post.media.size() != uploads.size()
+                || post.media.size() > Posts.MAX_MEDIA || post.text.length() > Posts.MAX_TEXT) {
+            for (Posts.Upload upload : uploads) {
+                upload.file.delete();
+            }
+            return null;
+        }
+        Account account = account();
+        DeferredReply reply = new DeferredReply();
+        // Uploads take a while, so they run off the gateway's threads and this object's lock.
+        postsWork.execute(() -> {
+            boolean uploaded = true;
+            for (int i = 0; i < uploads.size() && uploaded; i++) {
+                uploaded = PostMedia.upload(context, account, uploads.get(i).file, post.media.get(i));
+            }
+            post.published = now();
+            post.updated = post.published;
+            if (!uploaded || !posts.publish(post)) {
+                for (Posts.Upload upload : uploads) {
+                    upload.file.delete();
+                }
+                CogramGateway.showPostUnavailable();
+                reply.complete(null, roomError(CogramGateway.ERROR_POST_UNAVAILABLE));
+                return;
+            }
+            synchronized (XmppBackend.this) {
+                reply.complete(postSent(post, uploads), null);
+            }
+        });
+        return reply;
+    }
+
+    /** A picture or video Telegram uploaded, as a post describes it; null for one a post does not carry. */
+    private static Posts.Media postMediaOf(Posts.Upload upload) {
+        Posts.Media media = new Posts.Media();
+        media.size = upload.file.length();
+        if (upload.photo) {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(upload.file.getAbsolutePath(), bounds);
+            media.mime = "image/jpeg";
+            media.width = bounds.outWidth;
+            media.height = bounds.outHeight;
+        } else {
+            media.mime = upload.mime == null ? "" : upload.mime.toLowerCase(java.util.Locale.ROOT);
+            for (TLRPC.DocumentAttribute attribute : upload.attributes) {
+                if (attribute instanceof TLRPC.TL_documentAttributeVideo) {
+                    media.width = attribute.w;
+                    media.height = attribute.h;
+                    media.durationMs = (int) Math.round(attribute.duration * 1000);
+                }
+            }
+            if (!media.isVideo()) {
+                return null;
+            }
+        }
+        // The same limits as a post read from the server: a size, a length, and a picture's or video's kind.
+        return media.width > 0 && media.height > 0 && media.size > 0 && media.size <= Posts.MAX_FILE_BYTES
+                && media.durationMs <= Posts.MAX_VIDEO_MS && Posts.isMediaType(media.mime) ? media : null;
+    }
+
+    /** Telegram's answer to our new post: each message's id for its random id, and the messages, in our channel. */
+    private TLRPC.TL_updates postSent(Posts.Post post, List<Posts.Upload> uploads) {
+        TLRPC.TL_updates updates = new TLRPC.TL_updates();
+        updates.date = now();
+        XmppIdMap.PostRow row = ids.post(selfId, post.id);
+        if (row == null) {
+            return updates;
+        }
+        long channelId = Posts.channelOf(selfId);
+        List<TLRPC.Message> messages = postMessages(row, channelId);
+        int pts = postsPts(channelId);
+        for (int i = 0; i < messages.size(); i++) {
+            TLRPC.Message message = messages.get(i);
+            // The messages come newest first: the last picture first.
+            int index = messages.size() - 1 - i;
+            TL_update.TL_updateMessageID sentId = new TL_update.TL_updateMessageID();
+            sentId.id = message.id;
+            sentId.random_id = uploads.get(index).randomId;
+            updates.updates.add(sentId);
+            TL_update.TL_updateNewChannelMessage sent = new TL_update.TL_updateNewChannelMessage();
+            sent.message = message;
+            sent.pts = ++pts;
+            sent.pts_count = 1;
+            updates.updates.add(sent);
+        }
+        savePostsPts(channelId, pts);
+        updates.chats.add(postsChat(channelId));
+        addAuthors(updates.users, messages);
+        return updates;
+    }
+
+    /**
+     * A post's picture or video as Telegram's media, sized from the post so it lays out before it is fetched. Telegram
+     * fetches the file by this id (see mediaFile), which the posts' downloads answer.
+     */
+    private static TLRPC.MessageMedia postMedia(int messageId, Posts.Media media, int date) {
+        long id = mediaId(messageId);
+        TLRPC.MessageMedia result;
+        if (media.isVideo()) {
+            TLRPC.TL_document document = new TLRPC.TL_document();
+            document.id = id;
+            document.access_hash = id;
+            document.file_reference = new byte[0];
+            document.date = date;
+            document.mime_type = media.mime;
+            document.size = media.size;
+            document.dc_id = PHOTO_DC_ID;
+            TLRPC.TL_documentAttributeVideo video = new TLRPC.TL_documentAttributeVideo();
+            video.w = media.width;
+            video.h = media.height;
+            video.duration = media.durationMs / 1000.0;
+            document.attributes.add(video);
+            TLRPC.TL_documentAttributeFilename name = new TLRPC.TL_documentAttributeFilename();
+            name.file_name = "post.mp4";
+            document.attributes.add(name);
+            TLRPC.TL_messageMediaDocument documentMedia = new TLRPC.TL_messageMediaDocument();
+            documentMedia.document = document;
+            documentMedia.flags = TLObject.FLAG_0;
+            result = documentMedia;
+        } else {
+            TLRPC.TL_photo photo = new TLRPC.TL_photo();
+            photo.id = id;
+            photo.access_hash = id;
+            photo.file_reference = new byte[0];
+            photo.date = date;
+            photo.dc_id = PHOTO_DC_ID;
+            addPhotoSizes(photo, media.width, media.height, (int) Math.min(Integer.MAX_VALUE, media.size));
+            TLRPC.TL_messageMediaPhoto photoMedia = new TLRPC.TL_messageMediaPhoto();
+            photoMedia.photo = photo;
+            photoMedia.flags = TLObject.FLAG_0;
+            result = photoMedia;
+        }
+        // Telegram's parser fills in the file locations its loaders use.
+        SerializedData data = serialize(result);
+        return TLRPC.MessageMedia.TLdeserialize(data, data.readInt32(false), false);
+    }
+
+    /** The authors of these messages, for Telegram to show each post's name and picture. */
+    private void addAuthors(List<TLRPC.User> users, List<TLRPC.Message> messages) {
+        Set<Long> added = new java.util.HashSet<>();
+        for (TLRPC.Message message : messages) {
+            long author = message.from_id == null ? 0 : message.from_id.user_id;
+            if (author != 0 && added.add(author)) {
+                TLRPC.User user = user(author);
+                if (user != null) {
+                    users.add(user);
+                }
+            }
+        }
+    }
+
     // Stories between contacts, read from their messages by XmppStories; see Stories.
 
     @Override
@@ -4162,6 +5148,40 @@ final class XmppBackend implements GatewayBackend {
         }
         preferences.edit().putStringSet(key, kept).apply();
         return true;
+    }
+
+    private final class PostsHost implements XmppPosts.Host {
+        @Override
+        public Account account() {
+            synchronized (XmppBackend.this) {
+                return service == null ? null : XmppBackend.this.account();
+            }
+        }
+
+        @Override
+        public long selfId() {
+            return selfId;
+        }
+
+        @Override
+        public long peerId(String bareJid) {
+            return ids.peerId(bareJid);
+        }
+
+        @Override
+        public String jid(long peerId) {
+            return ids.peerJid(peerId);
+        }
+
+        @Override
+        public int now() {
+            return XmppBackend.now();
+        }
+
+        @Override
+        public void postsChanged() {
+            scheduleSync();
+        }
     }
 
     private final class StoriesHost implements XmppStories.Host {
