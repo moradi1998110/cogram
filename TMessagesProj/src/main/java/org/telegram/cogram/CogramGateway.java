@@ -17,6 +17,7 @@ import org.telegram.tgnet.Vector;
 import org.telegram.messenger.voip.NativeInstance;
 import org.telegram.tgnet.tl.TL_account;
 import org.telegram.tgnet.tl.TL_phone;
+import org.telegram.tgnet.tl.TL_stories;
 import org.telegram.tgnet.tl.TL_update;
 import org.webrtc.VideoSink;
 
@@ -42,6 +43,12 @@ public final class CogramGateway {
     private static final String ERROR_SCHEDULE_TEXT_ONLY = "COGRAM_SCHEDULE_TEXT_ONLY";
     // A file to be seen once, for a contact not on Phogram on every device, or without encryption.
     static final String ERROR_TIMED_MEDIA_UNAVAILABLE = "COGRAM_TIMED_MEDIA_UNAVAILABLE";
+    // A story Phogram does not post: to everyone, a repost, with music, or to no one who takes stories.
+    static final String ERROR_STORY_UNAVAILABLE = "COGRAM_STORY_UNAVAILABLE";
+    // A post Phogram does not publish: no picture or video, more than ten, too long a video, too large a file.
+    static final String ERROR_POST_UNAVAILABLE = "COGRAM_POST_UNAVAILABLE";
+    // A poll with what XMPP cannot carry, or in a chat where votes cannot be told apart.
+    private static final String ERROR_POLL_UNAVAILABLE = "COGRAM_POLL_UNAVAILABLE";
 
     public interface Reply {
         void run(TLObject response, TLRPC.TL_error error);
@@ -217,9 +224,10 @@ public final class CogramGateway {
         if (!ENABLED || error == null) {
             return false;
         }
-        if (ERROR_SCHEDULE_TEXT_ONLY.equals(error.text) || ERROR_TIMED_MEDIA_UNAVAILABLE.equals(error.text)) {
+        if (ERROR_SCHEDULE_TEXT_ONLY.equals(error.text) || ERROR_TIMED_MEDIA_UNAVAILABLE.equals(error.text) || ERROR_POLL_UNAVAILABLE.equals(error.text)) {
             org.telegram.ui.Components.AlertsCreator.showSimpleAlert(null, org.telegram.messenger.LocaleController.getString(
                     ERROR_SCHEDULE_TEXT_ONLY.equals(error.text) ? org.telegram.messenger.R.string.PhogramScheduleTextOnly
+                            : ERROR_POLL_UNAVAILABLE.equals(error.text) ? org.telegram.messenger.R.string.PhogramPollUnavailable
                             : org.telegram.messenger.R.string.PhogramTimedMediaUnavailable));
             return true;
         }
@@ -458,6 +466,20 @@ public final class CogramGateway {
         if (stickers != null) {
             return stickers;
         }
+        TLObject story = backend.stories(request);
+        if (story != null) {
+            return story;
+        }
+        TLObject post = backend.posts(request);
+        if (post != null) {
+            return post;
+        }
+        if (request instanceof TL_stories.TL_stories_sendStory) {
+            return sendStory((TL_stories.TL_stories_sendStory) request);
+        }
+        if (request instanceof TLRPC.TL_help_getAppConfig) {
+            return appConfig();
+        }
         if (request instanceof TL_account.updateNotifySettings) {
             TL_account.updateNotifySettings update = (TL_account.updateNotifySettings) request;
             String key = NotifySettingsStore.key(update.peer);
@@ -497,6 +519,21 @@ public final class CogramGateway {
             return history((TLRPC.TL_messages_getHistory) request);
         } else if (request instanceof TLRPC.TL_messages_sendMessage) {
             TLRPC.TL_messages_sendMessage send = (TLRPC.TL_messages_sendMessage) request;
+            if (send.peer instanceof TLRPC.TL_inputPeerChannel && send.peer.channel_id == Posts.DISCUSSION_ID) {
+                // A comment: an answer in a post's thread, whose id Telegram gives as the thread's top.
+                TLRPC.InputReplyTo replyTo = send.reply_to;
+                int thread = replyTo == null ? 0 : replyTo.top_msg_id != 0 ? replyTo.top_msg_id : replyTo.reply_to_msg_id;
+                return backend.sendComment(thread, send.message, send.random_id);
+            }
+            if (isPostsPeer(send.peer)) {
+                // A post is pictures or videos with a caption; text alone is not one.
+                showPostUnavailable();
+                throw new GatewayError(ERROR_POST_UNAVAILABLE);
+            }
+            if (send.reply_to instanceof TLRPC.TL_inputReplyToStory && send.reply_to.peer != null
+                    && peerId(send.reply_to.peer) == peerId(send.peer)) {
+                return backend.sendStoryReply(peerId(send.peer), send.message, send.reply_to.story_id, send.random_id);
+            }
             int replyTo = send.reply_to instanceof TLRPC.TL_inputReplyToMessage ? ((TLRPC.TL_inputReplyToMessage) send.reply_to).reply_to_msg_id : 0;
             return backend.sendText(peerId(send.peer), send.message, replyTo, send.random_id);
         } else if (request instanceof TLRPC.TL_messages_readMessageContents) {
@@ -516,6 +553,24 @@ public final class CogramGateway {
                 throw new GatewayError("MESSAGE_EDIT_TIME_EXPIRED");
             }
             return updates;
+        } else if (request instanceof TLRPC.TL_messages_editMessage
+                && ((TLRPC.TL_messages_editMessage) request).media instanceof TLRPC.TL_inputMediaPoll) {
+            // Telegram edits a poll only to stop it.
+            TLRPC.TL_messages_editMessage edit = (TLRPC.TL_messages_editMessage) request;
+            TLRPC.Poll poll = ((TLRPC.TL_inputMediaPoll) edit.media).poll;
+            TLObject closed = poll != null && poll.closed ? backend.closePoll(edit.id) : null;
+            if (closed == null) {
+                throw new GatewayError("MESSAGE_EDIT_TIME_EXPIRED");
+            }
+            return closed;
+        } else if (request instanceof TLRPC.TL_messages_sendVote) {
+            TLRPC.TL_messages_sendVote vote = (TLRPC.TL_messages_sendVote) request;
+            return backend.votePoll(vote.msg_id, vote.options);
+        } else if (request instanceof TLRPC.TL_messages_getPollResults) {
+            return backend.pollResults(((TLRPC.TL_messages_getPollResults) request).msg_id);
+        } else if (request instanceof TLRPC.TL_messages_getPollVotes) {
+            TLRPC.TL_messages_getPollVotes get = (TLRPC.TL_messages_getPollVotes) request;
+            return backend.pollVotes(get.id, get.option, get.offset, get.limit);
         } else if (request instanceof TLRPC.TL_messages_editMessage) {
             TLRPC.TL_messages_editMessage edit = (TLRPC.TL_messages_editMessage) request;
             if (edit.message == null || edit.media != null) {
@@ -778,6 +833,12 @@ public final class CogramGateway {
         TLRPC.TL_users_userFull result = new TLRPC.TL_users_userFull();
         result.full_user = backend.fullUser(userId);
         result.users.add(user);
+        // A person's posts, shown on their profile as their channel.
+        TLRPC.Chat posts = result.full_user == null || result.full_user.personal_channel_id == 0 ? null
+                : backend.postsChannel(result.full_user.personal_channel_id);
+        if (posts != null) {
+            result.chats.add(posts);
+        }
         return result;
     }
 
@@ -962,6 +1023,17 @@ public final class CogramGateway {
 
     private TLObject sendMedia(TLRPC.TL_messages_sendMedia request) {
         TLRPC.InputMedia media = request.media;
+        if (isPostsPeer(request.peer)) {
+            boolean uploaded = (media instanceof TLRPC.TL_inputMediaUploadedPhoto || media instanceof TLRPC.TL_inputMediaUploadedDocument)
+                    && media.file != null;
+            File file = uploaded ? uploads.takeFile(media.file.id) : null;
+            ArrayList<Posts.Upload> files = new ArrayList<>();
+            if (file != null) {
+                boolean photo = media instanceof TLRPC.TL_inputMediaUploadedPhoto;
+                files.add(new Posts.Upload(file, media.mime_type, photo, photo ? new ArrayList<>() : media.attributes, request.random_id));
+            }
+            return sendPost(files, request.message, request.entities);
+        }
         if (media instanceof TLRPC.TL_inputMediaGeoPoint || media instanceof TLRPC.TL_inputMediaVenue) {
             // A location goes out as Conversations sends one: the message's whole body is a geo URI. A reply would
             // put a quote before it and turn it into plain text, so a location is sent on its own.
@@ -970,6 +1042,15 @@ public final class CogramGateway {
         }
         if (media instanceof TLRPC.TL_inputMediaTodo) {
             return backend.sendTodo(peerId(request.peer), ((TLRPC.TL_inputMediaTodo) media).todo, request.random_id);
+        }
+        if (media instanceof TLRPC.TL_inputMediaPoll) {
+            TLRPC.TL_inputMediaPoll poll = (TLRPC.TL_inputMediaPoll) media;
+            TLObject sent = carriesPoll(poll) ? backend.sendPoll(peerId(request.peer), poll.poll, poll.correct_answers,
+                    poll.solution, request.message, request.random_id) : null;
+            if (sent == null) {
+                throw new GatewayError(ERROR_POLL_UNAVAILABLE);
+            }
+            return sent;
         }
         long sentBefore = mediaRef(media);
         if (sentBefore != 0) {
@@ -993,6 +1074,123 @@ public final class CogramGateway {
             return backend.sendTimedFile(peerId(request.peer), file, mime, attributes, photo, request.random_id, request.message, media.ttl_seconds);
         }
         return backend.sendFile(peerId(request.peer), file, mime, attributes, photo, request.random_id, request.message, null);
+    }
+
+    /** Posts a new picture or video of our own as a story; Phogram posts no repost, music or album with it. */
+    private TLObject sendStory(TL_stories.TL_stories_sendStory request) {
+        TLRPC.InputMedia media = request.media;
+        boolean photo = media instanceof TLRPC.TL_inputMediaUploadedPhoto;
+        File file = (photo || media instanceof TLRPC.TL_inputMediaUploadedDocument) && media.file != null
+                ? uploads.takeFile(media.file.id) : null;
+        if (file == null || request.fwd_from_id != null || request.music != null
+                || request.albums != null && !request.albums.isEmpty()) {
+            if (file != null) {
+                file.delete();
+            }
+            showStoryUnavailable();
+            throw new GatewayError(ERROR_STORY_UNAVAILABLE);
+        }
+        String mime = photo ? "image/jpeg" : media.mime_type;
+        if (mime == null || mime.isEmpty()) {
+            mime = "video/mp4";
+        }
+        return backend.sendStory(file, mime, photo, photo ? new ArrayList<>() : media.attributes, request);
+    }
+
+    /** Whether a peer is our own posts channel, where Telegram's composer posts. */
+    private boolean isPostsPeer(TLRPC.InputPeer peer) {
+        return peer instanceof TLRPC.TL_inputPeerChannel && peer.channel_id == Posts.channelOf(backend.selfUser().id);
+    }
+
+    /** Publishes a post, or tells the user why it was not. */
+    private TLObject sendPost(List<Posts.Upload> files, String caption, List<TLRPC.MessageEntity> entities) {
+        TLObject sent = files.isEmpty() ? null : backend.publishPost(files, caption, entities);
+        if (sent == null) {
+            showPostUnavailable();
+            throw new GatewayError(ERROR_POST_UNAVAILABLE);
+        }
+        return sent;
+    }
+
+    /** Tells the user a post was not published, and what a post may hold. */
+    static void showPostUnavailable() {
+        org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> org.telegram.ui.Components.BulletinFactory.global()
+                .createSimpleBulletin(org.telegram.messenger.R.raw.info,
+                        org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.PhogramPostUnavailable))
+                .show());
+    }
+
+    /** Tells the user a story was not posted, and why, since Telegram's story screens only show that it failed. */
+    static void showStoryUnavailable() {
+        org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> org.telegram.ui.Components.BulletinFactory.global()
+                .createSimpleBulletin(org.telegram.messenger.R.raw.info,
+                        org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.PhogramStoryUnavailable))
+                .show());
+    }
+
+    /** Tells the user a reply went without the story it answers, which its owner's devices could not all read. */
+    static void showStoryReplyPlain() {
+        org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> org.telegram.ui.Components.BulletinFactory.global()
+                .createSimpleBulletin(org.telegram.messenger.R.raw.info,
+                        org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.PhogramStoryReplyPlain))
+                .show());
+    }
+
+    /** Tells the user how many of the story's audience did not get it, not having Phogram on all their devices. */
+    static void showStorySkipped(int count) {
+        org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> org.telegram.ui.Components.BulletinFactory.global()
+                .createSimpleBulletin(org.telegram.messenger.R.raw.info,
+                        org.telegram.messenger.LocaleController.formatString(org.telegram.messenger.R.string.PhogramStorySkipped, count))
+                .show());
+    }
+
+    /**
+     * The few settings Telegram reads from its server that Phogram sets: stories with Telegram Premium's limits, since
+     * there is no Premium here (a longer caption, formatting, more reaction stickers). Settings left out keep
+     * Telegram's defaults.
+     */
+    private static TLRPC.TL_help_appConfig appConfig() {
+        TLRPC.TL_jsonObject config = new TLRPC.TL_jsonObject();
+        config.value.add(jsonValue("stories_entities", jsonString("enabled")));
+        config.value.add(jsonValue("story_caption_length_limit_default", jsonNumber(2048)));
+        config.value.add(jsonValue("stories_suggested_reactions_limit_default", jsonNumber(5)));
+        TLRPC.TL_help_appConfig result = new TLRPC.TL_help_appConfig();
+        result.hash = 1;
+        result.config = config;
+        return result;
+    }
+
+    private static TLRPC.TL_jsonObjectValue jsonValue(String key, TLRPC.JSONValue value) {
+        TLRPC.TL_jsonObjectValue entry = new TLRPC.TL_jsonObjectValue();
+        entry.key = key;
+        entry.value = value;
+        return entry;
+    }
+
+    private static TLRPC.TL_jsonString jsonString(String value) {
+        TLRPC.TL_jsonString json = new TLRPC.TL_jsonString();
+        json.value = value;
+        return json;
+    }
+
+    private static TLRPC.TL_jsonNumber jsonNumber(double value) {
+        TLRPC.TL_jsonNumber json = new TLRPC.TL_jsonNumber();
+        json.value = value;
+        return json;
+    }
+
+    /** Whether a poll is one XMPP can carry: without pictures, a limit by country, or answers others add. */
+    private static boolean carriesPoll(TLRPC.TL_inputMediaPoll poll) {
+        if (poll.poll == null || poll.attached_media != null || poll.solution_media != null || poll.poll.open_answers
+                || poll.poll.countries_iso2 != null && !poll.poll.countries_iso2.isEmpty()) {
+            return false;
+        }
+        for (TLRPC.PollAnswer answer : poll.poll.answers) {
+            if (answer.media != null || answer.input_media != null) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** The id of a photo or file Telegram names instead of uploading, or 0. */
@@ -1081,6 +1279,29 @@ public final class CogramGateway {
         ArrayList<TLRPC.TL_inputSingleMedia> items = new ArrayList<>(request.multi_media);
         if (items.isEmpty()) {
             return null;
+        }
+        if (isPostsPeer(request.peer)) {
+            // An album posted: its files, in order, with the caption Telegram put on one of them.
+            ArrayList<Posts.Upload> files = new ArrayList<>();
+            String caption = "";
+            ArrayList<TLRPC.MessageEntity> entities = new ArrayList<>();
+            for (TLRPC.TL_inputSingleMedia single : items) {
+                AlbumItem item = albumItems.remove(mediaRef(single.media));
+                if (item != null) {
+                    files.add(new Posts.Upload(item.file, item.mime, item.photo, item.attributes, single.random_id));
+                }
+                if (caption.isEmpty() && single.message != null && !single.message.isEmpty()) {
+                    caption = single.message;
+                    entities.addAll(single.entities);
+                }
+            }
+            if (files.size() != items.size()) {
+                for (Posts.Upload file : files) {
+                    file.file.delete();
+                }
+                files.clear();
+            }
+            return sendPost(files, caption, entities);
         }
         for (TLRPC.TL_inputSingleMedia single : items) {
             long id = mediaRef(single.media);

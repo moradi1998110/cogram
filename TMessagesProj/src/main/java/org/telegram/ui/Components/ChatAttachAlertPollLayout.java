@@ -1218,7 +1218,8 @@ public class ChatAttachAlertPollLayout extends ChatAttachAlert.AttachAlertLayout
                 anonymousPoll = true;
             }
             poll2vMultipleRow = rowCount++;
-            if (!isChannel) {
+            // Phogram cannot carry answers others add, so it offers no such switch (Telegram turns it on by default).
+            if (!isChannel && !org.telegram.cogram.CogramGateway.ENABLED) {
                 poll2vAllowAddingRow = rowCount++;
             } else {
                 allowAddingOptions = false;

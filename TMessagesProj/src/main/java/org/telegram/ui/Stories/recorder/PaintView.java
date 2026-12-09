@@ -1924,6 +1924,10 @@ public class PaintView extends SizeNotifierFrameLayoutPhoto implements IPhotoPai
                 if (isBot) {
                     return widgetId == WIDGET_PHOTO;
                 }
+                // Phogram's stories carry no music, and the weather is looked up through Telegram's servers.
+                if (org.telegram.cogram.CogramGateway.ENABLED && (widgetId == WIDGET_AUDIO || widgetId == WIDGET_WEATHER)) {
+                    return false;
+                }
                 if (widgetId == WIDGET_WEATHER) {
                     boolean hasWeather = false;
                     for (int i = 0; i < entitiesView.getChildCount(); ++i) {
@@ -2017,7 +2021,7 @@ public class PaintView extends SizeNotifierFrameLayoutPhoto implements IPhotoPai
                 appearAnimation(reactionWidget);
                 return true;
             } else if (widgetId == EmojiBottomSheet.WIDGET_LINK) {
-                if (!UserConfig.getInstance(currentAccount).isPremium()) {
+                if (!UserConfig.getInstance(currentAccount).isPremium() && !org.telegram.cogram.CogramGateway.ENABLED) {
                     try {
                         alert.container.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                     } catch (Exception ignored) {}

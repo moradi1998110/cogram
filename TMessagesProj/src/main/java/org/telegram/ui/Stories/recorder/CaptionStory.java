@@ -97,7 +97,8 @@ public class CaptionStory extends CaptionContainerView {
                 }
             };
 
-            final boolean isPremium = UserConfig.getInstance(currentAccount).isPremium();
+            // Phogram has no Premium, so every period is offered.
+            final boolean isPremium = UserConfig.getInstance(currentAccount).isPremium() || org.telegram.cogram.CogramGateway.ENABLED;
 
             Utilities.Callback<Integer> showPremiumHint = isPremium ? null : period -> {
                 if (onPremiumHintShow != null) {

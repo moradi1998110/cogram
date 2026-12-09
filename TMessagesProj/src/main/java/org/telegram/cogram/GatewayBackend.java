@@ -2,6 +2,7 @@ package org.telegram.cogram;
 
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tgnet.tl.TL_stories;
 
 import java.util.Collections;
 import java.util.List;
@@ -35,6 +36,11 @@ public interface GatewayBackend {
     /** Returns the response, which may be a {@link DeferredReply} that completes once the message is really sent. */
     TLObject sendText(long userId, String text, int replyToId, long randomId);
 
+    /** A reply to one of this person's stories; a backend without stories sends the text alone. */
+    default TLObject sendStoryReply(long userId, String text, int storyId, long randomId) {
+        return sendText(userId, text, 0, randomId);
+    }
+
     TLRPC.TL_messages_affectedMessages markRead(long userId, int maxId);
 
     /** What the user is doing in a private chat (typing, recording, sending a file), for the other side to see. */
@@ -59,6 +65,44 @@ public interface GatewayBackend {
 
     /** Removes the account and everything kept for it, after the user logs out. */
     default void signOut() {
+    }
+
+    /**
+     * Publishes a post of ours with these files and caption; returns null, deleting the files, when this backend has
+     * no posts or the post is not one it publishes.
+     */
+    default TLObject publishPost(List<Posts.Upload> uploads, String caption, List<TLRPC.MessageEntity> entities) {
+        for (Posts.Upload upload : uploads) {
+            upload.file.delete();
+        }
+        return null;
+    }
+
+    /** Writes a comment in a post's thread, or returns null when this backend has no posts. */
+    default TLObject sendComment(int threadId, String text, long randomId) {
+        return null;
+    }
+
+    /** A posts channel (the feed, or a person's own posts) as Telegram is given it, or null for any other id. */
+    default TLRPC.Chat postsChannel(long channelId) {
+        return null;
+    }
+
+    /** Answers Telegram's requests for the feed of posts, or returns null for any other request. */
+    default TLObject posts(TLObject request) {
+        return null;
+    }
+
+    /** Answers one of Telegram's story requests, or returns null when this backend has no answer for it. */
+    default TLObject stories(TLObject request) {
+        return null;
+    }
+
+    /** Posts a story with an uploaded picture or video, or returns null when this backend has no stories. */
+    default TLObject sendStory(java.io.File file, String mime, boolean photo, List<TLRPC.DocumentAttribute> attributes,
+                               TL_stories.TL_stories_sendStory request) {
+        file.delete();
+        return null;
     }
 
     default TLRPC.User user(long userId) {
@@ -186,6 +230,30 @@ public interface GatewayBackend {
     }
 
     default TLObject appendTodo(int listId, List<TLRPC.TodoItem> added) {
+        return null;
+    }
+
+    default TLObject sendPoll(long peerId, TLRPC.Poll poll, List<Integer> correct, String solution, String description, long randomId) {
+        return null;
+    }
+
+    /** Votes in a poll, or takes the vote back when no answer is given. */
+    default TLObject votePoll(int messageId, List<byte[]> options) {
+        return null;
+    }
+
+    /** Stops a poll of ours, after which nobody can vote. */
+    default TLObject closePoll(int messageId) {
+        return null;
+    }
+
+    /** A poll's results as they are now, as an update. */
+    default TLObject pollResults(int messageId) {
+        return null;
+    }
+
+    /** Who voted in a poll, for one answer or for any, a page at a time. */
+    default TLObject pollVotes(int messageId, byte[] option, String offset, int limit) {
         return null;
     }
 
