@@ -2168,7 +2168,8 @@ public class PeerStoriesView extends SizeNotifierFrameLayout implements Notifica
                         addViewStatistics(popupLayout, currentStory.storyItem);
 
                         if (!unsupported) {
-                            if (!UserObject.isService(dialogId) && !isBotsPreview()) {
+                            // Phogram has no moderators to send a report to; blocking stays.
+                            if (!UserObject.isService(dialogId) && !isBotsPreview() && !org.telegram.cogram.CogramGateway.ENABLED) {
                                 ActionBarMenuItem.addItem(popupLayout, R.drawable.msg_report, getString(R.string.ReportChat), false, resourcesProvider).setOnClickListener(v -> {
                                     if (storyViewer != null) storyViewer.setOverlayVisible(true);
                                     ReportBottomSheet.openStory(currentAccount, getContext(), currentStory.storyItem, BulletinFactory.of(storyContainer, resourcesProvider), resourcesProvider, status -> {
@@ -2429,7 +2430,8 @@ public class PeerStoriesView extends SizeNotifierFrameLayout implements Notifica
     }
 
     private void createStealthModeItem(ActionBarPopupWindow.ActionBarPopupWindowLayout popupLayout) {
-        if (isBotsPreview() || currentStory.isLive) return;
+        // Phogram always tells a story's owner it was seen; there is no stealth mode to offer.
+        if (isBotsPreview() || currentStory.isLive || org.telegram.cogram.CogramGateway.ENABLED) return;
         if (UserConfig.getInstance(currentAccount).isPremium()) {
             ActionBarMenuItem.addItem(popupLayout, R.drawable.msg_stories_stealth2, getString(R.string.StealthModeButton), false, resourcesProvider).setOnClickListener(v -> {
                 if (stealthModeIsActive) {

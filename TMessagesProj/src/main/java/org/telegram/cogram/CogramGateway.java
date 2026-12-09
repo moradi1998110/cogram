@@ -17,6 +17,7 @@ import org.telegram.tgnet.Vector;
 import org.telegram.messenger.voip.NativeInstance;
 import org.telegram.tgnet.tl.TL_account;
 import org.telegram.tgnet.tl.TL_phone;
+import org.telegram.tgnet.tl.TL_stories;
 import org.telegram.tgnet.tl.TL_update;
 import org.webrtc.VideoSink;
 
@@ -42,6 +43,8 @@ public final class CogramGateway {
     private static final String ERROR_SCHEDULE_TEXT_ONLY = "COGRAM_SCHEDULE_TEXT_ONLY";
     // A file to be seen once, for a contact not on Phogram on every device, or without encryption.
     static final String ERROR_TIMED_MEDIA_UNAVAILABLE = "COGRAM_TIMED_MEDIA_UNAVAILABLE";
+    // A story Phogram does not post: to everyone, a repost, with music, or to no one who takes stories.
+    static final String ERROR_STORY_UNAVAILABLE = "COGRAM_STORY_UNAVAILABLE";
     // A poll with what XMPP cannot carry, or in a chat where votes cannot be told apart.
     private static final String ERROR_POLL_UNAVAILABLE = "COGRAM_POLL_UNAVAILABLE";
 
@@ -461,6 +464,16 @@ public final class CogramGateway {
         if (stickers != null) {
             return stickers;
         }
+        TLObject story = backend.stories(request);
+        if (story != null) {
+            return story;
+        }
+        if (request instanceof TL_stories.TL_stories_sendStory) {
+            return sendStory((TL_stories.TL_stories_sendStory) request);
+        }
+        if (request instanceof TLRPC.TL_help_getAppConfig) {
+            return appConfig();
+        }
         if (request instanceof TL_account.updateNotifySettings) {
             TL_account.updateNotifySettings update = (TL_account.updateNotifySettings) request;
             String key = NotifySettingsStore.key(update.peer);
@@ -500,6 +513,10 @@ public final class CogramGateway {
             return history((TLRPC.TL_messages_getHistory) request);
         } else if (request instanceof TLRPC.TL_messages_sendMessage) {
             TLRPC.TL_messages_sendMessage send = (TLRPC.TL_messages_sendMessage) request;
+            if (send.reply_to instanceof TLRPC.TL_inputReplyToStory && send.reply_to.peer != null
+                    && peerId(send.reply_to.peer) == peerId(send.peer)) {
+                return backend.sendStoryReply(peerId(send.peer), send.message, send.reply_to.story_id, send.random_id);
+            }
             int replyTo = send.reply_to instanceof TLRPC.TL_inputReplyToMessage ? ((TLRPC.TL_inputReplyToMessage) send.reply_to).reply_to_msg_id : 0;
             return backend.sendText(peerId(send.peer), send.message, replyTo, send.random_id);
         } else if (request instanceof TLRPC.TL_messages_readMessageContents) {
@@ -1023,6 +1040,86 @@ public final class CogramGateway {
             return backend.sendTimedFile(peerId(request.peer), file, mime, attributes, photo, request.random_id, request.message, media.ttl_seconds);
         }
         return backend.sendFile(peerId(request.peer), file, mime, attributes, photo, request.random_id, request.message, null);
+    }
+
+    /** Posts a new picture or video of our own as a story; Phogram posts no repost, music or album with it. */
+    private TLObject sendStory(TL_stories.TL_stories_sendStory request) {
+        TLRPC.InputMedia media = request.media;
+        boolean photo = media instanceof TLRPC.TL_inputMediaUploadedPhoto;
+        File file = (photo || media instanceof TLRPC.TL_inputMediaUploadedDocument) && media.file != null
+                ? uploads.takeFile(media.file.id) : null;
+        if (file == null || request.fwd_from_id != null || request.music != null
+                || request.albums != null && !request.albums.isEmpty()) {
+            if (file != null) {
+                file.delete();
+            }
+            showStoryUnavailable();
+            throw new GatewayError(ERROR_STORY_UNAVAILABLE);
+        }
+        String mime = photo ? "image/jpeg" : media.mime_type;
+        if (mime == null || mime.isEmpty()) {
+            mime = "video/mp4";
+        }
+        return backend.sendStory(file, mime, photo, photo ? new ArrayList<>() : media.attributes, request);
+    }
+
+    /** Tells the user a story was not posted, and why, since Telegram's story screens only show that it failed. */
+    static void showStoryUnavailable() {
+        org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> org.telegram.ui.Components.BulletinFactory.global()
+                .createSimpleBulletin(org.telegram.messenger.R.raw.info,
+                        org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.PhogramStoryUnavailable))
+                .show());
+    }
+
+    /** Tells the user a reply went without the story it answers, which its owner's devices could not all read. */
+    static void showStoryReplyPlain() {
+        org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> org.telegram.ui.Components.BulletinFactory.global()
+                .createSimpleBulletin(org.telegram.messenger.R.raw.info,
+                        org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.PhogramStoryReplyPlain))
+                .show());
+    }
+
+    /** Tells the user how many of the story's audience did not get it, not having Phogram on all their devices. */
+    static void showStorySkipped(int count) {
+        org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> org.telegram.ui.Components.BulletinFactory.global()
+                .createSimpleBulletin(org.telegram.messenger.R.raw.info,
+                        org.telegram.messenger.LocaleController.formatString(org.telegram.messenger.R.string.PhogramStorySkipped, count))
+                .show());
+    }
+
+    /**
+     * The few settings Telegram reads from its server that Phogram sets: stories with Telegram Premium's limits, since
+     * there is no Premium here (a longer caption, formatting, more reaction stickers). Settings left out keep
+     * Telegram's defaults.
+     */
+    private static TLRPC.TL_help_appConfig appConfig() {
+        TLRPC.TL_jsonObject config = new TLRPC.TL_jsonObject();
+        config.value.add(jsonValue("stories_entities", jsonString("enabled")));
+        config.value.add(jsonValue("story_caption_length_limit_default", jsonNumber(2048)));
+        config.value.add(jsonValue("stories_suggested_reactions_limit_default", jsonNumber(5)));
+        TLRPC.TL_help_appConfig result = new TLRPC.TL_help_appConfig();
+        result.hash = 1;
+        result.config = config;
+        return result;
+    }
+
+    private static TLRPC.TL_jsonObjectValue jsonValue(String key, TLRPC.JSONValue value) {
+        TLRPC.TL_jsonObjectValue entry = new TLRPC.TL_jsonObjectValue();
+        entry.key = key;
+        entry.value = value;
+        return entry;
+    }
+
+    private static TLRPC.TL_jsonString jsonString(String value) {
+        TLRPC.TL_jsonString json = new TLRPC.TL_jsonString();
+        json.value = value;
+        return json;
+    }
+
+    private static TLRPC.TL_jsonNumber jsonNumber(double value) {
+        TLRPC.TL_jsonNumber json = new TLRPC.TL_jsonNumber();
+        json.value = value;
+        return json;
     }
 
     /** Whether a poll is one XMPP can carry: without pictures, a limit by country, or answers others add. */
