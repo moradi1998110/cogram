@@ -72,6 +72,7 @@ import eu.siacs.conversations.xmpp.manager.DiscoManager;
 import eu.siacs.conversations.xmpp.manager.DisplayedManager;
 import eu.siacs.conversations.xmpp.manager.MessageArchiveManager;
 import eu.siacs.conversations.xmpp.manager.ModerationManager;
+import eu.siacs.conversations.xmpp.manager.PubSubManager;
 import eu.siacs.conversations.xmpp.manager.MultiUserChatManager;
 import eu.siacs.conversations.xmpp.manager.PresenceManager;
 import eu.siacs.conversations.xmpp.manager.ReactionManager;
@@ -127,6 +128,7 @@ final class XmppBackend implements GatewayBackend {
     private final SharedPreferences preferences = context.getSharedPreferences("cogram_xmpp", Activity.MODE_PRIVATE);
     private final XmppIdMap ids = new XmppIdMap(context);
     private final XmppStories stories = new XmppStories(ids, new StoriesHost());
+    private final XmppPosts posts = new XmppPosts(ids, new PostsHost());
     private final ExecutorService events = Executors.newSingleThreadExecutor();
     private static final long SYNC_WAKE_LOCK_MS = 5_000;
     private final PowerManager.WakeLock syncWakeLock = createSyncWakeLock(context);
@@ -290,6 +292,8 @@ final class XmppBackend implements GatewayBackend {
         DiscoManager.APP_FEATURES.add(TimedMedia.FEATURE);
         // Likewise for stories, which only a Phogram that shows them is sent.
         DiscoManager.APP_FEATURES.add(Stories.FEATURE);
+        // Posts of the people we follow, which the server pushes as PubSub events.
+        PubSubManager.appEvents = posts::onEvent;
         // Started as a foreground service, the one way Android lets its connection run on with no screen open.
         // Android refuses it in the background without an exemption; the binding below still creates the service,
         // and the app's next time on screen starts it again (BackgroundHealth.keepEngineRunning).
@@ -4132,6 +4136,40 @@ final class XmppBackend implements GatewayBackend {
         }
         preferences.edit().putStringSet(key, kept).apply();
         return true;
+    }
+
+    private final class PostsHost implements XmppPosts.Host {
+        @Override
+        public Account account() {
+            synchronized (XmppBackend.this) {
+                return service == null ? null : XmppBackend.this.account();
+            }
+        }
+
+        @Override
+        public long selfId() {
+            return selfId;
+        }
+
+        @Override
+        public long peerId(String bareJid) {
+            return ids.peerId(bareJid);
+        }
+
+        @Override
+        public String jid(long peerId) {
+            return ids.peerJid(peerId);
+        }
+
+        @Override
+        public int now() {
+            return XmppBackend.now();
+        }
+
+        @Override
+        public void postsChanged() {
+            scheduleSync();
+        }
     }
 
     private final class StoriesHost implements XmppStories.Host {

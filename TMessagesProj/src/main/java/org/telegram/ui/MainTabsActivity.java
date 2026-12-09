@@ -98,6 +98,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     private static final int POSITION_CONTACTS = 1;
     private static final int POSITION_CALLS_OR_SETTINGS = 2;
     private static final int POSITION_PROFILE = 3;
+    // Phogram shows all five tabs: Maps holds the third place, then Posts (in the Calls tab's place), then the assistant.
+    private static final int POSITION_POSTS = 3;
+    private static final int POSITION_ASSISTANT = 4;
 
     private static final int INDEX_CHATS = 0;
     private static final int INDEX_CONTACTS = 1;
@@ -106,6 +109,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     private static final int INDEX_PROFILE = 4;
 
     private static int indexToPosition(int index) {
+        if (CogramGateway.ENABLED) {
+            return index;
+        }
         return index > 2 ? index - 1 : index;
     }
 
@@ -313,7 +319,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         tabsView = new MainTabsLayout(context, resourceProvider);
         tabsView.setClipChildren(false);
         tabsView.setPadding(dp(DialogsActivity.MAIN_TABS_MARGIN + 4), dp(DialogsActivity.MAIN_TABS_MARGIN + 4), dp(DialogsActivity.MAIN_TABS_MARGIN + 4), dp(DialogsActivity.MAIN_TABS_MARGIN + 4));
-        tabsView.setMaxWidth(dp(328 + DialogsActivity.MAIN_TABS_MARGIN * 2));
+        tabsView.setMaxWidth(dp((CogramGateway.ENABLED ? 400 : 328) + DialogsActivity.MAIN_TABS_MARGIN * 2));
 
         tabs = new GlassTabView[5];
         tabs[INDEX_CHATS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CHATS, R.string.MainTabsChats);
@@ -324,7 +330,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         tabs[INDEX_SETTINGS] = CogramGateway.ENABLED
             ? GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.LOCATION, R.string.PhogramMapsTab)
             : GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.SETTINGS, R.string.Settings);
-        tabs[INDEX_CALLS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CALLS, R.string.MainTabsCalls);
+        tabs[INDEX_CALLS] = CogramGateway.ENABLED
+            ? GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.GALLERY, R.string.PhogramPostsTab)
+            : GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CALLS, R.string.MainTabsCalls);
         // Phogram's assistant holds the Profile slot; the profile and the accounts open from the chats page's
         // options menu, right under the day and night switch.
         tabs[INDEX_PROFILE] = CogramGateway.ENABLED
@@ -335,7 +343,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             tabs[INDEX_CONTACTS].setOnLongClickListener(this::openContactsSelector);
             tabs[INDEX_PROFILE].setOnLongClickListener(this::openAccountSelector);
         }
-        tabs[INDEX_CALLS].setOnLongClickListener(this::openCallsSelector);
+        if (!CogramGateway.ENABLED) {
+            tabs[INDEX_CALLS].setOnLongClickListener(this::openCallsSelector);
+        }
 
         tabsView.addTabToIgnoreClick(tabs[INDEX_CHATS]);
         tabsView.addTabToIgnoreClick(tabs[INDEX_CONTACTS]);
@@ -799,7 +809,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
     @Override
     protected int getFragmentsCount() {
-        return TABS_COUNT;
+        return CogramGateway.ENABLED ? TABS_COUNT + 1 : TABS_COUNT;
     }
 
     @Override
@@ -838,7 +848,15 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
     @Override
     protected BaseFragment createBaseFragmentAt(int position) {
-        if (position == POSITION_CONTACTS && CogramGateway.ENABLED) {
+        if (position == POSITION_POSTS && CogramGateway.ENABLED) {
+            Bundle args = new Bundle();
+            args.putBoolean("hasMainTabs", true);
+            return new org.telegram.cogram.PostsActivity(args);
+        } else if (position == POSITION_ASSISTANT && CogramGateway.ENABLED) {
+            Bundle args = new Bundle();
+            args.putBoolean("hasMainTabs", true);
+            return new org.telegram.cogram.AssistantActivity(args);
+        } else if (position == POSITION_CONTACTS && CogramGateway.ENABLED) {
             // Contacts stay reachable from the new message button on the chats page.
             Bundle args = new Bundle();
             args.putBoolean("hasMainTabs", true);
@@ -868,10 +886,6 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             dialogsActivity = new DialogsActivity(args);
             dialogsActivity.setMainTabsActivityController(new MainTabsActivityControllerImpl());
             return dialogsActivity;
-        } else if (position == POSITION_PROFILE && CogramGateway.ENABLED) {
-            Bundle args = new Bundle();
-            args.putBoolean("hasMainTabs", true);
-            return new org.telegram.cogram.AssistantActivity(args);
         } else if (position == POSITION_PROFILE) {
             Bundle args = new Bundle();
             args.putLong("user_id", UserConfig.getInstance(currentAccount).getClientUserId());
@@ -1131,7 +1145,10 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     }
 
     private void checkUi_callTabVisible(boolean callTabsVisible, boolean animated) {
-        if (tabsView != null) {
+        if (tabsView != null && CogramGateway.ENABLED) {
+            tabsView.setViewVisible(tabs[INDEX_SETTINGS], true, animated);
+            tabsView.setViewVisible(tabs[INDEX_CALLS], true, animated);
+        } else if (tabsView != null) {
             tabsView.setViewVisible(tabs[INDEX_SETTINGS], !callTabsVisible, animated);
             tabsView.setViewVisible(tabs[INDEX_CALLS], callTabsVisible, animated);
         }
