@@ -1564,6 +1564,8 @@
     <string name="PhogramScheduleTextOnly">لا يمكن حالياً جدولة سوى الرسائل النصية. أرسل هذه الرسالة الآن، أو جدول نصها.</string>
     <string name="PhogramPollUnavailable">تعذّر إرسال هذا الاستطلاع. تعمل الاستطلاعات في المحادثات الفردية وفي المجموعات التي تُظهر أعضاءها، بدون صور أو تحديد حسب الدولة أو خيارات يضيفها الآخرون.</string>
     <string name="PhogramPostsTab">المنشورات</string>
+    <string name="PhogramNewPost">منشور جديد</string>
+    <string name="PhogramPostUnavailable">لم يُنشر هذا المنشور. يحمل المنشور من صورة أو فيديو واحد إلى عشرة، والفيديو حتى 3 دقائق، والملف حتى 100 ميغابايت.</string>
     <string name="PhogramStoryUnavailable">لم تُنشر هذه القصة. تصل القصص مشفّرةً إلى جهات اتصالك التي تستخدم فوكرام على كل أجهزتها، والنشر للجميع غير متاح بعد.</string>
     <string name="PhogramStorySkipped">لم تصل هذه القصة إلى %1$d من جهات اتصالك، لأنهم لا يستخدمون فوكرام على كل أجهزتهم بعد.</string>
     <string name="PhogramBackground">العمل في الخلفية</string>

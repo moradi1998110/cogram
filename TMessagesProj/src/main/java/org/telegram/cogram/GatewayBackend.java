@@ -67,6 +67,17 @@ public interface GatewayBackend {
     default void signOut() {
     }
 
+    /**
+     * Publishes a post of ours with these files and caption; returns null, deleting the files, when this backend has
+     * no posts or the post is not one it publishes.
+     */
+    default TLObject publishPost(List<Posts.Upload> uploads, String caption, List<TLRPC.MessageEntity> entities) {
+        for (Posts.Upload upload : uploads) {
+            upload.file.delete();
+        }
+        return null;
+    }
+
     /** Answers Telegram's requests for the feed of posts, or returns null for any other request. */
     default TLObject posts(TLObject request) {
         return null;

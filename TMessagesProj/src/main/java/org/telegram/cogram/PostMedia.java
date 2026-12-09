@@ -11,17 +11,24 @@ import org.bouncycastle.crypto.params.KeyParameter;
 import org.telegram.messenger.FileLog;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 
+import eu.siacs.conversations.entities.Account;
+import eu.siacs.conversations.http.AesGcmURL;
 import eu.siacs.conversations.http.HttpConnectionManager;
+import eu.siacs.conversations.xmpp.manager.HttpUploadManager;
+import okhttp3.HttpUrl;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
@@ -37,6 +44,8 @@ final class PostMedia {
     private static final String AESGCM = "aesgcm://";
     private static final int TAG_BYTES = 16;
     private static final int KEY_BYTES = 32;
+    private static final int IV_BYTES = 12;
+    private static final long UPLOAD_MINUTES = 10;
     // One fetch at a time for each file, however many parts of it Telegram asks for at once.
     private static final ConcurrentHashMap<String, Object> FETCHING = new ConcurrentHashMap<>();
 
@@ -73,6 +82,46 @@ final class PostMedia {
                 part.delete();
                 FETCHING.remove(name, lock);
             }
+        }
+    }
+
+    /**
+     * Uploads a picture or video of a post of ours through the server's HTTP upload (XEP-0363), encrypted with a new
+     * key, and sets its link (with the key) on the media. The file then becomes the cached copy of that link, so our
+     * post shows at once. Returns whether it is uploaded.
+     */
+    static boolean upload(Context context, Account account, File file, Posts.Media media) {
+        File directory = new File(context.getCacheDir(), DIRECTORY);
+        byte[] secret = new byte[IV_BYTES + KEY_BYTES];
+        new SecureRandom().nextBytes(secret);
+        File encrypted = new File(directory, sha256(file.getAbsolutePath() + System.nanoTime()) + ".enc");
+        try {
+            if (account == null || !directory.isDirectory() && !directory.mkdirs()) {
+                return false;
+            }
+            AEADBlockCipher cipher = GCMBlockCipher.newInstance(AESEngine.newInstance());
+            cipher.init(true, new AEADParameters(new KeyParameter(Arrays.copyOfRange(secret, IV_BYTES, secret.length)),
+                    TAG_BYTES * 8, Arrays.copyOfRange(secret, 0, IV_BYTES)));
+            try (InputStream in = new FileInputStream(file);
+                 OutputStream out = new CipherOutputStream(new FileOutputStream(encrypted), cipher)) {
+                copy(in, out, Posts.MAX_FILE_BYTES);
+            }
+            HttpUploadManager uploads = account.getXmppConnection().getManager(HttpUploadManager.class);
+            HttpUrl uploaded = uploads.upload(encrypted, "application/octet-stream", null).get(UPLOAD_MINUTES, TimeUnit.MINUTES);
+            media.url = AesGcmURL.toAesGcmUrl(uploaded.newBuilder().fragment(hex(secret)).build());
+            if (!Posts.isMediaUrl(media.url)) {
+                return false;
+            }
+            File cached = new File(directory, sha256(media.url));
+            if (!file.renameTo(cached)) {
+                file.delete();
+            }
+            return true;
+        } catch (Exception e) {
+            FileLog.e("cogram: post media not uploaded", e);
+            return false;
+        } finally {
+            encrypted.delete();
         }
     }
 
@@ -116,6 +165,14 @@ final class PostMedia {
         }
     }
 
+    private static String hex(byte[] bytes) {
+        StringBuilder text = new StringBuilder();
+        for (byte b : bytes) {
+            text.append(String.format(Locale.ROOT, "%02x", b));
+        }
+        return text.toString();
+    }
+
     private static byte[] hex(String text) {
         byte[] bytes = new byte[text.length() / 2];
         for (int i = 0; i < bytes.length; i++) {
@@ -127,12 +184,7 @@ final class PostMedia {
     /** A file's name from its link, so a link (and its key) is never written to the disk as a name. */
     private static String sha256(String text) {
         try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            StringBuilder name = new StringBuilder();
-            for (byte b : digest) {
-                name.append(String.format(Locale.ROOT, "%02x", b));
-            }
-            return name.toString();
+            return hex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }

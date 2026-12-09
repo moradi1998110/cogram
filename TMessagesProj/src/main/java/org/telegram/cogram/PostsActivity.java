@@ -11,6 +11,8 @@ import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.tgnet.TLRPC;
+import org.telegram.ui.ChatActivity;
 import org.telegram.ui.ChatActivityContainer;
 import org.telegram.ui.DialogsActivity;
 import org.telegram.ui.MainTabsActivity;
@@ -21,6 +23,8 @@ import org.telegram.ui.Stories.DialogStoriesCell;
  * the people we follow under them (see {@link Posts}).
  */
 public class PostsActivity extends BaseFragment implements MainTabsActivity.TabFragmentDelegate, NotificationCenter.NotificationCenterDelegate {
+
+    private static final int MENU_NEW_POST = 1;
 
     private boolean hasMainTabs;
     private DialogStoriesCell storiesCell;
@@ -54,15 +58,18 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         actionBar.setAllowOverlayTitle(true);
         if (!hasMainTabs) {
             actionBar.setBackButtonImage(R.drawable.ic_ab_back);
-            actionBar.setActionBarMenuOnItemClick(new org.telegram.ui.ActionBar.ActionBar.ActionBarMenuOnItemClick() {
-                @Override
-                public void onItemClick(int id) {
-                    if (id == -1) {
-                        finishFragment();
-                    }
-                }
-            });
         }
+        actionBar.createMenu().addItem(MENU_NEW_POST, R.drawable.msg_add).setContentDescription(LocaleController.getString(R.string.PhogramNewPost));
+        actionBar.setActionBarMenuOnItemClick(new org.telegram.ui.ActionBar.ActionBar.ActionBarMenuOnItemClick() {
+            @Override
+            public void onItemClick(int id) {
+                if (id == -1) {
+                    finishFragment();
+                } else if (id == MENU_NEW_POST) {
+                    openOwnPosts();
+                }
+            }
+        });
 
         // From the top: the title, the stories, then the feed down to the tabs.
         LinearLayout content = new LinearLayout(context);
@@ -102,6 +109,20 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         if (feed != null) {
             feed.onPause();
         }
+    }
+
+    /**
+     * Opens our own posts channel, where Telegram's composer (photos, videos, albums, a caption) posts; the gateway
+     * publishes what it sends there (see CogramGateway#sendPost).
+     */
+    private void openOwnPosts() {
+        long self = getUserConfig().getClientUserId();
+        TLRPC.User user = getUserConfig().getCurrentUser();
+        String name = user == null || user.first_name == null ? "" : user.first_name;
+        getMessagesController().putChat(Posts.chat(Posts.channelOf(self), name, true), false);
+        Bundle args = new Bundle();
+        args.putLong("chat_id", Posts.channelOf(self));
+        presentFragment(new ChatActivity(args));
     }
 
     private void updateStories(boolean animated) {

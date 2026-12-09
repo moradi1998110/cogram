@@ -381,8 +381,8 @@ final class Stories {
         }
     }
 
-    /** A new story's name: random, so nothing about the sender or the time can be read from it. */
-    private static String newId() {
+    /** A new story's or post's name: random, so nothing about the sender or the time can be read from it. */
+    static String newId() {
         byte[] bytes = new byte[16];
         new java.security.SecureRandom().nextBytes(bytes);
         return android.util.Base64.encodeToString(bytes, android.util.Base64.URL_SAFE | android.util.Base64.NO_PADDING | android.util.Base64.NO_WRAP);

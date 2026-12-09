@@ -45,6 +45,8 @@ public final class CogramGateway {
     static final String ERROR_TIMED_MEDIA_UNAVAILABLE = "COGRAM_TIMED_MEDIA_UNAVAILABLE";
     // A story Phogram does not post: to everyone, a repost, with music, or to no one who takes stories.
     static final String ERROR_STORY_UNAVAILABLE = "COGRAM_STORY_UNAVAILABLE";
+    // A post Phogram does not publish: no picture or video, more than ten, too long a video, too large a file.
+    static final String ERROR_POST_UNAVAILABLE = "COGRAM_POST_UNAVAILABLE";
     // A poll with what XMPP cannot carry, or in a chat where votes cannot be told apart.
     private static final String ERROR_POLL_UNAVAILABLE = "COGRAM_POLL_UNAVAILABLE";
 
@@ -517,6 +519,11 @@ public final class CogramGateway {
             return history((TLRPC.TL_messages_getHistory) request);
         } else if (request instanceof TLRPC.TL_messages_sendMessage) {
             TLRPC.TL_messages_sendMessage send = (TLRPC.TL_messages_sendMessage) request;
+            if (isPostsPeer(send.peer)) {
+                // A post is pictures or videos with a caption; text alone is not one.
+                showPostUnavailable();
+                throw new GatewayError(ERROR_POST_UNAVAILABLE);
+            }
             if (send.reply_to instanceof TLRPC.TL_inputReplyToStory && send.reply_to.peer != null
                     && peerId(send.reply_to.peer) == peerId(send.peer)) {
                 return backend.sendStoryReply(peerId(send.peer), send.message, send.reply_to.story_id, send.random_id);
@@ -1004,6 +1011,17 @@ public final class CogramGateway {
 
     private TLObject sendMedia(TLRPC.TL_messages_sendMedia request) {
         TLRPC.InputMedia media = request.media;
+        if (isPostsPeer(request.peer)) {
+            boolean uploaded = (media instanceof TLRPC.TL_inputMediaUploadedPhoto || media instanceof TLRPC.TL_inputMediaUploadedDocument)
+                    && media.file != null;
+            File file = uploaded ? uploads.takeFile(media.file.id) : null;
+            ArrayList<Posts.Upload> files = new ArrayList<>();
+            if (file != null) {
+                boolean photo = media instanceof TLRPC.TL_inputMediaUploadedPhoto;
+                files.add(new Posts.Upload(file, media.mime_type, photo, photo ? new ArrayList<>() : media.attributes, request.random_id));
+            }
+            return sendPost(files, request.message, request.entities);
+        }
         if (media instanceof TLRPC.TL_inputMediaGeoPoint || media instanceof TLRPC.TL_inputMediaVenue) {
             // A location goes out as Conversations sends one: the message's whole body is a geo URI. A reply would
             // put a quote before it and turn it into plain text, so a location is sent on its own.
@@ -1065,6 +1083,29 @@ public final class CogramGateway {
             mime = "video/mp4";
         }
         return backend.sendStory(file, mime, photo, photo ? new ArrayList<>() : media.attributes, request);
+    }
+
+    /** Whether a peer is our own posts channel, where Telegram's composer posts. */
+    private boolean isPostsPeer(TLRPC.InputPeer peer) {
+        return peer instanceof TLRPC.TL_inputPeerChannel && peer.channel_id == Posts.channelOf(backend.selfUser().id);
+    }
+
+    /** Publishes a post, or tells the user why it was not. */
+    private TLObject sendPost(List<Posts.Upload> files, String caption, List<TLRPC.MessageEntity> entities) {
+        TLObject sent = files.isEmpty() ? null : backend.publishPost(files, caption, entities);
+        if (sent == null) {
+            showPostUnavailable();
+            throw new GatewayError(ERROR_POST_UNAVAILABLE);
+        }
+        return sent;
+    }
+
+    /** Tells the user a post was not published, and what a post may hold. */
+    static void showPostUnavailable() {
+        org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> org.telegram.ui.Components.BulletinFactory.global()
+                .createSimpleBulletin(org.telegram.messenger.R.raw.info,
+                        org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.PhogramPostUnavailable))
+                .show());
     }
 
     /** Tells the user a story was not posted, and why, since Telegram's story screens only show that it failed. */
@@ -1218,6 +1259,29 @@ public final class CogramGateway {
         ArrayList<TLRPC.TL_inputSingleMedia> items = new ArrayList<>(request.multi_media);
         if (items.isEmpty()) {
             return null;
+        }
+        if (isPostsPeer(request.peer)) {
+            // An album posted: its files, in order, with the caption Telegram put on one of them.
+            ArrayList<Posts.Upload> files = new ArrayList<>();
+            String caption = "";
+            ArrayList<TLRPC.MessageEntity> entities = new ArrayList<>();
+            for (TLRPC.TL_inputSingleMedia single : items) {
+                AlbumItem item = albumItems.remove(mediaRef(single.media));
+                if (item != null) {
+                    files.add(new Posts.Upload(item.file, item.mime, item.photo, item.attributes, single.random_id));
+                }
+                if (caption.isEmpty() && single.message != null && !single.message.isEmpty()) {
+                    caption = single.message;
+                    entities.addAll(single.entities);
+                }
+            }
+            if (files.size() != items.size()) {
+                for (Posts.Upload file : files) {
+                    file.file.delete();
+                }
+                files.clear();
+            }
+            return sendPost(files, caption, entities);
         }
         for (TLRPC.TL_inputSingleMedia single : items) {
             long id = mediaRef(single.media);

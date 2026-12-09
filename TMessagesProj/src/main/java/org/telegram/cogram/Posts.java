@@ -41,9 +41,12 @@ final class Posts {
 
     /**
      * The feed, shown as a broadcast channel whose posts carry their authors' names and pictures (Telegram's
-     * signature profiles). Its id is far from any person's (see XmppIdMap) and from the assistant's.
+     * signature profiles), and each person's own posts, a channel of theirs; ours is where we post. Their ids are far
+     * from any person's (see XmppIdMap) and from the assistant's.
      */
     static final long FEED_ID = 9_000_000_001L;
+    private static final long PERSONAL_BASE = 9_100_000_000L;
+    private static final long PERSONAL_MAX = 999_999_999L;
 
     static final int MAX_MEDIA = 10;
     static final int MAX_TEXT = 4096;
@@ -85,17 +88,56 @@ final class Posts {
         final List<Media> media = new ArrayList<>();
     }
 
-    /** The feed's channel, as the Posts tab and the gateway both give it to Telegram. */
-    static TLRPC.TL_channel feedChat() {
+    /** The channel of a person's own posts. */
+    static long channelOf(long peerId) {
+        return PERSONAL_BASE + peerId;
+    }
+
+    /** Whose posts a channel holds: 0 for the feed, a peer id for a person's own, or -1 for any other channel. */
+    static long ownerOf(long channelId) {
+        if (channelId == FEED_ID) {
+            return 0;
+        }
+        long peer = channelId - PERSONAL_BASE;
+        return peer > 0 && peer <= PERSONAL_MAX ? peer : -1;
+    }
+
+    /**
+     * A posts channel as Telegram is given it: the feed, or a person's own, which only its owner posts in (ours shows
+     * Telegram's composer).
+     */
+    static TLRPC.TL_channel chat(long channelId, String title, boolean ours) {
         TLRPC.TL_channel chat = new TLRPC.TL_channel();
-        chat.id = FEED_ID;
-        chat.access_hash = FEED_ID;
-        chat.title = org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.PhogramPostsTab);
+        chat.id = channelId;
+        chat.access_hash = channelId;
+        chat.title = title;
         chat.broadcast = true;
         chat.signatures = true;
         chat.signature_profiles = true;
+        chat.creator = ours;
         chat.photo = new TLRPC.TL_chatPhotoEmpty();
         return chat;
+    }
+
+    static TLRPC.TL_channel feedChat() {
+        return chat(FEED_ID, org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.PhogramPostsTab), false);
+    }
+
+    /** A file Telegram uploaded for a post of ours, before it goes to the server. */
+    static final class Upload {
+        final java.io.File file;
+        final String mime;
+        final boolean photo;
+        final List<TLRPC.DocumentAttribute> attributes;
+        final long randomId;
+
+        Upload(java.io.File file, String mime, boolean photo, List<TLRPC.DocumentAttribute> attributes, long randomId) {
+            this.file = file;
+            this.mime = mime;
+            this.photo = photo;
+            this.attributes = attributes;
+            this.randomId = randomId;
+        }
     }
 
     static boolean isId(String id) {
@@ -154,7 +196,7 @@ final class Posts {
         media.url = link.getAttribute("href");
         media.mime = link.getAttribute("type") == null ? "" : link.getAttribute("type").toLowerCase(Locale.ROOT);
         media.size = longNumber(link.getAttribute("length"));
-        if (!isMediaUrl(media.url) || !isMimeType(media.mime) || media.size < 0 || media.size > MAX_FILE_BYTES || size == null) {
+        if (!isMediaUrl(media.url) || !isMediaType(media.mime) || media.size < 0 || media.size > MAX_FILE_BYTES || size == null) {
             return null;
         }
         media.width = number(size.getAttribute("w"));
@@ -283,7 +325,7 @@ final class Posts {
             return false;
         }
         for (Media media : post.media) {
-            if (!isMediaUrl(media.url) || !isMimeType(media.mime) || media.size < 0 || media.size > MAX_FILE_BYTES
+            if (!isMediaUrl(media.url) || !isMediaType(media.mime) || media.size < 0 || media.size > MAX_FILE_BYTES
                     || media.width < 1 || media.width > MAX_SIDE || media.height < 1 || media.height > MAX_SIDE
                     || media.durationMs < 0 || media.durationMs > (media.isVideo() ? MAX_VIDEO_MS : 0)) {
                 return false;
@@ -311,7 +353,7 @@ final class Posts {
         return lower.startsWith("https://");
     }
 
-    private static boolean isMimeType(String mime) {
+    static boolean isMediaType(String mime) {
         for (String allowed : MIME_TYPES) {
             if (allowed.equals(mime)) {
                 return true;
