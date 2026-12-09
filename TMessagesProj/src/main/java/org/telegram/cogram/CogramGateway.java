@@ -827,6 +827,12 @@ public final class CogramGateway {
         TLRPC.TL_users_userFull result = new TLRPC.TL_users_userFull();
         result.full_user = backend.fullUser(userId);
         result.users.add(user);
+        // A person's posts, shown on their profile as their channel.
+        TLRPC.Chat posts = result.full_user == null || result.full_user.personal_channel_id == 0 ? null
+                : backend.postsChannel(result.full_user.personal_channel_id);
+        if (posts != null) {
+            result.chats.add(posts);
+        }
         return result;
     }
 

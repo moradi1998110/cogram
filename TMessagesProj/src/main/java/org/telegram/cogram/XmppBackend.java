@@ -3711,6 +3711,7 @@ final class XmppBackend implements GatewayBackend {
         }
         // The profile's stories tab, shown once its owner keeps a story there.
         full.stories_pinned_available = !ids.storiesBefore(userId, true, 0, 1).isEmpty();
+        personalChannel(full, userId);
         Contact contact = userId == selfId ? null : contact(userId);
         if (contact != null && calls != null) {
             // Telegram shows its call buttons only when the contact's client can answer.
@@ -4089,10 +4090,13 @@ final class XmppBackend implements GatewayBackend {
 
     private static final String PREFERENCE_POSTS_PTS = "posts_pts";
     private final ExecutorService postsWork = Executors.newSingleThreadExecutor();
+    // When each person's posts were last fetched for their profile, so opening it often fetches them once.
+    private final Map<Long, Long> postsFetched = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long POSTS_FETCH_MS = 5 * 60 * 1000;
 
     @Override
     public TLObject posts(TLObject request) {
-        long channelId = postsChannel(request);
+        long channelId = postsChannelOf(request);
         if (channelId == 0) {
             return null;
         }
@@ -4115,6 +4119,12 @@ final class XmppBackend implements GatewayBackend {
                 return empty;
             } else if (request instanceof TLRPC.TL_channels_readHistory) {
                 return new TLRPC.TL_boolTrue();
+            } else if (request instanceof TLRPC.TL_channels_joinChannel || request instanceof TLRPC.TL_channels_leaveChannel) {
+                return follow(channelId, owner, request instanceof TLRPC.TL_channels_joinChannel);
+            } else if (request instanceof TLRPC.TL_messages_search) {
+                return postsSearch(channelId, owner, (TLRPC.TL_messages_search) request);
+            } else if (request instanceof TLRPC.TL_messages_getSearchCounters) {
+                return postsCounters(owner, ((TLRPC.TL_messages_getSearchCounters) request).filters);
             } else if (request instanceof TLRPC.TL_channels_getChannels) {
                 TLRPC.TL_messages_chats chats = new TLRPC.TL_messages_chats();
                 chats.chats.addAll(roomChats());
@@ -4130,7 +4140,7 @@ final class XmppBackend implements GatewayBackend {
     }
 
     /** The posts channel a request is about, or 0 when it is about none. */
-    private static long postsChannel(TLObject request) {
+    private static long postsChannelOf(TLObject request) {
         long channelId = 0;
         if (request instanceof TLRPC.TL_messages_getHistory) {
             TLRPC.InputPeer peer = ((TLRPC.TL_messages_getHistory) request).peer;
@@ -4143,6 +4153,16 @@ final class XmppBackend implements GatewayBackend {
             channelId = channelId(((TLRPC.TL_updates_getChannelDifference) request).channel);
         } else if (request instanceof TLRPC.TL_channels_readHistory) {
             channelId = channelId(((TLRPC.TL_channels_readHistory) request).channel);
+        } else if (request instanceof TLRPC.TL_channels_joinChannel) {
+            channelId = channelId(((TLRPC.TL_channels_joinChannel) request).channel);
+        } else if (request instanceof TLRPC.TL_channels_leaveChannel) {
+            channelId = channelId(((TLRPC.TL_channels_leaveChannel) request).channel);
+        } else if (request instanceof TLRPC.TL_messages_search) {
+            TLRPC.InputPeer peer = ((TLRPC.TL_messages_search) request).peer;
+            channelId = peer instanceof TLRPC.TL_inputPeerChannel ? peer.channel_id : 0;
+        } else if (request instanceof TLRPC.TL_messages_getSearchCounters) {
+            TLRPC.InputPeer peer = ((TLRPC.TL_messages_getSearchCounters) request).peer;
+            channelId = peer instanceof TLRPC.TL_inputPeerChannel ? peer.channel_id : 0;
         } else if (request instanceof TLRPC.TL_channels_getChannels) {
             for (TLRPC.InputChannel channel : ((TLRPC.TL_channels_getChannels) request).id) {
                 if (Posts.ownerOf(channelId(channel)) >= 0) {
@@ -4165,7 +4185,121 @@ final class XmppBackend implements GatewayBackend {
         }
         TLRPC.User user = user(owner);
         String name = user == null ? "" : (user.first_name == null ? "" : user.first_name);
-        return Posts.chat(channelId, name, owner == selfId);
+        TLRPC.TL_channel chat = Posts.chat(channelId, name, owner == selfId);
+        // Someone's channel is joined while we follow them: Telegram's Join and Leave follow and unfollow.
+        chat.left = owner != selfId && !Boolean.FALSE.equals(ids.follows().get(owner));
+        return chat;
+    }
+
+    @Override
+    public synchronized TLRPC.Chat postsChannel(long channelId) {
+        return service == null || Posts.ownerOf(channelId) < 0 ? null : postsChat(channelId);
+    }
+
+    /**
+     * Follows or unfollows the owner of a posts channel, as Telegram joins or leaves it; answers once the server
+     * took it, with the channel as it now is.
+     */
+    private TLObject follow(long channelId, long owner, boolean join) {
+        DeferredReply reply = new DeferredReply();
+        if (owner <= 0 || owner == selfId) {
+            reply.complete(null, roomError("CHANNEL_INVALID"));
+            return reply;
+        }
+        postsWork.execute(() -> {
+            boolean done = join ? posts.follow(owner) : posts.unfollow(owner);
+            synchronized (XmppBackend.this) {
+                if (!done) {
+                    reply.complete(null, roomError("CHANNEL_PRIVATE"));
+                    return;
+                }
+                TLRPC.TL_updates updates = new TLRPC.TL_updates();
+                updates.date = now();
+                TL_update.TL_updateChannel changed = new TL_update.TL_updateChannel();
+                changed.channel_id = channelId;
+                updates.updates.add(changed);
+                updates.chats.add(postsChat(channelId));
+                reply.complete(updates, null);
+            }
+        });
+        return reply;
+    }
+
+    /**
+     * The search of a posts channel's media for Telegram's grid of them: every post is pictures and videos, so a
+     * search for them is the channel's history; any other kind, or a text, finds nothing.
+     */
+    private TLRPC.TL_messages_channelMessages postsSearch(long channelId, long owner, TLRPC.TL_messages_search request) {
+        TLRPC.TL_messages_channelMessages result = new TLRPC.TL_messages_channelMessages();
+        result.pts = postsPts();
+        boolean media = request.filter instanceof TLRPC.TL_inputMessagesFilterPhotoVideo
+                || request.filter instanceof TLRPC.TL_inputMessagesFilterPhotos
+                || request.filter instanceof TLRPC.TL_inputMessagesFilterVideo;
+        if (media && TextUtils.isEmpty(request.q)) {
+            int limit = Math.max(1, Math.min(request.limit, 100));
+            for (XmppIdMap.PostRow row : ids.posts(owner, selfId, request.offset_id, limit)) {
+                for (TLRPC.Message message : postMessages(row, channelId)) {
+                    boolean video = message.media instanceof TLRPC.TL_messageMediaDocument;
+                    boolean wanted = request.filter instanceof TLRPC.TL_inputMessagesFilterPhotoVideo
+                            || video == request.filter instanceof TLRPC.TL_inputMessagesFilterVideo;
+                    if (wanted && (request.offset_id == 0 || message.id < request.offset_id) && result.messages.size() < limit) {
+                        result.messages.add(message);
+                    }
+                }
+            }
+        }
+        result.count = result.messages.size();
+        result.chats.add(postsChat(channelId));
+        addAuthors(result.users, result.messages);
+        return result;
+    }
+
+    /** How many pictures and videos a posts channel has, for the counters over Telegram's media tabs. */
+    private Vector<TLRPC.TL_messages_searchCounter> postsCounters(long owner, List<TLRPC.MessagesFilter> filters) {
+        int photos = 0;
+        int videos = 0;
+        for (XmppIdMap.PostRow row : ids.posts(owner, selfId, 0, 100)) {
+            Posts.Post post = Posts.fromJson(row.body);
+            for (Posts.Media media : post == null ? new ArrayList<Posts.Media>() : post.media) {
+                if (media.isVideo()) {
+                    videos++;
+                } else {
+                    photos++;
+                }
+            }
+        }
+        Vector<TLRPC.TL_messages_searchCounter> result = new Vector<>(TLRPC.TL_messages_searchCounter::TLdeserialize);
+        for (TLRPC.MessagesFilter filter : filters) {
+            TLRPC.TL_messages_searchCounter counter = new TLRPC.TL_messages_searchCounter();
+            counter.filter = filter;
+            counter.count = filter instanceof TLRPC.TL_inputMessagesFilterPhotoVideo ? photos + videos
+                    : filter instanceof TLRPC.TL_inputMessagesFilterPhotos ? photos
+                    : filter instanceof TLRPC.TL_inputMessagesFilterVideo ? videos : 0;
+            result.objects.add(counter);
+        }
+        return result;
+    }
+
+    /**
+     * Shows a person's posts on their profile as Telegram shows a personal channel: its newest post, opening the
+     * channel of their posts. Their newest posts are fetched now and then, for the next time the profile opens.
+     */
+    private void personalChannel(TLRPC.UserFull full, long userId) {
+        Long fetched = postsFetched.get(userId);
+        if (userId != selfId && (fetched == null || System.currentTimeMillis() - fetched > POSTS_FETCH_MS)) {
+            postsFetched.put(userId, System.currentTimeMillis());
+            postsWork.execute(() -> posts.fetch(userId, null));
+        }
+        long channelId = Posts.channelOf(userId);
+        for (XmppIdMap.PostRow row : ids.posts(userId, selfId, 0, 1)) {
+            for (TLRPC.Message message : postMessages(row, channelId)) {
+                full.personal_channel_message = Math.max(full.personal_channel_message, message.id);
+            }
+        }
+        if (full.personal_channel_message != 0) {
+            full.personal_channel_id = channelId;
+            full.flags2 |= TLObject.FLAG_6;
+        }
     }
 
     /** The pts of the posts channels, which moves once for each post we publish, so Telegram takes it as new. */

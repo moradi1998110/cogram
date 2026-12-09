@@ -78,6 +78,11 @@ public interface GatewayBackend {
         return null;
     }
 
+    /** A posts channel (the feed, or a person's own posts) as Telegram is given it, or null for any other id. */
+    default TLRPC.Chat postsChannel(long channelId) {
+        return null;
+    }
+
     /** Answers Telegram's requests for the feed of posts, or returns null for any other request. */
     default TLObject posts(TLObject request) {
         return null;
