@@ -161,7 +161,7 @@ final class XmppPosts {
                 listed.add(peer);
                 Element follow = child.findChild("follow", FOLLOWING_NODE);
                 if (!known.containsKey(peer)) {
-                    ids.putFollow(peer, follow != null && "requested".equals(follow.findChildContent("state", FOLLOWING_NODE)));
+                    ids.putFollow(peer, follow != null && "requested".equals(Posts.content(follow, "state", FOLLOWING_NODE)));
                 }
             } else if ("retract".equals(child.getName()) && namespace.equals(PUBSUB_EVENT)) {
                 ids.deleteFollow(peer);
@@ -210,7 +210,7 @@ final class XmppPosts {
             host.postsChanged();
         }
         Element page = answer.findChild("set", RSM);
-        String first = page == null ? null : page.findChildContent("first", RSM);
+        String first = page == null ? null : Posts.content(page, "first", RSM);
         return items.getChildren().size() < PAGE || first == null || first.length() > 256 ? null : first;
     }
 

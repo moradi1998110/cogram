@@ -91,12 +91,12 @@ final class Posts {
         Post post = new Post();
         post.id = itemId;
         // A time set by the sender is never later than now, so a post cannot stay on top.
-        post.published = Math.min(time(entry.findChildContent("published", ATOM)), now);
-        post.updated = Math.max(post.published, Math.min(time(entry.findChildContent("updated", ATOM)), now));
+        post.published = Math.min(time(content(entry, "published", ATOM)), now);
+        post.updated = Math.max(post.published, Math.min(time(content(entry, "updated", ATOM)), now));
         if (post.published <= 0) {
             return null;
         }
-        String text = entry.findChildContent("content", ATOM);
+        String text = content(entry, "content", ATOM);
         post.text = text == null ? "" : text;
         if (post.text.length() > MAX_TEXT) {
             return null;
@@ -271,6 +271,12 @@ final class Posts {
             }
         }
         return true;
+    }
+
+    /** The text of a child element in this namespace, or null when there is none. */
+    static String content(Element parent, String name, String namespace) {
+        Element child = parent.findChild(name, namespace);
+        return child == null ? null : child.getContent();
     }
 
     /** A link a post's media may have: to a file uploaded encrypted (aesgcm, with its key), or over https. */
