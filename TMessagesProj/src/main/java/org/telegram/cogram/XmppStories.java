@@ -70,7 +70,7 @@ final class XmppStories {
     /** Stories deleted by their owner, which Telegram is told about on the next sync. */
     private final ConcurrentLinkedQueue<XmppIdMap.StoryRow> deleted = new ConcurrentLinkedQueue<>();
     // Seen messages already counted since the app started; one whose story is not here yet is tried again on each sync,
-    // and each is counted again once after a restart, harmlessly.
+    // and each is counted again once after a restart or a clean-up, harmlessly.
     private final Set<String> seenCounted = ConcurrentHashMap.newKeySet();
     private static final int CLEAN_UP_SECONDS = 10 * 60;
     private int lastCleanUp;
@@ -266,7 +266,7 @@ final class XmppStories {
             date = Math.min(date, story.start);
         }
         XmppIdMap.StoryRow known = story.revision > 0 ? ids.story(owner, story.id) : null;
-        ids.putStoryMarker(owner, story.id, date, date + story.period, story.pinned, body, message.getUuid(), story.file);
+        ids.putStoryMarker(owner, story.id, date, date + story.period, story.pinned, body, story.revision, message.getUuid(), story.file);
         parts.add(message.getUuid());
         fileRefs.add(story.file);
         if (known != null) {
@@ -323,7 +323,7 @@ final class XmppStories {
         if (story == null || story.owner == host.selfId() && !uuid.equals(story.file)) {
             return false;
         }
-        ids.deleteStory(story.owner, story.story);
+        ids.deleteStory(story.owner, story.story, revisionOf(story));
         deleted.add(story);
         return true;
     }
@@ -338,6 +338,9 @@ final class XmppStories {
             return;
         }
         lastCleanUp = now;
+        // Counting a seen message again changes nothing, so the set is let go here rather than growing for as long
+        // as the app runs.
+        seenCounted.clear();
         load();
         for (XmppIdMap.StoryRow row : ids.expiredStories(host.selfId(), now)) {
             List<String> uuids = ids.storyPartUuids(row.owner, row.story);
@@ -384,14 +387,15 @@ final class XmppStories {
 
     /**
      * Telegram's answer to our new story, once its file is out: its id and the story. Its first marker and file are
-     * noted here at once rather than at the next sync, so the answer can carry them.
+     * noted here at once rather than at the next sync, so the answer can carry them, with who its privacy named.
      */
-    TLRPC.Updates sent(String story, long randomId, Message marker, Message file) {
+    TLRPC.Updates sent(String story, long randomId, Message marker, Message file, String people) {
         ArrayList<Message> messages = new ArrayList<>();
         messages.add(marker);
         messages.add(file);
         note(messages);
         long self = host.selfId();
+        ids.putStoryPeople(self, story, people);
         // The story is in Telegram's answer, so the sync that follows does not announce it again.
         arrived.removeIf(waiting -> waiting.owner == self && waiting.story.equals(story));
         XmppIdMap.StoryRow row = ids.story(self, story);
@@ -549,7 +553,7 @@ final class XmppStories {
         for (XmppIdMap.StoryRow row : ids.storiesById(self, request.id)) {
             List<String> uuids = ids.storyPartUuids(self, row.story);
             // Forgotten first, so the messages' deletion that follows is not taken for another one.
-            ids.deleteStory(self, row.story);
+            ids.deleteStory(self, row.story, revisionOf(row));
             host.retractOwn(uuids);
             result.objects.add(new Vector.Int(row.id));
         }
@@ -629,7 +633,7 @@ final class XmppStories {
             return null;
         }
         long self = host.selfId();
-        TL_stories.TL_storyItem item = Stories.toTl(story, row.id, row.date, row.owner, row.owner == self);
+        TL_stories.TL_storyItem item = Stories.toTl(story, row.id, row.date, row.owner, row.owner == self, row.people);
         item.media = media;
         if (row.owner == self) {
             item.views = views(row);
@@ -644,6 +648,12 @@ final class XmppStories {
             }
         }
         return item;
+    }
+
+    /** The revision of a story's marker as kept here, so a later one of its owner can tell it apart. */
+    private static int revisionOf(XmppIdMap.StoryRow row) {
+        Stories.Story story = Stories.parse(row.body);
+        return story == null ? 0 : story.revision;
     }
 
     private void addUser(ArrayList<TLRPC.User> users, long userId) {

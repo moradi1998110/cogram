@@ -8,7 +8,6 @@ import org.telegram.tgnet.TLRPC;
 import org.telegram.tgnet.tl.TL_stories;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.regex.Pattern;
 
@@ -28,7 +27,8 @@ import java.util.regex.Pattern;
  *   r   how many times its owner edited it   s  when it was posted, in an edit's marker
  * </pre>
  * An edit is a new marker for the same story with a higher {@code r}, sent to everyone who has it; someone added
- * by the edit gets the marker and the file as with a new story.
+ * by the edit gets the marker and the file as with a new story. An edit that adds anyone is always a new revision: a
+ * device that lost the story, its owner having left it out, takes it back only from a revision after the one it lost.
  * Someone who sees a story tells its owner with a hidden message {@code [story-seen:id]}, or
  * {@code [story-seen:id|emoji]} to react ({@code [story-seen:id|]} takes the reaction back). A reply is an
  * ordinary message whose first line is {@code [story-reply:id]}. Both go only with OMEMO, and only
@@ -280,6 +280,19 @@ final class Stories {
         story.entities.addAll(before.entities);
         story.areas.addAll(before.areas);
         return revised(before, story, date);
+    }
+
+    /**
+     * Our story again as its next revision, changing nothing else: someone an edit adds may have had it before, and
+     * their device takes back a story it lost only from a later revision.
+     */
+    static Story next(Story before, int date) {
+        Story story = copy(before);
+        story.entities.addAll(before.entities);
+        story.areas.addAll(before.areas);
+        story.revision = before.revision + 1;
+        story.start = before.start > 0 ? before.start : date;
+        return story;
     }
 
     /** A story like {@code before}, without its formatting and areas, which the caller adds. */
@@ -628,21 +641,72 @@ final class Stories {
         return lower.startsWith("https://") || lower.startsWith("http://") ? url : null;
     }
 
-    /** The privacy Telegram shows on a story: who it was for, by kind. */
-    static List<TLRPC.PrivacyRule> privacyOf(Story story) {
-        TLRPC.PrivacyRule rule;
-        if (AUDIENCE_CLOSE_FRIENDS.equals(story.audience)) {
-            rule = new TLRPC.TL_privacyValueAllowCloseFriends();
-        } else if (AUDIENCE_SELECTED.equals(story.audience)) {
-            rule = new TLRPC.TL_privacyValueAllowUsers();
-        } else {
-            rule = new TLRPC.TL_privacyValueAllowContacts();
+    private static final int MAX_PEOPLE = 10000;
+
+    /**
+     * Who Telegram's privacy named for one of our stories, kept on this device only: the people chosen, and those left
+     * out of our contacts. Null when it names no one.
+     */
+    static String people(java.util.Collection<Long> chosen, java.util.Collection<Long> excluded) {
+        if (chosen.isEmpty() && excluded.isEmpty()) {
+            return null;
         }
-        return Collections.singletonList(rule);
+        try {
+            JSONObject json = new JSONObject();
+            json.put("u", new JSONArray(chosen));
+            json.put("x", new JSONArray(excluded));
+            return json.toString();
+        } catch (JSONException e) {
+            return null;
+        }
     }
 
-    /** Telegram's story, without its media, which the caller adds from the file. */
-    static TL_stories.TL_storyItem toTl(Story story, int id, int date, long ownerId, boolean out) {
+    /** The people of one list kept by {@link #people}, or none when it does not read. */
+    private static ArrayList<Long> peopleOf(String people, String list) {
+        ArrayList<Long> ids = new ArrayList<>();
+        try {
+            JSONArray array = people == null ? null : new JSONObject(people).optJSONArray(list);
+            for (int i = 0; array != null && i < array.length() && i < MAX_PEOPLE; i++) {
+                long id = array.optLong(i, 0);
+                if (id > 0) {
+                    ids.add(id);
+                }
+            }
+        } catch (JSONException e) {
+            ids.clear();
+        }
+        return ids;
+    }
+
+    /**
+     * The privacy Telegram shows on a story: who it was for, by kind, and on our own, from {@code people}, who was
+     * chosen or left out, so Telegram's privacy screen shows them again.
+     */
+    static List<TLRPC.PrivacyRule> privacyOf(Story story, String people) {
+        ArrayList<TLRPC.PrivacyRule> rules = new ArrayList<>();
+        if (AUDIENCE_CLOSE_FRIENDS.equals(story.audience)) {
+            rules.add(new TLRPC.TL_privacyValueAllowCloseFriends());
+        } else if (AUDIENCE_SELECTED.equals(story.audience)) {
+            TLRPC.TL_privacyValueAllowUsers allowed = new TLRPC.TL_privacyValueAllowUsers();
+            allowed.users.addAll(peopleOf(people, "u"));
+            rules.add(allowed);
+        } else {
+            rules.add(new TLRPC.TL_privacyValueAllowContacts());
+            ArrayList<Long> excluded = peopleOf(people, "x");
+            if (!excluded.isEmpty()) {
+                TLRPC.TL_privacyValueDisallowUsers disallowed = new TLRPC.TL_privacyValueDisallowUsers();
+                disallowed.users.addAll(excluded);
+                rules.add(disallowed);
+            }
+        }
+        return rules;
+    }
+
+    /**
+     * Telegram's story, without its media, which the caller adds from the file. {@code people} is what
+     * {@link #people} kept for one of our own stories, or null.
+     */
+    static TL_stories.TL_storyItem toTl(Story story, int id, int date, long ownerId, boolean out, String people) {
         TL_stories.TL_storyItem item = new TL_stories.TL_storyItem();
         item.id = id;
         item.date = date;
@@ -656,7 +720,7 @@ final class Stories {
         item.caption = story.caption;
         item.entities.addAll(story.entities);
         item.media_areas.addAll(story.areas);
-        item.privacy.addAll(privacyOf(story));
+        item.privacy.addAll(privacyOf(story, out ? people : null));
         TLRPC.TL_peerUser from = new TLRPC.TL_peerUser();
         from.user_id = ownerId;
         item.from_id = from;

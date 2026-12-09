@@ -1071,6 +1071,14 @@ public final class CogramGateway {
                 .show());
     }
 
+    /** Tells the user a reply went without the story it answers, which its owner's devices could not all read. */
+    static void showStoryReplyPlain() {
+        org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> org.telegram.ui.Components.BulletinFactory.global()
+                .createSimpleBulletin(org.telegram.messenger.R.raw.info,
+                        org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.PhogramStoryReplyPlain))
+                .show());
+    }
+
     /** Tells the user how many of the story's audience did not get it, not having Phogram on all their devices. */
     static void showStorySkipped(int count) {
         org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> org.telegram.ui.Components.BulletinFactory.global()
