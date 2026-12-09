@@ -238,9 +238,11 @@ final class XmppPosts {
         Element publish = pubsub.addChild("publish");
         publish.setAttribute("node", Posts.NODE);
         publish.addChild("item").setAttribute("id", post.id).addChild(entry);
-        // Readable by the server's users (it talks to no other server), and kept, not just the latest.
-        nodeForm(pubsub.addChild("publish-options"), PUBSUB + "#publish-options", "open");
-        if (sendWithConfiguration(request, Posts.NODE, "open") == null) {
+        // Readable by the server's users (it talks to no other server), or by the followers we approved for a private
+        // account; kept, not just the latest.
+        String access = accessModel();
+        nodeForm(pubsub.addChild("publish-options"), PUBSUB + "#publish-options", access);
+        if (sendWithConfiguration(request, Posts.NODE, access) == null) {
             return false;
         }
         String body = Posts.json(post);
@@ -466,6 +468,109 @@ final class XmppPosts {
         }
         ids.deleteComment(comment.id);
         return true;
+    }
+
+    // A private account: our posts node lets in only the followers we approved (the "authorize" access model), whose
+    // requests wait on the server for our answer.
+
+    /** Whether our account is private, which the backend keeps (see setPrivate). */
+    volatile boolean privateAccount;
+
+    private String accessModel() {
+        return privateAccount ? "authorize" : "open";
+    }
+
+    /** Makes our account private or public: who may read our posts node. Returns whether the server took it. */
+    boolean setPrivate(boolean enabled) {
+        String jid = self();
+        if (jid == null) {
+            return false;
+        }
+        Iq configure = new Iq(Iq.Type.SET);
+        configure.setTo(Jid.of(jid));
+        Element owner = configure.addChild("pubsub", PUBSUB_OWNER).addChild("configure");
+        owner.setAttribute("node", Posts.NODE);
+        nodeForm(owner, PUBSUB + "#node_config", enabled ? "authorize" : "open");
+        if (send(configure) == null) {
+            return false;
+        }
+        privateAccount = enabled;
+        return true;
+    }
+
+    /**
+     * The people subscribed to our posts: our followers ({@code pending} false) or those asking to follow our private
+     * account (true), by peer id. Null when the server did not answer.
+     */
+    List<Long> followers(boolean pending) {
+        String jid = self();
+        if (jid == null) {
+            return null;
+        }
+        Iq request = new Iq(Iq.Type.GET);
+        request.setTo(Jid.of(jid));
+        request.addChild("pubsub", PUBSUB_OWNER).addChild("subscriptions").setAttribute("node", Posts.NODE);
+        Iq response = send(request);
+        Element answer = response == null ? null : response.findChild("pubsub", PUBSUB_OWNER);
+        Element subscriptions = answer == null ? null : answer.findChild("subscriptions", PUBSUB_OWNER);
+        if (subscriptions == null) {
+            return null;
+        }
+        List<Long> people = new ArrayList<>();
+        for (Element subscription : subscriptions.getChildren()) {
+            Jid follower = Jid.ofOrInvalid(subscription.getAttribute("jid"));
+            String state = subscription.getAttribute("subscription");
+            if (follower instanceof Jid.Invalid || people.size() >= MAX_FOLLOWING
+                    || !(pending ? "pending" : "subscribed").equals(state)) {
+                continue;
+            }
+            long peer = host.peerId(follower.asBareJid().toString());
+            if (peer != host.selfId() && !people.contains(peer)) {
+                people.add(peer);
+            }
+        }
+        return people;
+    }
+
+    /** Answers a request to follow our private account. Returns whether the server took it. */
+    boolean answerRequest(long peer, boolean approved) {
+        return setSubscription(peer, approved ? "subscribed" : "none");
+    }
+
+    /** Keeps someone off our posts (blocked: outcast, and no longer subscribed), or lets them back. */
+    boolean setBlocked(long peer, boolean blocked) {
+        String jid = self();
+        String other = host.jid(peer);
+        if (jid == null || other == null) {
+            return false;
+        }
+        if (blocked) {
+            setSubscription(peer, "none");
+        }
+        Iq request = new Iq(Iq.Type.SET);
+        request.setTo(Jid.of(jid));
+        Element affiliations = request.addChild("pubsub", PUBSUB_OWNER).addChild("affiliations");
+        affiliations.setAttribute("node", Posts.NODE);
+        Element affiliation = affiliations.addChild("affiliation");
+        affiliation.setAttribute("jid", other);
+        affiliation.setAttribute("affiliation", blocked ? "outcast" : "none");
+        return send(request) != null;
+    }
+
+    private boolean setSubscription(long peer, String state) {
+        String jid = self();
+        String other = host.jid(peer);
+        if (jid == null || other == null) {
+            return false;
+        }
+        Iq request = new Iq(Iq.Type.SET);
+        request.setTo(Jid.of(jid));
+        Element subscriptions = request.addChild("pubsub", PUBSUB_OWNER).addChild("subscriptions");
+        subscriptions.setAttribute("node", Posts.NODE);
+        Element subscription = subscriptions.addChild("subscription");
+        subscription.setAttribute("jid", other);
+        subscription.setAttribute("subscription", state);
+        return send(request) != null;
     }
 
     private void putFollowing(String jid, boolean requested) {

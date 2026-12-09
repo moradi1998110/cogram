@@ -294,6 +294,7 @@ final class XmppBackend implements GatewayBackend {
         DiscoManager.APP_FEATURES.add(Stories.FEATURE);
         // Posts of the people we follow, which the server pushes as PubSub events.
         PubSubManager.appEvents = posts::onEvent;
+        posts.privateAccount = preferences.getBoolean(PREFERENCE_POSTS_PRIVATE, false);
         // Started as a foreground service, the one way Android lets its connection run on with no screen open.
         // Android refuses it in the background without an exemption; the binding below still creates the service,
         // and the app's next time on screen starts it again (BackgroundHealth.keepEngineRunning).
@@ -3400,6 +3401,8 @@ final class XmppBackend implements GatewayBackend {
         if (contact == null) {
             return;
         }
+        // Someone blocked can no longer read or follow our posts; unblocked, they may again.
+        postsWork.execute(() -> posts.setBlocked(userId, blocked));
         if (!blocked) {
             service.sendUnblockRequest(contact);
             return;
@@ -4089,6 +4092,11 @@ final class XmppBackend implements GatewayBackend {
     // Posts (see Posts, XmppPosts): the feed and each person's own posts, answered as Telegram's requests for channels.
 
     private static final String PREFERENCE_POSTS_PTS = "posts_pts";
+    private static final String PREFERENCE_POSTS_PRIVATE = "posts_private";
+    // Our followers and those asking to follow our private account, as the server last said; fetched again whenever
+    // Telegram asks for our channel's info.
+    private volatile List<Long> followers = new ArrayList<>();
+    private volatile List<Long> followRequests = new ArrayList<>();
     private final ExecutorService postsWork = Executors.newSingleThreadExecutor();
     // When each person's posts were last fetched for their profile, so opening it often fetches them once.
     private final Map<Long, Long> postsFetched = new java.util.concurrent.ConcurrentHashMap<>();
@@ -4126,6 +4134,17 @@ final class XmppBackend implements GatewayBackend {
                 return new TLRPC.TL_boolTrue();
             } else if (request instanceof TLRPC.TL_channels_joinChannel || request instanceof TLRPC.TL_channels_leaveChannel) {
                 return follow(channelId, owner, request instanceof TLRPC.TL_channels_joinChannel);
+            } else if (owner == selfId && request instanceof TLRPC.TL_channels_toggleJoinRequest) {
+                return setPrivate(channelId, ((TLRPC.TL_channels_toggleJoinRequest) request).enabled);
+            } else if (owner == selfId && request instanceof TLRPC.TL_messages_getChatInviteImporters) {
+                return importers(((TLRPC.TL_messages_getChatInviteImporters) request).requested);
+            } else if (owner == selfId && request instanceof TLRPC.TL_channels_getParticipants) {
+                return subscribers();
+            } else if (owner == selfId && request instanceof TLRPC.TL_messages_hideChatJoinRequest) {
+                TLRPC.TL_messages_hideChatJoinRequest hide = (TLRPC.TL_messages_hideChatJoinRequest) request;
+                return answerRequests(channelId, java.util.Collections.singletonList(hide.user_id.user_id), hide.approved);
+            } else if (owner == selfId && request instanceof TLRPC.TL_messages_hideAllChatJoinRequests) {
+                return answerRequests(channelId, followRequests, ((TLRPC.TL_messages_hideAllChatJoinRequests) request).approved);
             } else if (request instanceof TLRPC.TL_messages_search) {
                 return postsSearch(channelId, owner, (TLRPC.TL_messages_search) request);
             } else if (request instanceof TLRPC.TL_messages_getSearchCounters) {
@@ -4420,6 +4439,19 @@ final class XmppBackend implements GatewayBackend {
         } else if (request instanceof TLRPC.TL_messages_getSearchCounters) {
             TLRPC.InputPeer peer = ((TLRPC.TL_messages_getSearchCounters) request).peer;
             channelId = peer instanceof TLRPC.TL_inputPeerChannel ? peer.channel_id : 0;
+        } else if (request instanceof TLRPC.TL_channels_toggleJoinRequest) {
+            channelId = channelId(((TLRPC.TL_channels_toggleJoinRequest) request).channel);
+        } else if (request instanceof TLRPC.TL_channels_getParticipants) {
+            channelId = channelId(((TLRPC.TL_channels_getParticipants) request).channel);
+        } else if (request instanceof TLRPC.TL_messages_getChatInviteImporters) {
+            TLRPC.InputPeer peer = ((TLRPC.TL_messages_getChatInviteImporters) request).peer;
+            channelId = peer instanceof TLRPC.TL_inputPeerChannel ? peer.channel_id : 0;
+        } else if (request instanceof TLRPC.TL_messages_hideChatJoinRequest) {
+            TLRPC.InputPeer peer = ((TLRPC.TL_messages_hideChatJoinRequest) request).peer;
+            channelId = peer instanceof TLRPC.TL_inputPeerChannel ? peer.channel_id : 0;
+        } else if (request instanceof TLRPC.TL_messages_hideAllChatJoinRequests) {
+            TLRPC.InputPeer peer = ((TLRPC.TL_messages_hideAllChatJoinRequests) request).peer;
+            channelId = peer instanceof TLRPC.TL_inputPeerChannel ? peer.channel_id : 0;
         } else if (request instanceof TLRPC.TL_channels_getChannels) {
             for (TLRPC.InputChannel channel : ((TLRPC.TL_channels_getChannels) request).id) {
                 if (Posts.ownerOf(channelId(channel)) >= 0) {
@@ -4443,8 +4475,12 @@ final class XmppBackend implements GatewayBackend {
         TLRPC.User user = user(owner);
         String name = user == null ? "" : (user.first_name == null ? "" : user.first_name);
         TLRPC.TL_channel chat = Posts.chat(channelId, name, owner == selfId);
-        // Someone's channel is joined while we follow them: Telegram's Join and Leave follow and unfollow.
-        chat.left = owner != selfId && !Boolean.FALSE.equals(ids.follows().get(owner));
+        Boolean requested = ids.follows().get(owner);
+        // Someone's channel is joined while we follow them: Telegram's Join and Leave follow and unfollow. Joining
+        // asks first where we asked (a private account), as ours does once we made it private.
+        chat.left = owner != selfId && !Boolean.FALSE.equals(requested);
+        chat.join_request = owner == selfId ? posts.privateAccount : Boolean.TRUE.equals(requested);
+        chat.participants_count = owner == selfId ? followers.size() : 0;
         return chat;
     }
 
@@ -4470,6 +4506,11 @@ final class XmppBackend implements GatewayBackend {
                     reply.complete(null, roomError("CHANNEL_PRIVATE"));
                     return;
                 }
+                if (join && Boolean.TRUE.equals(ids.follows().get(owner))) {
+                    // A private account: Telegram says the request was sent, as for a channel that approves members.
+                    reply.complete(null, roomError("INVITE_REQUEST_SENT"));
+                    return;
+                }
                 TLRPC.TL_updates updates = new TLRPC.TL_updates();
                 updates.date = now();
                 TL_update.TL_updateChannel changed = new TL_update.TL_updateChannel();
@@ -4477,6 +4518,107 @@ final class XmppBackend implements GatewayBackend {
                 updates.updates.add(changed);
                 updates.chats.add(postsChat(channelId));
                 reply.complete(updates, null);
+            }
+        });
+        return reply;
+    }
+
+    /** Makes our account private (Telegram's "approve new members" on our channel) or public. */
+    private TLObject setPrivate(long channelId, boolean enabled) {
+        DeferredReply reply = new DeferredReply();
+        postsWork.execute(() -> {
+            boolean done = posts.setPrivate(enabled);
+            synchronized (XmppBackend.this) {
+                if (!done) {
+                    reply.complete(null, roomError(ERROR_SEND_FAILED));
+                    return;
+                }
+                preferences.edit().putBoolean(PREFERENCE_POSTS_PRIVATE, enabled).apply();
+                reply.complete(channelUpdate(channelId), null);
+            }
+        });
+        return reply;
+    }
+
+    /** Telegram's update for a posts channel that changed, with the channel as it now is. */
+    private TLRPC.TL_updates channelUpdate(long channelId) {
+        TLRPC.TL_updates updates = new TLRPC.TL_updates();
+        updates.date = now();
+        TL_update.TL_updateChannel changed = new TL_update.TL_updateChannel();
+        changed.channel_id = channelId;
+        updates.updates.add(changed);
+        updates.chats.add(postsChat(channelId));
+        return updates;
+    }
+
+    /** Fetches our followers and the requests to follow us again, for the next time our channel's info is asked. */
+    private void refreshFollowers() {
+        postsWork.execute(() -> {
+            List<Long> subscribed = posts.followers(false);
+            List<Long> pending = posts.followers(true);
+            if (subscribed != null) {
+                followers = subscribed;
+            }
+            if (pending != null) {
+                followRequests = pending;
+            }
+        });
+    }
+
+    /** The requests to follow our private account ({@code requested}), or our followers, for Telegram's lists of them. */
+    private TLRPC.TL_messages_chatInviteImporters importers(boolean requested) {
+        TLRPC.TL_messages_chatInviteImporters result = new TLRPC.TL_messages_chatInviteImporters();
+        for (long peer : requested ? followRequests : followers) {
+            TLRPC.User user = user(peer);
+            if (user == null) {
+                continue;
+            }
+            TLRPC.TL_chatInviteImporter importer = new TLRPC.TL_chatInviteImporter();
+            importer.user_id = peer;
+            importer.date = now();
+            importer.requested = requested;
+            result.importers.add(importer);
+            result.users.add(user);
+        }
+        result.count = result.importers.size();
+        return result;
+    }
+
+    /** Our followers, as the subscribers of our channel. */
+    private TLRPC.TL_channels_channelParticipants subscribers() {
+        TLRPC.TL_channels_channelParticipants result = new TLRPC.TL_channels_channelParticipants();
+        for (long peer : followers) {
+            TLRPC.User user = user(peer);
+            if (user != null) {
+                TLRPC.TL_channelParticipant participant = new TLRPC.TL_channelParticipant();
+                participant.peer = peerUser(peer);
+                participant.date = now();
+                result.participants.add(participant);
+                result.users.add(user);
+            }
+        }
+        result.count = result.participants.size();
+        return result;
+    }
+
+    /** Approves or declines requests to follow our private account; answers once the server took them. */
+    private TLObject answerRequests(long channelId, List<Long> people, boolean approved) {
+        List<Long> answered = new ArrayList<>(people);
+        DeferredReply reply = new DeferredReply();
+        postsWork.execute(() -> {
+            for (long peer : answered) {
+                posts.answerRequest(peer, approved);
+            }
+            synchronized (XmppBackend.this) {
+                List<Long> left = new ArrayList<>(followRequests);
+                left.removeAll(answered);
+                followRequests = left;
+                if (approved) {
+                    List<Long> grown = new ArrayList<>(followers);
+                    grown.addAll(answered);
+                    followers = grown;
+                }
+                reply.complete(channelUpdate(channelId), null);
             }
         });
         return reply;
@@ -4625,6 +4767,17 @@ final class XmppBackend implements GatewayBackend {
         // Its posts' comments are threads of the discussion group.
         full.linked_chat_id = Posts.DISCUSSION_ID;
         full.flags = TLObject.FLAG_30 | TLObject.FLAG_14;
+        if (owner == selfId) {
+            // Our followers, and the requests to follow our private account, as Telegram shows a channel's.
+            refreshFollowers();
+            full.participants_count = followers.size();
+            full.flags |= TLObject.FLAG_0;
+            if (posts.privateAccount && !followRequests.isEmpty()) {
+                full.requests_pending = followRequests.size();
+                full.recent_requesters.addAll(followRequests.subList(0, Math.min(3, followRequests.size())));
+                full.flags |= TLObject.FLAG_28;
+            }
+        }
         TLRPC.TL_messages_chatFull result = new TLRPC.TL_messages_chatFull();
         result.full_chat = full;
         result.chats.add(postsChat(channelId));
