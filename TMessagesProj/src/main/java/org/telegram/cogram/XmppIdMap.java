@@ -28,7 +28,7 @@ final class XmppIdMap extends SQLiteOpenHelper {
     private final Map<String, Integer> messageIds = new HashMap<>();
 
     XmppIdMap(Context context) {
-        super(context, DATABASE, null, 10);
+        super(context, DATABASE, null, 11);
     }
 
     /** Forgets every id, so the next account starts with fresh message ids and pts. */
@@ -50,6 +50,7 @@ final class XmppIdMap extends SQLiteOpenHelper {
         createAlbums(db);
         createStories(db);
         createPosts(db);
+        createComments(db);
     }
 
     @Override
@@ -80,6 +81,9 @@ final class XmppIdMap extends SQLiteOpenHelper {
         }
         if (oldVersion < 10) {
             createPosts(db);
+        }
+        if (oldVersion < 11) {
+            createComments(db);
         }
     }
 
@@ -174,6 +178,89 @@ final class XmppIdMap extends SQLiteOpenHelper {
                 + " published INTEGER NOT NULL, updated INTEGER NOT NULL, body TEXT NOT NULL, UNIQUE (owner, item))");
         db.execSQL("CREATE INDEX posts_published ON posts (published)");
         db.execSQL("CREATE TABLE follows (peer INTEGER PRIMARY KEY, requested INTEGER NOT NULL)");
+    }
+
+    /**
+     * The comments read here of each post ({@code owner} and {@code item} name the post), by the id of their item,
+     * with who wrote them as the server said, and Telegram's id for each in the discussion group, by its time.
+     */
+    private static void createComments(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE comments (id INTEGER PRIMARY KEY, owner INTEGER NOT NULL, item TEXT NOT NULL, comment TEXT NOT NULL,"
+                + " author INTEGER NOT NULL, published INTEGER NOT NULL, body TEXT NOT NULL, UNIQUE (owner, item, comment))");
+    }
+
+    /** A comment read from a row of {@code comments}. */
+    static final class CommentRow {
+        final int id;
+        final long owner;
+        final String item;
+        final String comment;
+        final long author;
+        final int published;
+        final String body;
+
+        CommentRow(Cursor cursor) {
+            id = cursor.getInt(0);
+            owner = cursor.getLong(1);
+            item = cursor.getString(2);
+            comment = cursor.getString(3);
+            author = cursor.getLong(4);
+            published = cursor.getInt(5);
+            body = cursor.getString(6);
+        }
+    }
+
+    private static final String COMMENT_COLUMNS = "id, owner, item, comment, author, published, body";
+
+    /** Keeps a comment of a post, once; returns its row. */
+    synchronized CommentRow putComment(long owner, String item, String comment, long author, int published, String body) {
+        String key = "comment:" + owner + "/" + item + "/" + comment;
+        ContentValues values = new ContentValues();
+        values.put("id", messageId(key, published * 1000L));
+        values.put("owner", owner);
+        values.put("item", item);
+        values.put("comment", comment);
+        values.put("author", author);
+        values.put("published", published);
+        values.put("body", body);
+        getWritableDatabase().insertWithOnConflict("comments", null, values, SQLiteDatabase.CONFLICT_IGNORE);
+        List<CommentRow> rows = commentRows("SELECT " + COMMENT_COLUMNS + " FROM comments WHERE owner = ? AND item = ? AND comment = ?",
+                new String[]{String.valueOf(owner), item, comment});
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /** A post's comments, oldest first. */
+    synchronized List<CommentRow> comments(long owner, String item) {
+        return commentRows("SELECT " + COMMENT_COLUMNS + " FROM comments WHERE owner = ? AND item = ? ORDER BY id",
+                new String[]{String.valueOf(owner), item});
+    }
+
+    synchronized CommentRow commentById(int id) {
+        List<CommentRow> rows = commentRows("SELECT " + COMMENT_COLUMNS + " FROM comments WHERE id = ?", new String[]{String.valueOf(id)});
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /** Forgets the comments of a post that are no longer on the server, keeping those listed. */
+    synchronized void keepComments(long owner, String item, java.util.Collection<String> kept) {
+        for (CommentRow row : comments(owner, item)) {
+            if (!kept.contains(row.comment)) {
+                deleteComment(row.id);
+            }
+        }
+    }
+
+    synchronized void deleteComment(int id) {
+        getWritableDatabase().delete("comments", "id = ?", new String[]{String.valueOf(id)});
+    }
+
+    private List<CommentRow> commentRows(String query, String[] args) {
+        ArrayList<CommentRow> rows = new ArrayList<>();
+        try (Cursor cursor = getReadableDatabase().rawQuery(query, args)) {
+            while (cursor.moveToNext()) {
+                rows.add(new CommentRow(cursor));
+            }
+        }
+        return rows;
     }
 
     /** A post read from a row of {@code posts}. */

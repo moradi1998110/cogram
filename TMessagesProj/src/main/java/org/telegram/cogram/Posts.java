@@ -45,10 +45,13 @@ final class Posts {
      * from any person's (see XmppIdMap) and from the assistant's.
      */
     static final long FEED_ID = 9_000_000_001L;
+    /** Telegram's discussion group of every posts channel, where each post's comments are its thread. */
+    static final long DISCUSSION_ID = 9_000_000_002L;
     private static final long PERSONAL_BASE = 9_100_000_000L;
     private static final long PERSONAL_MAX = 999_999_999L;
 
     static final int MAX_MEDIA = 10;
+    static final int MAX_COMMENT = 2048;
     static final int MAX_TEXT = 4096;
     static final int MAX_VIDEO_MS = 3 * 60 * 1000;
     static final long MAX_FILE_BYTES = 100L * 1024 * 1024;
@@ -121,6 +124,47 @@ final class Posts {
 
     static TLRPC.TL_channel feedChat() {
         return chat(FEED_ID, org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.PhogramPostsTab), false);
+    }
+
+    /** The discussion group the comments of every post are threads of. */
+    static TLRPC.TL_channel discussionChat() {
+        TLRPC.TL_channel chat = new TLRPC.TL_channel();
+        chat.id = DISCUSSION_ID;
+        chat.access_hash = DISCUSSION_ID;
+        chat.title = org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.PhogramComments);
+        chat.megagroup = true;
+        chat.photo = new TLRPC.TL_chatPhotoEmpty();
+        return chat;
+    }
+
+    /** A comment as its item says it: the text and when it was written. Who wrote it comes from the server. */
+    static final class Comment {
+        String id;
+        int published;
+        String text;
+    }
+
+    /** The item for a comment of ours: an Atom entry with its text and time, as XEP-0277 writes comments. */
+    static Element commentEntry(String text, int published) {
+        Element entry = new Element("entry", ATOM);
+        entry.addChild("published", ATOM).setContent(Instant.ofEpochSecond(published).toString());
+        Element content = entry.addChild("content", ATOM);
+        content.setAttribute("type", "text");
+        content.setContent(text);
+        return entry;
+    }
+
+    /** The comment an item holds, or null when it is no comment Phogram shows: no text, too long a text, no time. */
+    static Comment parseComment(String itemId, Element entry, int now) {
+        if (!isId(itemId) || entry == null || !"entry".equals(entry.getName()) || !ATOM.equals(entry.getNamespace())) {
+            return null;
+        }
+        Comment comment = new Comment();
+        comment.id = itemId;
+        comment.published = Math.min(time(content(entry, "published", ATOM)), now);
+        String text = content(entry, "content", ATOM);
+        comment.text = text == null ? "" : text.trim();
+        return comment.published > 0 && !comment.text.isEmpty() && comment.text.length() <= MAX_COMMENT ? comment : null;
     }
 
     /** A file Telegram uploaded for a post of ours, before it goes to the server. */

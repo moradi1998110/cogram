@@ -11,6 +11,8 @@ import java.util.concurrent.TimeUnit;
 import eu.siacs.conversations.entities.Account;
 import eu.siacs.conversations.xml.Element;
 import eu.siacs.conversations.xmpp.Jid;
+import eu.siacs.conversations.xmpp.manager.DiscoManager;
+import im.conversations.android.xmpp.model.disco.info.InfoQuery;
 import im.conversations.android.xmpp.IqErrorException;
 import im.conversations.android.xmpp.model.stanza.Iq;
 import im.conversations.android.xmpp.model.stanza.Message;
@@ -53,6 +55,7 @@ final class XmppPosts {
     private static final long TIMEOUT_SECONDS = 20;
     static final int PAGE = 20;
     private static final int MAX_FOLLOWING = 5000;
+    private static final int MAX_COMMENTS = 1000;
 
     private final XmppIdMap ids;
     private final Host host;
@@ -214,11 +217,20 @@ final class XmppPosts {
         return items.getChildren().size() < PAGE || first == null || first.length() > 256 ? null : first;
     }
 
-    /** Publishes or updates a post of ours. Returns whether the server took it. */
+    /**
+     * Publishes or updates a post of ours. A new post with comments first gets its comments node, which we own, so
+     * we can delete any comment on it; without one it goes without comments. Returns whether the server took it.
+     */
     boolean publish(Posts.Post post) {
-        Element entry = Posts.entry(post);
         String jid = self();
-        if (entry == null || jid == null) {
+        if (jid == null) {
+            return false;
+        }
+        if (post.comments && ids.post(host.selfId(), post.id) == null) {
+            post.comments = createCommentsNode(post.id);
+        }
+        Element entry = Posts.entry(post);
+        if (entry == null) {
             return false;
         }
         Iq request = new Iq(Iq.Type.SET);
@@ -337,6 +349,123 @@ final class XmppPosts {
             }
         }
         fetch(host.selfId(), null);
+    }
+
+    // Comments: each post's comments are the items of a node of the server's PubSub service, which the post's author
+    // made and owns. Anyone who reads the post may comment; the server names who wrote each item ("publisher"), and a
+    // comment is shown only with that name, so no one can write as another.
+
+    /** The server's PubSub service, where comments are, or null when it has none. */
+    private Jid pubsubService() {
+        Account account = host.account();
+        DiscoManager disco = account == null ? null : account.getXmppConnection().getManager(DiscoManager.class);
+        if (disco == null) {
+            return null;
+        }
+        for (Map.Entry<Jid, InfoQuery> item : disco.findDiscoItemsByFeature(PUBSUB).entrySet()) {
+            if (item.getValue().hasIdentityWithCategoryAndType("pubsub", "service")) {
+                return item.getKey();
+            }
+        }
+        return null;
+    }
+
+    /** Makes the comments node of a new post of ours. Returns whether it is there. */
+    private boolean createCommentsNode(String post) {
+        Jid service = pubsubService();
+        if (service == null) {
+            return false;
+        }
+        Iq request = new Iq(Iq.Type.SET);
+        request.setTo(service);
+        Element pubsub = request.addChild("pubsub", PUBSUB);
+        pubsub.addChild("create").setAttribute("node", Posts.COMMENTS_PREFIX + post);
+        Element form = pubsub.addChild("configure").addChild("x", DATA);
+        form.setAttribute("type", "submit");
+        Element type = form.addChild("field");
+        type.setAttribute("var", "FORM_TYPE");
+        type.setAttribute("type", "hidden");
+        type.addChild("value").setContent(PUBSUB + "#node_config");
+        // Read and written by the server's users; each item names its writer.
+        field(form, "pubsub#access_model", "open");
+        field(form, "pubsub#publish_model", "open");
+        field(form, "pubsub#itemreply", "publisher");
+        field(form, "pubsub#persist_items", "true");
+        field(form, "pubsub#max_items", String.valueOf(MAX_COMMENTS));
+        field(form, "pubsub#notify_retract", "true");
+        return send(request) != null;
+    }
+
+    /**
+     * Fetches a post's comments and keeps them, forgetting those deleted since. Only items the server says who wrote
+     * are taken. Returns whether the request succeeded.
+     */
+    boolean fetchComments(long owner, String post) {
+        Jid service = pubsubService();
+        if (service == null || !Posts.isId(post)) {
+            return false;
+        }
+        Iq request = new Iq(Iq.Type.GET);
+        request.setTo(service);
+        Element items = request.addChild("pubsub", PUBSUB).addChild("items");
+        items.setAttribute("node", Posts.COMMENTS_PREFIX + post);
+        items.setAttribute("max_items", MAX_COMMENTS);
+        Iq response = send(request);
+        Element answer = response == null ? null : response.findChild("pubsub", PUBSUB);
+        Element found = answer == null ? null : answer.findChild("items", PUBSUB);
+        if (found == null) {
+            return false;
+        }
+        int now = host.now();
+        List<String> kept = new ArrayList<>();
+        for (Element item : found.getChildren()) {
+            Jid publisher = Jid.ofOrInvalid(item.getAttribute("publisher"));
+            Posts.Comment comment = "item".equals(item.getName())
+                    ? Posts.parseComment(item.getAttribute("id"), item.findChild("entry", Posts.ATOM), now) : null;
+            if (comment == null || publisher instanceof Jid.Invalid || kept.size() >= MAX_COMMENTS) {
+                continue;
+            }
+            kept.add(comment.id);
+            ids.putComment(owner, post, comment.id, host.peerId(publisher.asBareJid().toString()), comment.published, comment.text);
+        }
+        ids.keepComments(owner, post, kept);
+        return true;
+    }
+
+    /** Writes a comment of ours on a post. Returns it as kept here, or null when the server did not take it. */
+    XmppIdMap.CommentRow comment(long owner, String post, String text) {
+        Jid service = pubsubService();
+        String trimmed = text == null ? "" : text.trim();
+        if (service == null || !Posts.isId(post) || trimmed.isEmpty() || trimmed.length() > Posts.MAX_COMMENT) {
+            return null;
+        }
+        String id = Stories.newId();
+        int now = host.now();
+        Iq request = new Iq(Iq.Type.SET);
+        request.setTo(service);
+        Element publish = request.addChild("pubsub", PUBSUB).addChild("publish");
+        publish.setAttribute("node", Posts.COMMENTS_PREFIX + post);
+        publish.addChild("item").setAttribute("id", id).addChild(Posts.commentEntry(trimmed, now));
+        return send(request) == null ? null : ids.putComment(owner, post, id, host.selfId(), now, trimmed);
+    }
+
+    /** Deletes a comment: one of ours, or any on a post of ours. Returns whether the server took it. */
+    boolean deleteComment(XmppIdMap.CommentRow comment) {
+        Jid service = pubsubService();
+        if (service == null) {
+            return false;
+        }
+        Iq request = new Iq(Iq.Type.SET);
+        request.setTo(service);
+        Element retract = request.addChild("pubsub", PUBSUB).addChild("retract");
+        retract.setAttribute("node", Posts.COMMENTS_PREFIX + comment.item);
+        retract.setAttribute("notify", "true");
+        retract.addChild("item").setAttribute("id", comment.comment);
+        if (send(request) == null) {
+            return false;
+        }
+        ids.deleteComment(comment.id);
+        return true;
     }
 
     private void putFollowing(String jid, boolean requested) {

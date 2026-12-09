@@ -519,6 +519,12 @@ public final class CogramGateway {
             return history((TLRPC.TL_messages_getHistory) request);
         } else if (request instanceof TLRPC.TL_messages_sendMessage) {
             TLRPC.TL_messages_sendMessage send = (TLRPC.TL_messages_sendMessage) request;
+            if (send.peer instanceof TLRPC.TL_inputPeerChannel && send.peer.channel_id == Posts.DISCUSSION_ID) {
+                // A comment: an answer in a post's thread, whose id Telegram gives as the thread's top.
+                TLRPC.InputReplyTo replyTo = send.reply_to;
+                int thread = replyTo == null ? 0 : replyTo.top_msg_id != 0 ? replyTo.top_msg_id : replyTo.reply_to_msg_id;
+                return backend.sendComment(thread, send.message, send.random_id);
+            }
             if (isPostsPeer(send.peer)) {
                 // A post is pictures or videos with a caption; text alone is not one.
                 showPostUnavailable();

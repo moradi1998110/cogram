@@ -4096,6 +4096,11 @@ final class XmppBackend implements GatewayBackend {
 
     @Override
     public TLObject posts(TLObject request) {
+        if (isDiscussionRequest(request)) {
+            synchronized (this) {
+                return service == null ? null : discussion(request);
+            }
+        }
         long channelId = postsChannelOf(request);
         if (channelId == 0) {
             return null;
@@ -4137,6 +4142,258 @@ final class XmppBackend implements GatewayBackend {
             }
             return null;
         }
+    }
+
+    // Comments (see XmppPosts#fetchComments): each post's comments are a thread of one discussion group, as Telegram
+    // shows a channel post's comments. The thread's id is the post's own message id.
+
+    /** Answers Telegram's requests about comments: a post's thread, its comments, and deleting them. */
+    private TLObject discussion(TLObject request) {
+        if (request instanceof TLRPC.TL_messages_getDiscussionMessage) {
+            TLRPC.TL_messages_getDiscussionMessage get = (TLRPC.TL_messages_getDiscussionMessage) request;
+            return discussionMessage(get.peer.channel_id, get.msg_id);
+        } else if (request instanceof TLRPC.TL_messages_getReplies) {
+            return replies((TLRPC.TL_messages_getReplies) request);
+        } else if (request instanceof TLRPC.TL_channels_deleteMessages) {
+            return deleteComments(((TLRPC.TL_channels_deleteMessages) request).id);
+        } else if (request instanceof TLRPC.TL_channels_getFullChannel) {
+            TLRPC.TL_channelFull full = new TLRPC.TL_channelFull();
+            full.id = Posts.DISCUSSION_ID;
+            full.about = "";
+            full.chat_photo = new TLRPC.TL_photoEmpty();
+            full.notify_settings = new TLRPC.TL_peerNotifySettings();
+            full.pts = postsPts();
+            full.available_reactions = new TLRPC.TL_chatReactionsNone();
+            full.flags = TLObject.FLAG_30;
+            TLRPC.TL_messages_chatFull result = new TLRPC.TL_messages_chatFull();
+            result.full_chat = full;
+            result.chats.add(Posts.discussionChat());
+            return result;
+        } else if (request instanceof TLRPC.TL_messages_getHistory) {
+            // The group is seen only through its threads.
+            TLRPC.TL_messages_channelMessages empty = new TLRPC.TL_messages_channelMessages();
+            empty.pts = postsPts();
+            empty.chats.add(Posts.discussionChat());
+            return empty;
+        } else if (request instanceof TLRPC.TL_messages_readDiscussion || request instanceof TLRPC.TL_channels_readHistory) {
+            return new TLRPC.TL_boolTrue();
+        } else if (request instanceof TLRPC.TL_updates_getChannelDifference) {
+            TLRPC.TL_updates_channelDifferenceEmpty empty = new TLRPC.TL_updates_channelDifferenceEmpty();
+            empty.pts = postsPts();
+            empty.flags = TLObject.FLAG_0;
+            empty.isFinal = true;
+            return empty;
+        }
+        return null;
+    }
+
+    /** Whether a request is about comments: the discussion group, or a post's thread asked of its channel. */
+    private static boolean isDiscussionRequest(TLObject request) {
+        if (request instanceof TLRPC.TL_messages_getDiscussionMessage) {
+            TLRPC.InputPeer peer = ((TLRPC.TL_messages_getDiscussionMessage) request).peer;
+            return peer instanceof TLRPC.TL_inputPeerChannel && Posts.ownerOf(peer.channel_id) >= 0;
+        } else if (request instanceof TLRPC.TL_messages_readDiscussion) {
+            TLRPC.InputPeer peer = ((TLRPC.TL_messages_readDiscussion) request).peer;
+            return peer instanceof TLRPC.TL_inputPeerChannel && (Posts.ownerOf(peer.channel_id) >= 0 || peer.channel_id == Posts.DISCUSSION_ID);
+        } else if (request instanceof TLRPC.TL_messages_getReplies) {
+            return isDiscussion(((TLRPC.TL_messages_getReplies) request).peer);
+        } else if (request instanceof TLRPC.TL_messages_getHistory) {
+            return isDiscussion(((TLRPC.TL_messages_getHistory) request).peer);
+        } else if (request instanceof TLRPC.TL_channels_deleteMessages) {
+            return channelId(((TLRPC.TL_channels_deleteMessages) request).channel) == Posts.DISCUSSION_ID;
+        } else if (request instanceof TLRPC.TL_channels_getFullChannel) {
+            return channelId(((TLRPC.TL_channels_getFullChannel) request).channel) == Posts.DISCUSSION_ID;
+        } else if (request instanceof TLRPC.TL_channels_readHistory) {
+            return channelId(((TLRPC.TL_channels_readHistory) request).channel) == Posts.DISCUSSION_ID;
+        } else if (request instanceof TLRPC.TL_updates_getChannelDifference) {
+            return channelId(((TLRPC.TL_updates_getChannelDifference) request).channel) == Posts.DISCUSSION_ID;
+        }
+        return false;
+    }
+
+    private static boolean isDiscussion(TLRPC.InputPeer peer) {
+        return peer instanceof TLRPC.TL_inputPeerChannel && peer.channel_id == Posts.DISCUSSION_ID;
+    }
+
+    /**
+     * A post's thread: its first picture, with the caption, as the discussion group's message the thread starts at.
+     * The comments are fetched first, so the thread opens with them.
+     */
+    private TLObject discussionMessage(long channelId, int messageId) {
+        XmppIdMap.PostPart part = ids.postPart(messageId);
+        Posts.Post post = part == null ? null : Posts.fromJson(part.row.body);
+        DeferredReply reply = new DeferredReply();
+        if (post == null || !post.comments) {
+            reply.complete(null, roomError("MSG_ID_INVALID"));
+            return reply;
+        }
+        XmppIdMap.PostRow row = part.row;
+        postsWork.execute(() -> {
+            posts.fetchComments(row.owner, row.item);
+            synchronized (XmppBackend.this) {
+                TLRPC.TL_messages_discussionMessage result = new TLRPC.TL_messages_discussionMessage();
+                List<TLRPC.Message> messages = postMessages(row, Posts.DISCUSSION_ID);
+                // The first picture, with the caption, whose id is the post's and so the thread's.
+                TLRPC.Message start = messages.get(messages.size() - 1);
+                TLRPC.TL_messageFwdHeader from = new TLRPC.TL_messageFwdHeader();
+                TLRPC.TL_peerChannel channel = new TLRPC.TL_peerChannel();
+                channel.channel_id = channelId;
+                from.from_id = channel;
+                from.channel_post = row.id;
+                from.date = start.date;
+                from.saved_from_peer = channel;
+                from.saved_from_msg_id = row.id;
+                from.flags = TLObject.FLAG_0 | TLObject.FLAG_2 | TLObject.FLAG_4;
+                start.fwd_from = from;
+                start.flags |= TLObject.FLAG_2;
+                result.messages.add(start);
+                List<XmppIdMap.CommentRow> comments = ids.comments(row.owner, row.item);
+                int newest = comments.isEmpty() ? 0 : comments.get(comments.size() - 1).id;
+                result.max_id = newest;
+                result.read_inbox_max_id = newest;
+                result.read_outbox_max_id = newest;
+                result.flags = TLObject.FLAG_0 | TLObject.FLAG_1 | TLObject.FLAG_2;
+                result.chats.add(Posts.discussionChat());
+                result.chats.add(postsChat(channelId));
+                List<TLRPC.Message> all = new ArrayList<>(result.messages);
+                all.addAll(commentMessages(row, comments));
+                addAuthors(result.users, all);
+                reply.complete(result, null);
+            }
+        });
+        return reply;
+    }
+
+    /** A thread's comments, as Telegram pages them: below an id, or around it with a negative add_offset. */
+    private TLRPC.TL_messages_channelMessages replies(TLRPC.TL_messages_getReplies request) {
+        TLRPC.TL_messages_channelMessages result = new TLRPC.TL_messages_channelMessages();
+        result.pts = postsPts();
+        result.chats.add(Posts.discussionChat());
+        XmppIdMap.PostPart part = ids.postPart(request.msg_id);
+        if (part == null) {
+            return result;
+        }
+        List<TLRPC.Message> newestFirst = commentMessages(part.row, ids.comments(part.row.owner, part.row.item));
+        java.util.Collections.reverse(newestFirst);
+        int start = 0;
+        while (request.offset_id != 0 && start < newestFirst.size() && newestFirst.get(start).id >= request.offset_id) {
+            start++;
+        }
+        start = Math.max(0, start + request.add_offset);
+        int end = Math.min(newestFirst.size(), start + Math.max(1, Math.min(request.limit, 100)));
+        for (int i = start; i < end; i++) {
+            TLRPC.Message message = newestFirst.get(i);
+            if ((request.max_id == 0 || message.id < request.max_id) && message.id > request.min_id) {
+                result.messages.add(message);
+            }
+        }
+        result.count = newestFirst.size();
+        addAuthors(result.users, result.messages);
+        return result;
+    }
+
+    /** A post's comments as messages of its thread, oldest first. */
+    private List<TLRPC.Message> commentMessages(XmppIdMap.PostRow row, List<XmppIdMap.CommentRow> comments) {
+        ArrayList<TLRPC.Message> messages = new ArrayList<>();
+        for (XmppIdMap.CommentRow comment : comments) {
+            TLRPC.TL_message tl = new TLRPC.TL_message();
+            tl.id = comment.id;
+            TLRPC.TL_peerChannel group = new TLRPC.TL_peerChannel();
+            group.channel_id = Posts.DISCUSSION_ID;
+            tl.peer_id = group;
+            tl.dialog_id = -Posts.DISCUSSION_ID;
+            tl.from_id = peerUser(comment.author);
+            tl.out = comment.author == selfId;
+            tl.date = comment.published;
+            tl.message = comment.body;
+            tl.media = new TLRPC.TL_messageMediaEmpty();
+            TLRPC.TL_messageReplyHeader header = new TLRPC.TL_messageReplyHeader();
+            header.reply_to_msg_id = row.id;
+            header.flags |= TLObject.FLAG_4;
+            tl.reply_to = header;
+            tl.flags = TLObject.FLAG_8 | TLObject.FLAG_3;
+            messages.add(tl);
+        }
+        return messages;
+    }
+
+    /** What a post shows of its comments: how many, so Telegram puts its Comments button under it. */
+    private TLRPC.TL_messageReplies postReplies(XmppIdMap.PostRow row) {
+        List<XmppIdMap.CommentRow> comments = ids.comments(row.owner, row.item);
+        TLRPC.TL_messageReplies replies = new TLRPC.TL_messageReplies();
+        replies.comments = true;
+        replies.replies = comments.size();
+        replies.replies_pts = postsPts();
+        replies.channel_id = Posts.DISCUSSION_ID;
+        if (!comments.isEmpty()) {
+            replies.max_id = comments.get(comments.size() - 1).id;
+            replies.read_max_id = replies.max_id;
+            replies.flags |= TLObject.FLAG_2 | TLObject.FLAG_3;
+        }
+        return replies;
+    }
+
+    /** Writes a comment of ours in a post's thread; answers once the server took it. */
+    @Override
+    public synchronized TLObject sendComment(int threadId, String text, long randomId) {
+        XmppIdMap.PostPart part = ids.postPart(threadId);
+        DeferredReply reply = new DeferredReply();
+        if (part == null || service == null) {
+            reply.complete(null, roomError("MSG_ID_INVALID"));
+            return reply;
+        }
+        XmppIdMap.PostRow row = part.row;
+        postsWork.execute(() -> {
+            XmppIdMap.CommentRow comment = posts.comment(row.owner, row.item, text);
+            synchronized (XmppBackend.this) {
+                if (comment == null) {
+                    reply.complete(null, roomError(ERROR_SEND_FAILED));
+                    return;
+                }
+                TLRPC.Message message = commentMessages(row, java.util.Collections.singletonList(comment)).get(0);
+                TLRPC.TL_updates updates = new TLRPC.TL_updates();
+                updates.date = now();
+                TL_update.TL_updateMessageID sentId = new TL_update.TL_updateMessageID();
+                sentId.id = message.id;
+                sentId.random_id = randomId;
+                updates.updates.add(sentId);
+                TL_update.TL_updateNewChannelMessage sent = new TL_update.TL_updateNewChannelMessage();
+                sent.message = message;
+                int pts = postsPts() + 1;
+                preferences.edit().putInt(PREFERENCE_POSTS_PTS, pts).apply();
+                sent.pts = pts;
+                sent.pts_count = 1;
+                updates.updates.add(sent);
+                updates.chats.add(Posts.discussionChat());
+                addAuthors(updates.users, java.util.Collections.singletonList(message));
+                reply.complete(updates, null);
+            }
+        });
+        return reply;
+    }
+
+    /** Deletes comments: ours, and any on a post of ours. Answers once the server took them. */
+    private TLObject deleteComments(List<Integer> messageIds) {
+        List<XmppIdMap.CommentRow> comments = new ArrayList<>();
+        for (int id : messageIds) {
+            XmppIdMap.CommentRow comment = ids.commentById(id);
+            if (comment != null && (comment.author == selfId || comment.owner == selfId)) {
+                comments.add(comment);
+            }
+        }
+        DeferredReply reply = new DeferredReply();
+        postsWork.execute(() -> {
+            TLRPC.TL_messages_affectedMessages affected = new TLRPC.TL_messages_affectedMessages();
+            for (XmppIdMap.CommentRow comment : comments) {
+                posts.deleteComment(comment);
+            }
+            synchronized (XmppBackend.this) {
+                affected.pts = postsPts();
+                affected.pts_count = 0;
+                reply.complete(affected, null);
+            }
+        });
+        return reply;
     }
 
     /** The posts channel a request is about, or 0 when it is about none. */
@@ -4365,10 +4622,13 @@ final class XmppBackend implements GatewayBackend {
         full.notify_settings = new TLRPC.TL_peerNotifySettings();
         full.pts = postsPts();
         full.available_reactions = new TLRPC.TL_chatReactionsNone();
-        full.flags = TLObject.FLAG_30;
+        // Its posts' comments are threads of the discussion group.
+        full.linked_chat_id = Posts.DISCUSSION_ID;
+        full.flags = TLObject.FLAG_30 | TLObject.FLAG_14;
         TLRPC.TL_messages_chatFull result = new TLRPC.TL_messages_chatFull();
         result.full_chat = full;
         result.chats.add(postsChat(channelId));
+        result.chats.add(Posts.discussionChat());
         return result;
     }
 
@@ -4404,6 +4664,10 @@ final class XmppBackend implements GatewayBackend {
             if (post.updated > post.published) {
                 tl.edit_date = post.updated;
                 tl.flags |= TLObject.FLAG_15;
+            }
+            if (post.comments && channelId != Posts.DISCUSSION_ID) {
+                tl.replies = postReplies(row);
+                tl.flags |= TLObject.FLAG_23;
             }
             messages.add(tl);
         }

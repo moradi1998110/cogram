@@ -78,6 +78,11 @@ public interface GatewayBackend {
         return null;
     }
 
+    /** Writes a comment in a post's thread, or returns null when this backend has no posts. */
+    default TLObject sendComment(int threadId, String text, long randomId) {
+        return null;
+    }
+
     /** A posts channel (the feed, or a person's own posts) as Telegram is given it, or null for any other id. */
     default TLRPC.Chat postsChannel(long channelId) {
         return null;

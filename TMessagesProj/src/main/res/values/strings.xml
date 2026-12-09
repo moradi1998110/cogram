@@ -11945,6 +11945,7 @@
     <string name="PhogramPollUnavailable">This poll can\'t be sent. Polls work in one-to-one chats and in groups that show who their members are, without pictures, limits by country, or answers added by others.</string>
     <string name="PhogramPostsTab">Posts</string>
     <string name="PhogramNewPost">New post</string>
+    <string name="PhogramComments">Comments</string>
     <string name="PhogramPostUnavailable">This post wasn\'t published. A post holds 1 to 10 photos or videos, videos up to 3 minutes, files up to 100 MB.</string>
     <string name="PhogramStoryUnavailable">This story wasn\'t posted. Stories go, encrypted, to your contacts who use Phogram on all their devices. Posting to everyone isn\'t available yet.</string>
     <string name="PhogramStorySkipped">This story didn\'t reach %1$d of your contacts: they don\'t use Phogram on all their devices yet.</string>
