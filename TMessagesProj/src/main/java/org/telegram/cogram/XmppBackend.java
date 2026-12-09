@@ -3472,6 +3472,13 @@ final class XmppBackend implements GatewayBackend {
      */
     @Override
     public TLRPC.TL_upload_file mediaFile(long mediaId, long offset, int limit) {
+        // A post's picture or video is no message of the engine's: it is fetched from its link (see PostMedia).
+        XmppIdMap.PostPart post = ids.postPart((int) (mediaId & 0xffffffffL));
+        if (post != null) {
+            Posts.Post kept = Posts.fromJson(post.row.body);
+            File postFile = kept == null || post.index >= kept.media.size() ? null : PostMedia.file(context, kept.media.get(post.index));
+            return postFile == null ? null : filePart(postFile, offset, limit);
+        }
         Message message = findMessage(ids.messageUuid((int) (mediaId & 0xffffffffL)));
         if (message == null) {
             return null;
@@ -3509,6 +3516,11 @@ final class XmppBackend implements GatewayBackend {
             }
             file = service.getFileBackend().getFile(message);
         }
+        return filePart(file, offset, limit);
+    }
+
+    /** Part of a file on this device, as Telegram's loaders ask for it. */
+    private static TLRPC.TL_upload_file filePart(File file, long offset, int limit) {
         try (RandomAccessFile input = new RandomAccessFile(file, "r")) {
             int length = (int) Math.max(0, Math.min(limit, input.length() - offset));
             byte[] bytes = new byte[length];
