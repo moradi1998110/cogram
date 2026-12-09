@@ -39,6 +39,12 @@ final class Posts {
     static final String ATOM = "http://www.w3.org/2005/Atom";
     static final String NAMESPACE = "urn:phogram:posts:0";
 
+    /**
+     * The feed, shown as a broadcast channel whose posts carry their authors' names and pictures (Telegram's
+     * signature profiles). Its id is far from any person's (see XmppIdMap) and from the assistant's.
+     */
+    static final long FEED_ID = 9_000_000_001L;
+
     static final int MAX_MEDIA = 10;
     static final int MAX_TEXT = 4096;
     static final int MAX_VIDEO_MS = 3 * 60 * 1000;
@@ -77,6 +83,19 @@ final class Posts {
         boolean comments = true;
         final List<TLRPC.MessageEntity> entities = new ArrayList<>();
         final List<Media> media = new ArrayList<>();
+    }
+
+    /** The feed's channel, as the Posts tab and the gateway both give it to Telegram. */
+    static TLRPC.TL_channel feedChat() {
+        TLRPC.TL_channel chat = new TLRPC.TL_channel();
+        chat.id = FEED_ID;
+        chat.access_hash = FEED_ID;
+        chat.title = org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.PhogramPostsTab);
+        chat.broadcast = true;
+        chat.signatures = true;
+        chat.signature_profiles = true;
+        chat.photo = new TLRPC.TL_chatPhotoEmpty();
+        return chat;
     }
 
     static boolean isId(String id) {

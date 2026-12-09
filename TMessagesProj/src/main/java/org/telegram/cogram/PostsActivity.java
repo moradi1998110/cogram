@@ -2,11 +2,8 @@ package org.telegram.cogram;
 
 import android.content.Context;
 import android.os.Bundle;
-import android.util.TypedValue;
-import android.view.Gravity;
 import android.view.View;
-import android.widget.FrameLayout;
-import android.widget.TextView;
+import android.widget.LinearLayout;
 
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.NotificationCenter;
@@ -14,6 +11,7 @@ import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.ChatActivityContainer;
 import org.telegram.ui.DialogsActivity;
 import org.telegram.ui.MainTabsActivity;
 import org.telegram.ui.Stories.DialogStoriesCell;
@@ -26,6 +24,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
 
     private boolean hasMainTabs;
     private DialogStoriesCell storiesCell;
+    private ChatActivityContainer feed;
 
     public PostsActivity(Bundle args) {
         super(args);
@@ -43,6 +42,9 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     @Override
     public void onFragmentDestroy() {
         getNotificationCenter().removeObserver(this, NotificationCenter.storiesUpdated);
+        if (feed != null) {
+            feed.chatActivity.onFragmentDestroy();
+        }
         super.onFragmentDestroy();
     }
 
@@ -62,21 +64,23 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             });
         }
 
-        FrameLayout content = new FrameLayout(context);
+        // From the top: the title, the stories, then the feed down to the tabs.
+        LinearLayout content = new LinearLayout(context);
+        content.setOrientation(LinearLayout.VERTICAL);
         content.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+        actionBar.setAddToContainer(false);
+        content.addView(actionBar, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         storiesCell = new DialogStoriesCell(context, this, currentAccount, DialogStoriesCell.TYPE_DIALOGS);
-        content.addView(storiesCell, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, DialogStoriesCell.HEIGHT_IN_DP, Gravity.TOP));
+        content.addView(storiesCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, DialogStoriesCell.HEIGHT_IN_DP));
 
-        // The feed of posts goes here (2b); until then the page says where posts will be.
-        TextView empty = new TextView(context);
-        empty.setText(LocaleController.getString(R.string.PhogramPostsEmpty));
-        empty.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
-        empty.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
-        empty.setGravity(Gravity.CENTER);
+        // The feed under the stories: Telegram's own channel screen, for a channel the gateway answers (see Posts).
+        getMessagesController().putChat(Posts.feedChat(), false);
+        Bundle args = new Bundle();
+        args.putLong("chat_id", Posts.FEED_ID);
+        feed = new ChatActivityContainer(context, getParentLayout(), args);
         int bottom = hasMainTabs ? DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS : 0;
-        content.addView(empty, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL,
-                24, DialogStoriesCell.HEIGHT_IN_DP, 24, bottom));
+        content.addView(feed, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f, 0, 0, 0, bottom));
 
         fragmentView = content;
         updateStories(false);
@@ -87,6 +91,17 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     public void onResume() {
         super.onResume();
         updateStories(false);
+        if (feed != null) {
+            feed.onResume();
+        }
+    }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        if (feed != null) {
+            feed.onPause();
+        }
     }
 
     private void updateStories(boolean animated) {

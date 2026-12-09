@@ -67,6 +67,11 @@ public interface GatewayBackend {
     default void signOut() {
     }
 
+    /** Answers Telegram's requests for the feed of posts, or returns null for any other request. */
+    default TLObject posts(TLObject request) {
+        return null;
+    }
+
     /** Answers one of Telegram's story requests, or returns null when this backend has no answer for it. */
     default TLObject stories(TLObject request) {
         return null;

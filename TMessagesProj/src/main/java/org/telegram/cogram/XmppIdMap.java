@@ -264,6 +264,45 @@ final class XmppIdMap extends SQLiteOpenHelper {
         return rows;
     }
 
+    /**
+     * Telegram's id for one picture or video of a post: the post's own id for the first, and for the others ids taken
+     * by the same time, so an album's messages stay together and in order.
+     */
+    synchronized int postMessageId(PostRow row, int index) {
+        return index == 0 ? row.id : messageId(POST_PREFIX + row.owner + "/" + row.item + "#" + index, row.published * 1000L);
+    }
+
+    /** The post and the index of its picture or video a Telegram id names, or null for any other id. */
+    synchronized PostPart postPart(int messageId) {
+        String uuid = messageUuid(messageId);
+        if (uuid == null || !uuid.startsWith(POST_PREFIX)) {
+            return null;
+        }
+        String rest = uuid.substring(POST_PREFIX.length());
+        int slash = rest.indexOf('/');
+        int hash = rest.indexOf('#');
+        try {
+            long owner = Long.parseLong(rest.substring(0, slash));
+            String item = hash < 0 ? rest.substring(slash + 1) : rest.substring(slash + 1, hash);
+            int index = hash < 0 ? 0 : Integer.parseInt(rest.substring(hash + 1));
+            PostRow row = post(owner, item);
+            return row == null ? null : new PostPart(row, index);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** One picture or video of a post kept here. */
+    static final class PostPart {
+        final PostRow row;
+        final int index;
+
+        PostPart(PostRow row, int index) {
+            this.row = row;
+            this.index = index;
+        }
+    }
+
     /** Records that we follow someone, or asked to ({@code requested}, for a private account). */
     synchronized void putFollow(long peer, boolean requested) {
         ContentValues values = new ContentValues();

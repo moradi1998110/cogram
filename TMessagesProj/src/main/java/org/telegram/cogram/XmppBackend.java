@@ -4073,6 +4073,232 @@ final class XmppBackend implements GatewayBackend {
         return ids.peerId(message.getConversation().getAddress().asBareJid().toString());
     }
 
+    // The feed of posts (see Posts, XmppPosts), answered as Telegram's requests for its channel.
+
+    // The feed has no messages of its own to number; its posts reach Telegram when it asks for the history.
+    private static final int FEED_PTS = 1;
+
+    @Override
+    public TLObject posts(TLObject request) {
+        if (!isFeedRequest(request)) {
+            return null;
+        }
+        synchronized (this) {
+            if (service == null) {
+                return null;
+            }
+            if (request instanceof TLRPC.TL_messages_getHistory) {
+                return feedHistory((TLRPC.TL_messages_getHistory) request);
+            } else if (request instanceof TLRPC.TL_channels_getFullChannel) {
+                return feedFull();
+            } else if (request instanceof TLRPC.TL_channels_getMessages) {
+                return feedMessages(((TLRPC.TL_channels_getMessages) request).id);
+            } else if (request instanceof TLRPC.TL_updates_getChannelDifference) {
+                TLRPC.TL_updates_channelDifferenceEmpty empty = new TLRPC.TL_updates_channelDifferenceEmpty();
+                empty.pts = FEED_PTS;
+                empty.flags = TLObject.FLAG_0;
+                empty.isFinal = true;
+                return empty;
+            } else if (request instanceof TLRPC.TL_channels_readHistory) {
+                return new TLRPC.TL_boolTrue();
+            } else if (request instanceof TLRPC.TL_channels_getChannels) {
+                TLRPC.TL_messages_chats chats = new TLRPC.TL_messages_chats();
+                chats.chats.addAll(roomChats());
+                chats.chats.add(Posts.feedChat());
+                return chats;
+            }
+            return null;
+        }
+    }
+
+    /** Whether a request is about the feed's channel, which only {@link #posts} answers. */
+    private static boolean isFeedRequest(TLObject request) {
+        if (request instanceof TLRPC.TL_messages_getHistory) {
+            TLRPC.InputPeer peer = ((TLRPC.TL_messages_getHistory) request).peer;
+            return peer instanceof TLRPC.TL_inputPeerChannel && peer.channel_id == Posts.FEED_ID;
+        } else if (request instanceof TLRPC.TL_channels_getFullChannel) {
+            return isFeed(((TLRPC.TL_channels_getFullChannel) request).channel);
+        } else if (request instanceof TLRPC.TL_channels_getMessages) {
+            return isFeed(((TLRPC.TL_channels_getMessages) request).channel);
+        } else if (request instanceof TLRPC.TL_updates_getChannelDifference) {
+            return isFeed(((TLRPC.TL_updates_getChannelDifference) request).channel);
+        } else if (request instanceof TLRPC.TL_channels_readHistory) {
+            return isFeed(((TLRPC.TL_channels_readHistory) request).channel);
+        } else if (request instanceof TLRPC.TL_channels_getChannels) {
+            for (TLRPC.InputChannel channel : ((TLRPC.TL_channels_getChannels) request).id) {
+                if (isFeed(channel)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isFeed(TLRPC.InputChannel channel) {
+        return channel != null && channel.channel_id == Posts.FEED_ID;
+    }
+
+    /**
+     * The feed's posts below the id Telegram gives, newest first: ours and those of the people we follow, each picture
+     * or video of a post a message of an album, with the caption on the first.
+     */
+    private TLRPC.TL_messages_channelMessages feedHistory(TLRPC.TL_messages_getHistory request) {
+        TLRPC.TL_messages_channelMessages result = new TLRPC.TL_messages_channelMessages();
+        result.pts = FEED_PTS;
+        int limit = Math.max(1, Math.min(request.limit, 100));
+        // Newer than an id is asked for only after a jump into the feed, which it does not offer.
+        if (request.add_offset >= 0) {
+            for (XmppIdMap.PostRow row : ids.posts(0, selfId, request.offset_id, limit)) {
+                for (TLRPC.Message message : postMessages(row)) {
+                    if ((request.offset_id == 0 || message.id < request.offset_id) && result.messages.size() < limit) {
+                        result.messages.add(message);
+                    }
+                }
+            }
+        }
+        result.count = result.messages.size();
+        result.chats.add(Posts.feedChat());
+        addAuthors(result.users, result.messages);
+        return result;
+    }
+
+    private TLRPC.TL_messages_messages feedMessages(List<Integer> messageIds) {
+        TLRPC.TL_messages_messages result = new TLRPC.TL_messages_messages();
+        for (int id : messageIds) {
+            XmppIdMap.PostPart part = ids.postPart(id);
+            if (part == null) {
+                continue;
+            }
+            for (TLRPC.Message message : postMessages(part.row)) {
+                if (message.id == id) {
+                    result.messages.add(message);
+                }
+            }
+        }
+        result.chats.add(Posts.feedChat());
+        addAuthors(result.users, result.messages);
+        return result;
+    }
+
+    private TLRPC.TL_messages_chatFull feedFull() {
+        TLRPC.TL_channelFull full = new TLRPC.TL_channelFull();
+        full.id = Posts.FEED_ID;
+        full.about = "";
+        // Everything in the feed counts as read: it is no chat to catch up on.
+        for (XmppIdMap.PostRow row : ids.posts(0, selfId, 0, 1)) {
+            for (TLRPC.Message message : postMessages(row)) {
+                full.read_inbox_max_id = Math.max(full.read_inbox_max_id, message.id);
+            }
+        }
+        full.chat_photo = new TLRPC.TL_photoEmpty();
+        full.notify_settings = new TLRPC.TL_peerNotifySettings();
+        full.pts = FEED_PTS;
+        full.available_reactions = new TLRPC.TL_chatReactionsNone();
+        full.flags = TLObject.FLAG_30;
+        TLRPC.TL_messages_chatFull result = new TLRPC.TL_messages_chatFull();
+        result.full_chat = full;
+        result.chats.add(Posts.feedChat());
+        return result;
+    }
+
+    /** A post's messages in the feed, newest (the last picture) first; none when the kept post no longer reads. */
+    private List<TLRPC.Message> postMessages(XmppIdMap.PostRow row) {
+        ArrayList<TLRPC.Message> messages = new ArrayList<>();
+        Posts.Post post = Posts.fromJson(row.body);
+        if (post == null) {
+            return messages;
+        }
+        for (int index = post.media.size() - 1; index >= 0; index--) {
+            TLRPC.TL_message tl = new TLRPC.TL_message();
+            tl.id = ids.postMessageId(row, index);
+            TLRPC.TL_peerChannel feed = new TLRPC.TL_peerChannel();
+            feed.channel_id = Posts.FEED_ID;
+            tl.peer_id = feed;
+            tl.dialog_id = -Posts.FEED_ID;
+            tl.from_id = peerUser(row.owner);
+            tl.post = true;
+            tl.out = row.owner == selfId;
+            tl.date = post.published;
+            tl.message = index == 0 ? post.text : "";
+            tl.media = postMedia(tl.id, post.media.get(index), post.published);
+            tl.flags = TLObject.FLAG_8 | TLObject.FLAG_9;
+            if (index == 0 && !post.entities.isEmpty()) {
+                tl.entities.addAll(post.entities);
+                tl.flags |= TLObject.FLAG_7;
+            }
+            if (post.media.size() > 1) {
+                tl.grouped_id = row.id;
+                tl.flags |= TLObject.FLAG_17;
+            }
+            if (post.updated > post.published) {
+                tl.edit_date = post.updated;
+                tl.flags |= TLObject.FLAG_15;
+            }
+            messages.add(tl);
+        }
+        return messages;
+    }
+
+    /**
+     * A post's picture or video as Telegram's media, sized from the post so it lays out before it is fetched. Telegram
+     * fetches the file by this id (see mediaFile), which the posts' downloads answer.
+     */
+    private static TLRPC.MessageMedia postMedia(int messageId, Posts.Media media, int date) {
+        long id = mediaId(messageId);
+        TLRPC.MessageMedia result;
+        if (media.isVideo()) {
+            TLRPC.TL_document document = new TLRPC.TL_document();
+            document.id = id;
+            document.access_hash = id;
+            document.file_reference = new byte[0];
+            document.date = date;
+            document.mime_type = media.mime;
+            document.size = media.size;
+            document.dc_id = PHOTO_DC_ID;
+            TLRPC.TL_documentAttributeVideo video = new TLRPC.TL_documentAttributeVideo();
+            video.w = media.width;
+            video.h = media.height;
+            video.duration = media.durationMs / 1000.0;
+            document.attributes.add(video);
+            TLRPC.TL_documentAttributeFilename name = new TLRPC.TL_documentAttributeFilename();
+            name.file_name = "post.mp4";
+            document.attributes.add(name);
+            TLRPC.TL_messageMediaDocument documentMedia = new TLRPC.TL_messageMediaDocument();
+            documentMedia.document = document;
+            documentMedia.flags = TLObject.FLAG_0;
+            result = documentMedia;
+        } else {
+            TLRPC.TL_photo photo = new TLRPC.TL_photo();
+            photo.id = id;
+            photo.access_hash = id;
+            photo.file_reference = new byte[0];
+            photo.date = date;
+            photo.dc_id = PHOTO_DC_ID;
+            addPhotoSizes(photo, media.width, media.height, (int) Math.min(Integer.MAX_VALUE, media.size));
+            TLRPC.TL_messageMediaPhoto photoMedia = new TLRPC.TL_messageMediaPhoto();
+            photoMedia.photo = photo;
+            photoMedia.flags = TLObject.FLAG_0;
+            result = photoMedia;
+        }
+        // Telegram's parser fills in the file locations its loaders use.
+        SerializedData data = serialize(result);
+        return TLRPC.MessageMedia.TLdeserialize(data, data.readInt32(false), false);
+    }
+
+    /** The authors of these messages, for Telegram to show each post's name and picture. */
+    private void addAuthors(List<TLRPC.User> users, List<TLRPC.Message> messages) {
+        Set<Long> added = new java.util.HashSet<>();
+        for (TLRPC.Message message : messages) {
+            long author = message.from_id == null ? 0 : message.from_id.user_id;
+            if (author != 0 && added.add(author)) {
+                TLRPC.User user = user(author);
+                if (user != null) {
+                    users.add(user);
+                }
+            }
+        }
+    }
+
     // Stories between contacts, read from their messages by XmppStories; see Stories.
 
     @Override
