@@ -108,6 +108,10 @@ final class XmppBackend implements GatewayBackend {
     private static final String ERROR_NOT_ADMIN = "CHAT_ADMIN_REQUIRED";
     // Avatars are numbered by their hash, which stays below this bit, so files never share a number with one.
     private static final long MEDIA_ID_BASE = 1L << 62;
+    // Marks the files of posts, which the gateway serves apart from chats' (see CogramGateway#dispatch).
+    private static final long POST_MEDIA = 1L << 61;
+    // Where the previews of posts' pictures and videos are kept, apart from every file of Telegram's own.
+    private static final long POST_THUMB_VOLUME = -0x50686f67L;
     private static final long DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000L;
     private static final long DOWNLOAD_POLL_MS = 250;
     private static final long SESSION_TIMEOUT_MS = 20000;
@@ -2802,6 +2806,10 @@ final class XmppBackend implements GatewayBackend {
         return (id & MEDIA_ID_BASE) != 0;
     }
 
+    static boolean isPostMediaId(long id) {
+        return isMediaId(id) && (id & POST_MEDIA) != 0;
+    }
+
     /**
      * Files become Telegram documents, with voice messages and pictures marked so that Telegram's
      * voice player and photo cells show them. Pictures not yet downloaded stay documents, since
@@ -5018,7 +5026,9 @@ final class XmppBackend implements GatewayBackend {
         postsWork.execute(() -> {
             boolean uploaded = true;
             for (int i = 0; i < uploads.size() && uploaded; i++) {
-                uploaded = PostMedia.upload(context, account, uploads.get(i).file, post.media.get(i));
+                Posts.Media media = post.media.get(i);
+                media.thumb = PostMedia.thumb(uploads.get(i).file, media.isVideo());
+                uploaded = PostMedia.upload(context, account, uploads.get(i).file, media);
             }
             post.published = now();
             post.updated = post.published;
@@ -5066,7 +5076,6 @@ final class XmppBackend implements GatewayBackend {
                 || media.durationMs > Posts.MAX_VIDEO_MS || !Posts.isMediaType(media.mime)) {
             return null;
         }
-        media.thumb = PostMedia.thumb(upload.file, media.isVideo());
         return media;
     }
 
@@ -5106,7 +5115,7 @@ final class XmppBackend implements GatewayBackend {
      * fetches the file by this id (see mediaFile), which the posts' downloads answer.
      */
     private static TLRPC.MessageMedia postMedia(int messageId, Posts.Media media, int date) {
-        long id = mediaId(messageId);
+        long id = mediaId(messageId) | POST_MEDIA;
         TLRPC.MessageMedia result;
         if (media.isVideo()) {
             TLRPC.TL_document document = new TLRPC.TL_document();
@@ -5125,11 +5134,6 @@ final class XmppBackend implements GatewayBackend {
             TLRPC.TL_documentAttributeFilename name = new TLRPC.TL_documentAttributeFilename();
             name.file_name = "post.mp4";
             document.attributes.add(name);
-            TLRPC.PhotoSize thumb = postThumb(media);
-            if (thumb != null) {
-                document.thumbs.add(thumb);
-                document.flags |= TLObject.FLAG_0;
-            }
             TLRPC.TL_messageMediaDocument documentMedia = new TLRPC.TL_messageMediaDocument();
             documentMedia.document = document;
             documentMedia.flags = TLObject.FLAG_0;
@@ -5142,10 +5146,6 @@ final class XmppBackend implements GatewayBackend {
             photo.date = date;
             photo.dc_id = PHOTO_DC_ID;
             addPhotoSizes(photo, media.width, media.height, (int) Math.min(Integer.MAX_VALUE, media.size));
-            TLRPC.PhotoSize thumb = postThumb(media);
-            if (thumb != null) {
-                photo.sizes.add(0, thumb);
-            }
             TLRPC.TL_messageMediaPhoto photoMedia = new TLRPC.TL_messageMediaPhoto();
             photoMedia.photo = photo;
             photoMedia.flags = TLObject.FLAG_0;
@@ -5153,21 +5153,49 @@ final class XmppBackend implements GatewayBackend {
         }
         // Telegram's parser fills in the file locations its loaders use.
         SerializedData data = serialize(result);
-        return TLRPC.MessageMedia.TLdeserialize(data, data.readInt32(false), false);
+        TLRPC.MessageMedia parsed = TLRPC.MessageMedia.TLdeserialize(data, data.readInt32(false), false);
+        TLRPC.PhotoSize thumb = postThumb(messageId, media);
+        // Last among a picture's sizes, so Telegram never takes it for the picture itself.
+        if (thumb != null && parsed != null && parsed.photo != null) {
+            parsed.photo.sizes.add(thumb);
+        } else if (thumb != null && parsed != null && parsed.document != null) {
+            parsed.document.thumbs.add(thumb);
+            parsed.document.flags |= TLObject.FLAG_0;
+        }
+        return parsed;
     }
 
-    /** A post's preview of a picture or video, which Telegram shows (blurred) while the file comes; null without one. */
-    private static TLRPC.PhotoSize postThumb(Posts.Media media) {
+    /**
+     * A post's preview of a picture or video, which Telegram shows (blurred) while the file comes; null without one.
+     * Its file is in Telegram's cache, written once under a name of its own.
+     */
+    private static TLRPC.PhotoSize postThumb(int messageId, Posts.Media media) {
         if (media.thumb == null) {
             return null;
         }
         float scale = PostMedia.THUMB_SIDE / (float) Math.max(media.width, media.height);
-        TLRPC.TL_photoCachedSize size = new TLRPC.TL_photoCachedSize();
+        TLRPC.TL_photoSize size = new TLRPC.TL_photoSize();
         size.type = Posts.THUMB_TYPE;
         size.w = Math.max(1, Math.round(media.width * scale));
         size.h = Math.max(1, Math.round(media.height * scale));
-        size.bytes = media.thumb;
-        return size;
+        size.size = media.thumb.length;
+        size.location = new TLRPC.TL_fileLocationToBeDeprecated();
+        size.location.volume_id = POST_THUMB_VOLUME;
+        size.location.local_id = messageId;
+        File file = org.telegram.messenger.FileLoader.getInstance(org.telegram.messenger.UserConfig.selectedAccount).getPathToAttach(size, true);
+        if (!file.exists()) {
+            // Written aside and moved in whole, so no reader ever sees half of it.
+            File written = new File(file.getPath() + "." + Thread.currentThread().getId());
+            try (FileOutputStream out = new FileOutputStream(written)) {
+                out.write(media.thumb);
+            } catch (java.io.IOException e) {
+                FileLog.e("cogram: post preview not kept", e);
+            }
+            if (!written.renameTo(file)) {
+                written.delete();
+            }
+        }
+        return file.exists() ? size : null;
     }
 
     /** The authors of these messages, for Telegram to show each post's name and picture. */

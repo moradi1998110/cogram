@@ -143,6 +143,8 @@ public final class CogramGateway {
     private final int account;
     private final DispatchQueue queue = new DispatchQueue("cogramGateway");
     private final DispatchQueue mediaQueue = new DispatchQueue("cogramGatewayMedia");
+    // A post's file is served as it downloads, each part waiting for its bytes, so each request has a thread.
+    private static final java.util.concurrent.ExecutorService POST_MEDIA = java.util.concurrent.Executors.newCachedThreadPool();
     private final UploadParts uploads = new UploadParts();
     private volatile GatewayBackend backend;
 
@@ -376,11 +378,12 @@ public final class CogramGateway {
             return;
         }
         // A file may first have to be fetched, which must not hold up every other request.
-        DispatchQueue target = isMediaRequest(request) ? mediaQueue : queue;
+        java.util.function.Consumer<Runnable> target = isPostMediaRequest(request) ? POST_MEDIA::execute
+                : isMediaRequest(request) ? mediaQueue::postRunnable : queue::postRunnable;
         final long received = System.currentTimeMillis();
         current.whenReady(() -> {
             final long ready = System.currentTimeMillis();
-            target.postRunnable(() -> {
+            target.accept(() -> {
             final long started = System.currentTimeMillis();
             TLObject response;
             try {
@@ -1024,6 +1027,10 @@ public final class CogramGateway {
         preferences().edit().putInt(PRIVACY_PREFIX + request.key.getClass().getSimpleName(), mode).apply();
         applyPrivacy();
         return privacyRules(request.key);
+    }
+
+    private static boolean isPostMediaRequest(TLObject request) {
+        return isMediaRequest(request) && XmppBackend.isPostMediaId(((TLRPC.TL_upload_getFile) request).location.id);
     }
 
     private static boolean isMediaRequest(TLObject request) {
