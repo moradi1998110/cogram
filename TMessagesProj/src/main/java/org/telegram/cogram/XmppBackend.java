@@ -4166,8 +4166,6 @@ final class XmppBackend implements GatewayBackend {
     // When each person's posts were last fetched for their profile, so opening it often fetches them once.
     private final Map<Long, Long> postsFetched = new java.util.concurrent.ConcurrentHashMap<>();
     private static final long POSTS_FETCH_MS = 5 * 60 * 1000;
-    private volatile long feedSynced;
-    private static final long FEED_SYNC_MS = 10 * 60 * 1000;
     private static final long FEED_WAIT_MS = 6 * 1000;
 
     @Override
@@ -4918,15 +4916,15 @@ final class XmppBackend implements GatewayBackend {
     private TLObject postsHistory(long channelId, long owner, TLRPC.TL_messages_getHistory request) {
         // Newer than an id is asked for only after a jump into the channel, which it does not offer.
         int limit = request.add_offset >= 0 ? Math.max(1, request.limit) : 0;
-        long now = System.currentTimeMillis();
         boolean refresh = owner == 0 && request.offset_id == 0 && request.hash == Posts.REFRESH;
-        if (owner != 0 || request.offset_id != 0 || !refresh && now - feedSynced < FEED_SYNC_MS) {
+        if (!refresh) {
+            // What is kept here, at once; below it, older posts from the server.
             TLRPC.TL_messages_channelMessages page = postsPage(channelId, owner, request.offset_id, limit, message -> true);
             return request.offset_id == 0 || page.messages.size() >= limit ? page : postsOlder(channelId, owner, request.offset_id, limit);
         }
-        // The feed's first page after a while: our list of followed people and their newest posts are fetched first
-        // (another of our devices may have changed the list), so the feed opens with them.
-        feedSynced = now;
+        // The feed refreshed (see PostsActivity#refresh): our list of followed people and their newest posts are
+        // fetched first (another of our devices may have changed the list), on the reads' thread, never behind an
+        // upload.
         // The feed is answered once, when that is done or after a few seconds with what is here, whatever the server
         // does; it would stay loading otherwise.
         DeferredReply reply = new DeferredReply();
@@ -4945,7 +4943,7 @@ final class XmppBackend implements GatewayBackend {
             }
         };
         Utilities.globalQueue.postRunnable(answer, FEED_WAIT_MS);
-        postsWork.execute(() -> {
+        readsWork.execute(() -> {
             try {
                 posts.syncFollowing();
                 posts.catchUp();
