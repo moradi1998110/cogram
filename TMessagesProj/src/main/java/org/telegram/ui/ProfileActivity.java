@@ -10748,7 +10748,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
 
                 if (userInfo != null && (userInfo.flags2 & 64) != 0 && (profileChannelMessageFetcher == null || !profileChannelMessageFetcher.loaded || !profileChannelMessageFetcher.messageObjects.isEmpty())) {
                     final TLRPC.Chat channel = getMessagesController().getChat(userInfo.personal_channel_id);
-                    if (channel != null && (ChatObject.isPublic(channel) || !ChatObject.isNotInChat(channel))) {
+                    if (channel != null && (ChatObject.isPublic(channel) || !ChatObject.isNotInChat(channel) || org.telegram.cogram.CogramGateway.isPostsChannel(channel.id))) {
                         channelRow = rowCount++;
                         channelDividerRow = rowCount++;
                     }
