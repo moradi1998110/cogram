@@ -251,14 +251,17 @@ final class XmppStories {
         }
         // A story is only taken from an encrypted message; any other stays an ordinary text in the chat.
         if (message.getEncryption() != Message.ENCRYPTION_AXOLOTL) {
+            if (BuildVars.LOGS_ENABLED) FileLog.d("cogram: diag marker " + message.getUuid() + " not encrypted: " + message.getEncryption());
             return;
         }
         long owner = host.ownerOf(message);
         if (owner == 0 || !host.takesStoriesFrom(owner)) {
+            if (BuildVars.LOGS_ENABLED) FileLog.d("cogram: diag marker " + message.getUuid() + " owner " + owner + " not taken");
             return;
         }
         Stories.Story story = Stories.parse(body);
         if (story == null) {
+            if (BuildVars.LOGS_ENABLED) FileLog.d("cogram: diag marker " + message.getUuid() + " does not parse, length " + body.length());
             return;
         }
         // The time a message carries can be set by its sender; one in the future must not keep a story up longer,
@@ -294,8 +297,11 @@ final class XmppStories {
 
     private void noteFile(Message message) {
         String ref = message.getMessageId();
-        if (ref == null || !fileRefs.contains(ref) || parts.contains(message.getUuid())
-                || message.getEncryption() != Message.ENCRYPTION_AXOLOTL || !host.isMedia(message)) {
+        if (ref == null || !fileRefs.contains(ref) || parts.contains(message.getUuid())) {
+            return;
+        }
+        if (message.getEncryption() != Message.ENCRYPTION_AXOLOTL || !host.isMedia(message)) {
+            if (BuildVars.LOGS_ENABLED) FileLog.d("cogram: diag file " + message.getUuid() + " for a story not taken: encryption " + message.getEncryption() + " media " + host.isMedia(message) + " status " + message.getStatus());
             return;
         }
         // Only a file from the marker's own sender belongs to the story.
@@ -304,10 +310,12 @@ final class XmppStories {
             // Ours shows once its file is out, not while it uploads, so Telegram's progress stays until then and a
             // failed upload is never taken for a posted story.
             uploading.add(message.getUuid());
+            if (BuildVars.LOGS_ENABLED) FileLog.d("cogram: diag own story file " + message.getUuid() + " still uploading, status " + message.getStatus());
             return;
         }
         uploading.remove(message.getUuid());
         XmppIdMap.StoryRow story = owner == 0 ? null : ids.putStoryFile(owner, ref, message.getUuid());
+        if (BuildVars.LOGS_ENABLED) FileLog.d("cogram: diag file " + message.getUuid() + " of " + owner + " story " + (story == null ? "none" : story.story + " id " + story.id + " file " + story.file));
         if (story == null) {
             return;
         }
@@ -381,6 +389,7 @@ final class XmppStories {
                 continue;
             }
             TL_stories.StoryItem item = toTl(row);
+            if (BuildVars.LOGS_ENABLED) FileLog.d("cogram: diag announce story " + row.story + " of " + row.owner + " id " + row.id + (item == null ? " without media" : ""));
             if (item == null) {
                 continue;
             }
@@ -603,6 +612,7 @@ final class XmppStories {
         }
         addUser(result.users, host.selfId());
         result.count = result.peer_stories.size();
+        if (BuildVars.LOGS_ENABLED) FileLog.d("cogram: diag allStories hidden=" + request.include_hidden + " owners=" + byOwner.keySet() + " listed=" + result.count);
         return result;
     }
 

@@ -502,6 +502,7 @@ final class XmppBackend implements GatewayBackend {
             if (!delivered && !rejected && !send.failed) {
                 continue;
             }
+            if (BuildVars.LOGS_ENABLED) FileLog.d("cogram: diag send " + send.randomId + " of " + send.message.getUuid() + " ended status=" + status + " failed=" + send.failed + " error=" + send.error);
             iterator.remove();
             ids.forgetSend(send.randomId);
             Message caption = captionsAfter.remove(send.randomId);
@@ -608,6 +609,7 @@ final class XmppBackend implements GatewayBackend {
                 AxolotlService axolotl = conversation.getAccount().getAxolotlService();
                 AxolotlService.SessionReadiness readiness = axolotl.prepareSessions(conversation, SESSION_TIMEOUT_MS);
                 String consent = unencryptedKey(conversation.getAccount(), conversation.getAddress());
+                if (BuildVars.LOGS_ENABLED) FileLog.d("cogram: diag omemo for " + message.getUuid() + ": " + readiness);
                 if (readiness == AxolotlService.SessionReadiness.FAILED) {
                     failed.accept(ERROR_SEND_FAILED);
                     return;
@@ -3504,6 +3506,7 @@ final class XmppBackend implements GatewayBackend {
         // An older file, such as a story's that its chat does not show, may be only in the engine's database.
         String uuid = ids.messageUuid((int) (mediaId & 0xffffffffL));
         Message message = uuid == null ? null : messageWithUuid(uuid);
+        if (BuildVars.LOGS_ENABLED) FileLog.d("cogram: diag mediaFile " + uuid + " found=" + (message != null) + " offset=" + offset);
         if (message == null) {
             return null;
         }
@@ -5372,6 +5375,7 @@ final class XmppBackend implements GatewayBackend {
             }
             copies.add(copy);
         }
+        if (BuildVars.LOGS_ENABLED) FileLog.d("cogram: diag sendStory audience=" + audience + " recipients=" + recipients.size() + " skipped=" + skipped[0] + " copies=" + copies.size());
         if (copies.isEmpty()) {
             file.delete();
             return storyRefused();
@@ -5428,9 +5432,26 @@ final class XmppBackend implements GatewayBackend {
                 return;
             }
             // The marker goes first, so the file is never shown as an ordinary one.
+            if (BuildVars.LOGS_ENABLED) FileLog.d("cogram: diag story upload through " + copy[1].getUuid() + " try " + tries + ", " + others.size() + " waiting");
             service.sendMessage(copy[0]);
             copy[1].setEncryption(Message.ENCRYPTION_AXOLOTL);
-            service.attachFile(copy[1], Uri.fromFile(file), mime, file::delete, () -> failSend(send));
+            com.google.common.util.concurrent.Futures.addCallback(service.attachFile(copy[1], Uri.fromFile(file), mime, () -> {
+                if (BuildVars.LOGS_ENABLED) FileLog.d("cogram: diag story file copied " + copy[1].getUuid());
+                file.delete();
+            }, () -> {
+                if (BuildVars.LOGS_ENABLED) FileLog.d("cogram: diag story file copy failed " + copy[1].getUuid());
+                failSend(send);
+            }), new com.google.common.util.concurrent.FutureCallback<Void>() {
+                @Override
+                public void onSuccess(Void result) {
+                    if (BuildVars.LOGS_ENABLED) FileLog.d("cogram: diag story file handed to upload " + copy[1].getUuid() + " status " + copy[1].getStatus());
+                }
+
+                @Override
+                public void onFailure(Throwable t) {
+                    FileLog.e("cogram: diag story upload failed " + copy[1].getUuid(), t);
+                }
+            }, com.google.common.util.concurrent.MoreExecutors.directExecutor());
         });
     }
 
