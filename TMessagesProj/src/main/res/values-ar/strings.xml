@@ -1570,9 +1570,8 @@
     <string name="PhogramNewPost">منشور جديد</string>
     <string name="PhogramComments">التعليقات</string>
     <string name="PhogramPostUnavailable">لم يُنشر هذا المنشور. يحمل المنشور نصاً، أو من صورة أو فيديو واحد إلى عشرة، والفيديو حتى 3 دقائق، والملف حتى 100 ميغابايت.</string>
+    <string name="PhogramPublish">نشر</string>
     <string name="PhogramWhatsOnYourMind">بماذا تفكر؟</string>
-    <string name="PhogramComment">تعليق</string>
-    <string name="PhogramCommentsCount">التعليقات: %1$d</string>
     <string name="PhogramViewProfile">عرض الملف الشخصي</string>
     <string name="PhogramUnfollow">إلغاء المتابعة</string>
     <string name="PhogramDeletePost">حذف المنشور</string>

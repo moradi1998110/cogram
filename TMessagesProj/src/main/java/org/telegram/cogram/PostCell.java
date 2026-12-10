@@ -12,8 +12,6 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import androidx.core.content.ContextCompat;
-
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.ImageLocation;
@@ -57,9 +55,8 @@ final class PostCell extends LinearLayout {
     private final TextView date;
     private final LinkSpanDrawable.LinksTextView text;
     private final MediaGrid grid;
+    private final FrameLayout comments;
     private final TextView commentsCount;
-    private final TextView commentButton;
-    private final View divider;
     private List<MessageObject> post;
 
     PostCell(Context context, Delegate delegate) {
@@ -68,27 +65,28 @@ final class PostCell extends LinearLayout {
         setOrientation(VERTICAL);
         setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
         int start = LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT;
+        int end = LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT;
 
         FrameLayout header = new FrameLayout(context);
         avatar = new BackupImageView(context);
         avatar.setRoundRadius(AndroidUtilities.dp(20));
-        header.addView(avatar, LayoutHelper.createFrame(40, 40, start | Gravity.CENTER_VERTICAL, 12, 0, 12, 0));
+        header.addView(avatar, frame(40, 40, start | Gravity.CENTER_VERTICAL, 12, 0, 0, 0));
         name = text(context, 15, Theme.key_windowBackgroundWhiteBlackText);
         name.setTypeface(AndroidUtilities.bold());
-        header.addView(name, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, start | Gravity.TOP, 62, 10, 48, 0));
+        header.addView(name, frame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, start | Gravity.TOP, 62, 12, 52, 0));
         date = text(context, 13, Theme.key_windowBackgroundWhiteGrayText);
-        header.addView(date, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, start | Gravity.TOP, 62, 32, 48, 0));
+        header.addView(date, frame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, start | Gravity.TOP, 62, 34, 52, 0));
         ImageView menu = new ImageView(context);
         menu.setImageResource(R.drawable.ic_ab_other);
         menu.setColorFilter(Theme.getColor(Theme.key_windowBackgroundWhiteGrayIcon));
         menu.setScaleType(ImageView.ScaleType.CENTER);
         menu.setBackground(Theme.createSelectorDrawable(Theme.getColor(Theme.key_listSelector), Theme.RIPPLE_MASK_CIRCLE_20DP));
         menu.setOnClickListener(v -> delegate.openMenu(v, post));
-        header.addView(menu, LayoutHelper.createFrame(40, 40, (LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT) | Gravity.CENTER_VERTICAL, 6, 0, 6, 0));
+        header.addView(menu, frame(40, 40, end | Gravity.CENTER_VERTICAL, 0, 0, 6, 0));
         View.OnClickListener profile = v -> delegate.openProfile(post.get(0).getFromChatId());
         avatar.setOnClickListener(profile);
         name.setOnClickListener(profile);
-        addView(header, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 60));
+        addView(header, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 64));
 
         text = new LinkSpanDrawable.LinksTextView(context);
         text.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
@@ -99,34 +97,30 @@ final class PostCell extends LinearLayout {
         text.setEllipsize(TextUtils.TruncateAt.END);
         // A long text opens in full when tapped.
         text.setOnClickListener(v -> text.setMaxLines(Integer.MAX_VALUE));
-        addView(text, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 14, 0, 14, 10));
+        addView(text, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 0, 12, 10));
 
         grid = new MediaGrid(context);
         addView(grid, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        commentsCount = text(context, 13, Theme.key_windowBackgroundWhiteGrayText);
-        commentsCount.setGravity(LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT);
-        commentsCount.setOnClickListener(v -> delegate.openComments(post.get(0)));
-        addView(commentsCount, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 14, 8, 14, 8));
+        // Under the post, as social apps show it: the comments icon with how many there are, on the reading side.
+        comments = new FrameLayout(context);
+        ImageView icon = new ImageView(context);
+        icon.setImageResource(R.drawable.msg_msgbubble3);
+        icon.setColorFilter(Theme.getColor(Theme.key_windowBackgroundWhiteGrayIcon));
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        comments.addView(icon, frame(26, 26, start | Gravity.CENTER_VERTICAL, 12, 0, 0, 0));
+        commentsCount = text(context, 14, Theme.key_windowBackgroundWhiteGrayText);
+        comments.addView(commentsCount, frame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, start | Gravity.CENTER_VERTICAL, 46, 0, 12, 0));
+        comments.setBackground(Theme.getSelectorDrawable(false));
+        comments.setOnClickListener(v -> delegate.openComments(post.get(0)));
+        comments.setContentDescription(LocaleController.getString(R.string.PhogramComments));
+        addView(comments, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+    }
 
-        divider = new View(context);
-        divider.setBackgroundColor(Theme.getColor(Theme.key_divider));
-        addView(divider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 14, 0, 14, 0));
-
-        commentButton = text(context, 14, Theme.key_windowBackgroundWhiteGrayText);
-        commentButton.setTypeface(AndroidUtilities.bold());
-        commentButton.setGravity(Gravity.CENTER);
-        commentButton.setText(LocaleController.getString(R.string.PhogramComment));
-        Drawable icon = ContextCompat.getDrawable(context, R.drawable.msg_msgbubble3);
-        if (icon != null) {
-            icon = icon.mutate();
-            icon.setColorFilter(new android.graphics.PorterDuffColorFilter(Theme.getColor(Theme.key_windowBackgroundWhiteGrayIcon), android.graphics.PorterDuff.Mode.SRC_IN));
-            commentButton.setCompoundDrawablesWithIntrinsicBounds(icon, null, null, null);
-            commentButton.setCompoundDrawablePadding(AndroidUtilities.dp(6));
-        }
-        commentButton.setBackground(Theme.getSelectorDrawable(false));
-        commentButton.setOnClickListener(v -> delegate.openComments(post.get(0)));
-        addView(commentButton, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 44));
+    /** A frame's layout with margins from the reading side, so the same layout reads right in Arabic. */
+    private static FrameLayout.LayoutParams frame(int width, int height, int gravity, int start, int top, int end, int bottom) {
+        return LocaleController.isRTL ? LayoutHelper.createFrame(width, height, gravity, end, top, start, bottom)
+                : LayoutHelper.createFrame(width, height, gravity, start, top, end, bottom);
     }
 
     private static TextView text(Context context, int size, int color) {
@@ -164,10 +158,8 @@ final class PostCell extends LinearLayout {
         TLRPC.MessageReplies replies = first.messageOwner.replies;
         boolean comments = replies != null;
         int count = comments ? replies.replies : 0;
-        commentsCount.setText(count > 0 ? LocaleController.formatString(R.string.PhogramCommentsCount, count) : "");
-        commentsCount.setVisibility(count > 0 ? VISIBLE : GONE);
-        divider.setVisibility(comments ? VISIBLE : GONE);
-        commentButton.setVisibility(comments ? VISIBLE : GONE);
+        commentsCount.setText(count > 0 ? String.valueOf(count) : "");
+        this.comments.setVisibility(comments ? VISIBLE : GONE);
     }
 
     /**
