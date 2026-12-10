@@ -74,6 +74,9 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     private Adapter adapter;
     // Each post is the messages of one album, oldest first, so the caption leads.
     private final ArrayList<List<MessageObject>> posts = new ArrayList<>();
+    // Newer posts that wait under the bubble while the feed is read further down.
+    private final ArrayList<List<MessageObject>> waiting = new ArrayList<>();
+    private TextView bubble;
     private ChatAttachAlert attachAlert;
     private LineProgressView uploadBar;
     private boolean loading;
@@ -94,6 +97,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         getNotificationCenter().addObserver(this, NotificationCenter.storiesUpdated);
         getNotificationCenter().addObserver(this, NotificationCenter.didReceiveNewMessages);
         getNotificationCenter().addObserver(this, NotificationCenter.messagesDeleted);
+        getNotificationCenter().addObserver(this, NotificationCenter.messageReceivedByServer);
         return super.onFragmentCreate();
     }
 
@@ -104,6 +108,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         getNotificationCenter().removeObserver(this, NotificationCenter.storiesUpdated);
         getNotificationCenter().removeObserver(this, NotificationCenter.didReceiveNewMessages);
         getNotificationCenter().removeObserver(this, NotificationCenter.messagesDeleted);
+        getNotificationCenter().removeObserver(this, NotificationCenter.messageReceivedByServer);
         if (attachAlert != null) {
             attachAlert.onDestroy();
         }
@@ -161,11 +166,32 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                 if (layoutManager.findLastVisibleItemPosition() >= adapter.getItemCount() - 4) {
                     load(true);
                 }
+                if (!waiting.isEmpty() && isAtTop()) {
+                    showWaiting(false);
+                }
                 checkPlayer();
             }
         });
         int bottom = hasMainTabs ? DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS : 0;
-        content.addView(listView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f, 0, 0, 0, bottom));
+        FrameLayout feed = new FrameLayout(context);
+        feed.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        bubble = new TextView(context);
+        bubble.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        bubble.setTypeface(AndroidUtilities.bold());
+        bubble.setTextColor(Theme.getColor(Theme.key_featuredStickers_buttonText));
+        bubble.setGravity(Gravity.CENTER);
+        bubble.setPadding(AndroidUtilities.dp(14), 0, AndroidUtilities.dp(16), 0);
+        bubble.setBackground(Theme.createRoundRectDrawable(AndroidUtilities.dp(18), Theme.getColor(Theme.key_featuredStickers_addButton)));
+        android.graphics.drawable.Drawable up = context.getResources().getDrawable(R.drawable.msg_go_up).mutate();
+        up.setColorFilter(new android.graphics.PorterDuffColorFilter(Theme.getColor(Theme.key_featuredStickers_buttonText), android.graphics.PorterDuff.Mode.SRC_IN));
+        bubble.setCompoundDrawablesWithIntrinsicBounds(up, null, null, null);
+        bubble.setCompoundDrawablePadding(AndroidUtilities.dp(4));
+        bubble.setElevation(AndroidUtilities.dp(2));
+        bubble.setVisibility(View.GONE);
+        bubble.setAlpha(0f);
+        bubble.setOnClickListener(v -> showWaiting(true));
+        feed.addView(bubble, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, 36, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, 12, 0, 0));
+        content.addView(feed, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f, 0, 0, 0, bottom));
 
         fragmentView = content;
         updateStories(false);
@@ -313,24 +339,42 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                 return;
             }
             loading = false;
+            boolean first = !loaded;
             loaded = true;
-            if (response instanceof TLRPC.messages_Messages) {
-                loaded((TLRPC.messages_Messages) response, more);
+            if (!(response instanceof TLRPC.messages_Messages)) {
+                adapter.notifyDataSetChanged();
+                return;
             }
-            adapter.notifyDataSetChanged();
+            TLRPC.messages_Messages page = (TLRPC.messages_Messages) response;
+            getMessagesController().putUsers(page.users, false);
+            getMessagesController().putChats(page.chats, false);
+            if (more) {
+                endReached = page.messages.isEmpty();
+                int before = posts.size();
+                group(page.messages, posts);
+                // The last post may have gone on with this page (an album), then the new ones, then the end.
+                adapter.notifyItemChanged(HEADERS + before - 1);
+                adapter.notifyItemRangeInserted(HEADERS + before, posts.size() - before);
+                if (endReached) {
+                    adapter.notifyItemRemoved(HEADERS + posts.size());
+                }
+            } else if (first || posts.isEmpty()) {
+                endReached = page.messages.isEmpty();
+                group(page.messages, posts);
+                adapter.notifyDataSetChanged();
+            } else {
+                merge(group(page.messages, new ArrayList<>()));
+            }
         }));
     }
 
-    private void loaded(TLRPC.messages_Messages page, boolean more) {
-        getMessagesController().putUsers(page.users, false);
-        getMessagesController().putChats(page.chats, false);
-        if (!more) {
-            posts.clear();
-        }
-        endReached = page.messages.isEmpty();
-        // The messages come newest first; an album's are next to each other, and may go on from the last page.
-        List<MessageObject> post = more && !posts.isEmpty() ? posts.get(posts.size() - 1) : null;
-        for (TLRPC.Message message : page.messages) {
+    /**
+     * Groups messages, newest first, into posts (an album's messages are next to each other), added to the list
+     * given, which an album may go on from. Returns that list.
+     */
+    private List<List<MessageObject>> group(List<TLRPC.Message> messages, List<List<MessageObject>> into) {
+        List<MessageObject> post = into.isEmpty() ? null : into.get(into.size() - 1);
+        for (TLRPC.Message message : messages) {
             MessageObject object = new MessageObject(currentAccount, message, true, true);
             long group = message.grouped_id;
             if (post != null && group != 0 && group == post.get(0).messageOwner.grouped_id) {
@@ -338,9 +382,109 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             } else {
                 post = new ArrayList<>();
                 post.add(object);
-                posts.add(post);
+                into.add(post);
             }
         }
+        return into;
+    }
+
+    /**
+     * Takes the newest page into the feed without moving what is read: posts shown are updated where they are, and
+     * newer ones go on top at once when the top is in view or the newest is ours, or else wait under the bubble.
+     */
+    private void merge(List<List<MessageObject>> page) {
+        int newest = posts.get(0).get(0).getId();
+        ArrayList<List<MessageObject>> newer = new ArrayList<>();
+        boolean ours = false;
+        for (List<MessageObject> post : page) {
+            int at = indexOf(post.get(0).getId());
+            if (at >= 0) {
+                posts.set(at, post);
+                adapter.notifyItemChanged(HEADERS + at);
+            } else if (post.get(0).getId() > newest) {
+                newer.add(post);
+                ours |= post.get(0).getFromChatId() == getUserConfig().getClientUserId();
+            }
+        }
+        waiting.clear();
+        waiting.addAll(newer);
+        if (!waiting.isEmpty() && (ours || isAtTop())) {
+            showWaiting(ours);
+        } else {
+            updateBubble();
+        }
+    }
+
+    private int indexOf(int postId) {
+        for (int i = 0; i < posts.size(); i++) {
+            if (posts.get(i).get(0).getId() == postId) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** Whether the top of the feed is in view, where new posts may go in at once. */
+    private boolean isAtTop() {
+        return layoutManager.findFirstVisibleItemPosition() <= HEADERS;
+    }
+
+    /** Puts the posts waiting under the bubble on top of the feed, and goes up to them when asked. */
+    private void showWaiting(boolean scroll) {
+        if (!waiting.isEmpty()) {
+            posts.addAll(0, waiting);
+            adapter.notifyItemRangeInserted(HEADERS, waiting.size());
+            waiting.clear();
+        }
+        updateBubble();
+        if (scroll) {
+            listView.smoothScrollToPosition(0);
+        }
+    }
+
+    /** The bubble over the feed that tells how many new posts wait, which shows them when tapped. */
+    private void updateBubble() {
+        if (bubble == null) {
+            return;
+        }
+        boolean show = !waiting.isEmpty();
+        if (show) {
+            bubble.setText(waiting.size() == 1 ? LocaleController.getString(R.string.PhogramNewPostOne)
+                    : LocaleController.formatString(R.string.PhogramNewPostsCount, waiting.size()));
+        }
+        if (show == (bubble.getTag() != null)) {
+            return;
+        }
+        bubble.setTag(show ? 1 : null);
+        bubble.animate().cancel();
+        if (show) {
+            bubble.setVisibility(View.VISIBLE);
+        }
+        bubble.animate().alpha(show ? 1f : 0f).translationY(show ? 0 : -AndroidUtilities.dp(16)).setDuration(200)
+                .withEndAction(() -> {
+                    if (bubble.getTag() == null) {
+                        bubble.setVisibility(View.GONE);
+                    }
+                }).start();
+    }
+
+    /** Takes deleted posts out where they are, so nothing else moves. */
+    private void removePosts(List<Integer> messageIds) {
+        for (int i = posts.size() - 1; i >= 0; i--) {
+            for (MessageObject message : posts.get(i)) {
+                if (messageIds.contains(message.getId())) {
+                    posts.remove(i);
+                    adapter.notifyItemRemoved(HEADERS + i);
+                    break;
+                }
+            }
+        }
+        for (int i = waiting.size() - 1; i >= 0; i--) {
+            if (messageIds.contains(waiting.get(i).get(0).getId())) {
+                waiting.remove(i);
+            }
+        }
+        updateBubble();
     }
 
     private int oldestId() {
@@ -605,8 +749,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                 ids.add(message.getId());
             }
             getMessagesController().deleteMessages(ids, null, null, -Posts.FEED_ID, 0, true, ChatActivity.MODE_DEFAULT);
-            posts.remove(post);
-            adapter.notifyDataSetChanged();
+            removePosts(ids);
         });
         builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         AlertDialog dialog = builder.create();
@@ -630,9 +773,9 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         for (int i = posts.size() - 1; i >= 0; i--) {
             if (posts.get(i).get(0).getFromChatId() == userId) {
                 posts.remove(i);
+                adapter.notifyItemRemoved(HEADERS + i);
             }
         }
-        adapter.notifyDataSetChanged();
     }
 
     private void updateStories(boolean animated) {
@@ -646,13 +789,20 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         if (id == NotificationCenter.storiesUpdated) {
             updateStories(true);
         } else if (id == NotificationCenter.didReceiveNewMessages) {
-            long dialogId = (Long) args[0];
-            if ((dialogId == -Posts.FEED_ID || dialogId == -Posts.channelOf(getUserConfig().getClientUserId())) && !(Boolean) args[2]) {
+            if ((Long) args[0] == -Posts.FEED_ID && !(Boolean) args[2]) {
+                load(false);
+            }
+        } else if (id == NotificationCenter.messageReceivedByServer) {
+            // A post of ours, published: it goes on top (see merge).
+            if (args.length > 3 && args[3] instanceof Long && (Long) args[3] == -Posts.channelOf(getUserConfig().getClientUserId())) {
                 load(false);
             }
         } else if (id == NotificationCenter.messagesDeleted) {
-            if ((Long) args[1] == Posts.FEED_ID) {
-                load(false);
+            long channelId = (Long) args[1];
+            if (channelId == Posts.FEED_ID || channelId == Posts.channelOf(getUserConfig().getClientUserId())) {
+                @SuppressWarnings("unchecked")
+                List<Integer> deleted = (List<Integer>) args[0];
+                removePosts(deleted);
             }
         }
     }
