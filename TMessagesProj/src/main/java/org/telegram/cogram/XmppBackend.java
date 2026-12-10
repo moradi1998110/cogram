@@ -455,7 +455,8 @@ final class XmppBackend implements GatewayBackend {
 
     /** A message Telegram shows as sending until the engine reports what became of it. */
     private static final class PendingSend {
-        final Message message;
+        /** The message whose sending answers Telegram; a story moves it to the next viewer when OMEMO fails. */
+        volatile Message message;
         final long randomId;
         final Supplier<TLObject> response;
         final DeferredReply reply = new DeferredReply();
@@ -5318,30 +5319,59 @@ final class XmppBackend implements GatewayBackend {
         if (skipped[0] > 0) {
             CogramGateway.showStorySkipped(skipped[0]);
         }
-        Message[] first = copies.get(0);
-        List<Message[]> others = copies.subList(1, copies.size());
         long randomId = request.random_id;
-        // Run when the first file is out, under this object's lock.
-        PendingSend send = track(first[1], randomId, () -> {
-            sendStoryCopies(first[1].getBody(), others);
-            return stories.sent(story.id, randomId, first[0], first[1], people[0]);
+        // Who carries the upload; the others get its link and key once it is out.
+        Message[][] lead = {copies.get(0)};
+        List<Message[]> others = new ArrayList<>(copies);
+        // Run when the file is out, under this object's lock.
+        PendingSend send = track(lead[0][1], randomId, () -> {
+            others.remove(lead[0]);
+            sendStoryCopies(lead[0][1].getBody(), others);
+            return stories.sent(story.id, randomId, lead[0][0], lead[0][1], people[0]);
         });
-        whenEncryptionDecided(recipients.get(0), first[0], reason -> {
-            file.delete();
-            failSend(send, reason);
-        }, () -> {
-            if (first[0].getEncryption() != Message.ENCRYPTION_AXOLOTL) {
-                // Never without OMEMO, even where the user agreed to write unencrypted.
+        uploadStory(send, lead, others, 0, file, mime);
+        return send.reply;
+    }
+
+    /** How many viewers a story's upload is tried through before it is given up, so a bad network waits little. */
+    private static final int STORY_UPLOAD_TRIES = 3;
+
+    /**
+     * Uploads a story through the viewer in {@code lead}. One whose OMEMO is not ready is left out and the next is
+     * tried, so a single viewer never keeps the story from the others; it is never sent to anyone without OMEMO.
+     */
+    private void uploadStory(PendingSend send, Message[][] lead, List<Message[]> others, int tries, File file, String mime) {
+        Message[] copy = lead[0];
+        java.util.function.Consumer<String> next = reason -> {
+            Message[] after;
+            synchronized (this) {
+                others.remove(copy);
+                after = tries + 1 < STORY_UPLOAD_TRIES && !others.isEmpty() ? others.get(0) : null;
+                if (after != null) {
+                    lead[0] = after;
+                    send.message = after[1];
+                    ids.rememberSend(send.randomId, after[1].getUuid());
+                }
+            }
+            FileLog.e("cogram: story not sent to a contact: " + reason);
+            if (after == null) {
                 file.delete();
-                failSend(send, CogramGateway.ERROR_STORY_UNAVAILABLE);
+                failSend(send, reason);
+            } else {
+                uploadStory(send, lead, others, tries + 1, file, mime);
+            }
+        };
+        whenEncryptionDecided((Conversation) copy[0].getConversation(), copy[0], next, () -> {
+            if (copy[0].getEncryption() != Message.ENCRYPTION_AXOLOTL) {
+                // Never without OMEMO, even where the user agreed to write unencrypted.
+                next.accept(CogramGateway.ERROR_STORY_UNAVAILABLE);
                 return;
             }
             // The marker goes first, so the file is never shown as an ordinary one.
-            service.sendMessage(first[0]);
-            first[1].setEncryption(Message.ENCRYPTION_AXOLOTL);
-            service.attachFile(first[1], Uri.fromFile(file), mime, file::delete, () -> failSend(send));
+            service.sendMessage(copy[0]);
+            copy[1].setEncryption(Message.ENCRYPTION_AXOLOTL);
+            service.attachFile(copy[1], Uri.fromFile(file), mime, file::delete, () -> failSend(send));
         });
-        return send.reply;
     }
 
     /** A story's marker and an empty file message for one person, or null when the marker would not be read back. */
