@@ -12803,10 +12803,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         boolean newVisibility;
         if (communityId != 0) {
             newVisibility = false;
-        } else if (org.telegram.cogram.CogramGateway.ENABLED) {
-            // Phogram shows stories at the top of its Posts tab, not over the chats.
-            newVisibility = false;
-            onlySelfStories = false;
         } else if (isArchive()) {
             newVisibility = !getStoriesController().getHiddenList().isEmpty();
         } else {
