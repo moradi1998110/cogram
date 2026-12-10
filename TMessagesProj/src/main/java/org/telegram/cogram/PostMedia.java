@@ -23,6 +23,7 @@ import java.io.OutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
@@ -58,6 +59,11 @@ final class PostMedia {
     private static final long POLL_MS = 200;
     // One download for each file, however many parts of it Telegram asks for at once.
     private static final ConcurrentHashMap<String, Download> DOWNLOADS = new ConcurrentHashMap<>();
+    private static final long MAX_BYTES = 300L * 1024 * 1024;
+    private static final long TRIM_TO_BYTES = 200L * 1024 * 1024;
+    private static final long MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000;
+    private static final long TRIM_EVERY_MS = 60L * 60 * 1000;
+    private static final java.util.concurrent.atomic.AtomicLong TRIMMED = new java.util.concurrent.atomic.AtomicLong();
     // A download nobody asked for a part of in this long stops; it starts over when asked again.
     private static final long IDLE_MS = 60_000;
     // Videos and pictures download apart, so a long video never holds up a picture.
@@ -77,9 +83,11 @@ final class PostMedia {
             return null;
         }
         File directory = new File(context.getCacheDir(), DIRECTORY);
+        trim(directory);
         String name = sha256(media.url);
         File file = new File(directory, name);
         if (file.isFile()) {
+            used(file);
             return file;
         }
         if (!directory.isDirectory() && !directory.mkdirs()) {
@@ -95,7 +103,7 @@ final class PostMedia {
         synchronized (download) {
             while (true) {
                 if (download.done) {
-                    return download.ok ? file : null;
+                    return download.ok && file.isFile() ? file : null;
                 }
                 long have = download.part.length();
                 if (have >= end) {
@@ -118,6 +126,56 @@ final class PostMedia {
                     return null;
                 }
             }
+        }
+    }
+
+    /** Marks a file as just used, so the cache keeps it over files not used for longer (once an hour at most). */
+    private static void used(File file) {
+        long now = System.currentTimeMillis();
+        if (now - file.lastModified() > TRIM_EVERY_MS) {
+            file.setLastModified(now);
+        }
+    }
+
+    /**
+     * Keeps the cache of posts' files small, once an hour at most: files not used for a week go, and while they take
+     * more than {@link #MAX_BYTES} the least recently used go too, down to {@link #TRIM_TO_BYTES}. What is left over
+     * from a download or upload cut short goes as well; a download under way is never touched. A file gone is
+     * fetched again when asked for.
+     */
+    private static void trim(File directory) {
+        long now = System.currentTimeMillis();
+        long last = TRIMMED.get();
+        if (now - last < TRIM_EVERY_MS || !TRIMMED.compareAndSet(last, now)) {
+            return;
+        }
+        File[] files = directory.listFiles();
+        if (files == null) {
+            return;
+        }
+        ArrayList<File> kept = new ArrayList<>();
+        long total = 0;
+        for (File file : files) {
+            String name = file.getName();
+            boolean part = name.endsWith(".part");
+            if (part && DOWNLOADS.containsKey(name.substring(0, name.length() - ".part".length()))) {
+                continue;
+            }
+            long age = now - file.lastModified();
+            if (part || name.endsWith(".enc") && age > TRIM_EVERY_MS || age > MAX_AGE_MS) {
+                file.delete();
+            } else if (!name.endsWith(".enc")) {
+                kept.add(file);
+                total += file.length();
+            }
+        }
+        if (total <= MAX_BYTES) {
+            return;
+        }
+        java.util.Collections.sort(kept, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+        for (int i = 0; i < kept.size() && total > TRIM_TO_BYTES; i++) {
+            total -= kept.get(i).length();
+            kept.get(i).delete();
         }
     }
 
