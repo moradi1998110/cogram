@@ -15,7 +15,6 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
-import org.telegram.messenger.ImageLoader;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MediaController;
 import org.telegram.messenger.MessageObject;
@@ -95,6 +94,9 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         getNotificationCenter().removeObserver(this, NotificationCenter.storiesUpdated);
         getNotificationCenter().removeObserver(this, NotificationCenter.didReceiveNewMessages);
         getNotificationCenter().removeObserver(this, NotificationCenter.messagesDeleted);
+        if (attachAlert != null) {
+            attachAlert.onDestroy();
+        }
         super.onFragmentDestroy();
     }
 
@@ -188,8 +190,6 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     private void loaded(TLRPC.messages_Messages page, boolean more) {
         getMessagesController().putUsers(page.users, false);
         getMessagesController().putChats(page.chats, false);
-        // The posts' small previews go to files, where Telegram's image loader reads them.
-        ImageLoader.saveMessagesThumbs(page.messages);
         if (!more) {
             posts.clear();
         }

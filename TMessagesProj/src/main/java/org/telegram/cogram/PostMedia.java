@@ -58,7 +58,11 @@ final class PostMedia {
     private static final long POLL_MS = 200;
     // One download for each file, however many parts of it Telegram asks for at once.
     private static final ConcurrentHashMap<String, Download> DOWNLOADS = new ConcurrentHashMap<>();
-    private static final ExecutorService WORK = Executors.newFixedThreadPool(4);
+    // A download nobody asked for a part of in this long stops; it starts over when asked again.
+    private static final long IDLE_MS = 60_000;
+    // Videos and pictures download apart, so a long video never holds up a picture.
+    private static final ExecutorService VIDEOS = Executors.newFixedThreadPool(2);
+    private static final ExecutorService PICTURES = Executors.newFixedThreadPool(3);
 
     private PostMedia() {
     }
@@ -83,7 +87,7 @@ final class PostMedia {
         }
         Download download = DOWNLOADS.computeIfAbsent(name, key -> {
             Download started = new Download(context, media.url, new File(directory, name + ".part"), file, name);
-            WORK.execute(started);
+            (media.isVideo() ? VIDEOS : PICTURES).execute(started);
             return started;
         });
         long seen = -1;
@@ -98,6 +102,8 @@ final class PostMedia {
                     return download.part;
                 }
                 long now = System.currentTimeMillis();
+                // Someone still waits for it, so it keeps downloading.
+                download.asked = now;
                 // Waits while the file keeps coming, and gives up once it stalls.
                 if (have != seen) {
                     seen = have;
@@ -124,6 +130,7 @@ final class PostMedia {
         final String name;
         volatile boolean done;
         volatile boolean ok;
+        volatile long asked = System.currentTimeMillis();
 
         Download(Context context, String url, File part, File file, String name) {
             this.context = context;
@@ -136,7 +143,7 @@ final class PostMedia {
         @Override
         public void run() {
             try {
-                fetch(context, url, part);
+                fetch(context, url, part, () -> System.currentTimeMillis() - asked > IDLE_MS);
                 ok = part.renameTo(file);
             } catch (Exception e) {
                 FileLog.e("cogram: post media not fetched", e);
@@ -188,7 +195,7 @@ final class PostMedia {
                 small.recycle();
             }
             return out.size() <= Posts.MAX_THUMB_BYTES ? out.toByteArray() : null;
-        } catch (Exception e) {
+        } catch (Exception | OutOfMemoryError e) {
             FileLog.e("cogram: post preview not made", e);
             return null;
         } finally {
@@ -239,7 +246,7 @@ final class PostMedia {
     }
 
     /** Writes the content of a link to a file, decrypting it with the key the link carries. */
-    private static void fetch(Context context, String url, File out) throws IOException {
+    private static void fetch(Context context, String url, File out, java.util.function.BooleanSupplier idle) throws IOException {
         boolean encrypted = url.regionMatches(true, 0, AESGCM, 0, AESGCM.length());
         int hash = url.indexOf('#');
         String address = encrypted ? "https://" + url.substring(AESGCM.length(), hash) : hash < 0 ? url : url.substring(0, hash);
@@ -259,7 +266,15 @@ final class PostMedia {
                 // Closing checks the tag, and throws when the content was altered.
                 sink = new CipherOutputStream(sink, cipher);
             }
-            try (InputStream in = body.byteStream(); OutputStream o = sink) {
+            try (InputStream in = new java.io.FilterInputStream(body.byteStream()) {
+                @Override
+                public int read(byte[] buffer, int offset, int length) throws IOException {
+                    if (idle.getAsBoolean()) {
+                        throw new IOException("post media no longer asked for");
+                    }
+                    return super.read(buffer, offset, length);
+                }
+            }; OutputStream o = sink) {
                 copy(in, o, Posts.MAX_FILE_BYTES + TAG_BYTES);
             }
         }

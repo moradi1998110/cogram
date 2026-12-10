@@ -222,7 +222,6 @@ final class PostCell extends LinearLayout {
             TLRPC.PhotoSize preview = null;
             if (message.photoThumbs != null) {
                 for (TLRPC.PhotoSize size : message.photoThumbs) {
-                    // Kept to a file by Telegram (see PostsActivity#loaded), under the kind the post's preview has.
                     if (Posts.THUMB_TYPE.equals(size.type)) {
                         preview = size;
                     }
