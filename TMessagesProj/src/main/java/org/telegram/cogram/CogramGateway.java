@@ -284,6 +284,11 @@ public final class CogramGateway {
         return ENABLED && AssistantBot.isAssistant(dialogId);
     }
 
+    /** Someone's posts channel (see Posts), which their profile shows even before we follow them. */
+    public static boolean isPostsChannel(long chatId) {
+        return ENABLED && Posts.ownerOf(chatId) > 0;
+    }
+
     /** Phogram's AI assistant, a bot inside the gateway; null until an account is connected. */
     private volatile AssistantBot assistant;
 
