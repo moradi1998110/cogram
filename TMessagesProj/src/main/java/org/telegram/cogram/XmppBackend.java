@@ -15,6 +15,7 @@ import android.text.TextUtils;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.BuildVars;
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.Utilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.tgnet.NativeByteBuffer;
@@ -4138,6 +4139,7 @@ final class XmppBackend implements GatewayBackend {
     private static final long POSTS_FETCH_MS = 5 * 60 * 1000;
     private volatile long feedSynced;
     private static final long FEED_SYNC_MS = 10 * 60 * 1000;
+    private static final long FEED_WAIT_MS = 6 * 1000;
 
     @Override
     public TLObject posts(TLObject request) {
@@ -4806,13 +4808,32 @@ final class XmppBackend implements GatewayBackend {
         // The feed's first page after a while: our list of followed people and their newest posts are fetched first
         // (another of our devices may have changed the list), so the feed opens with them.
         feedSynced = now;
+        // The feed is answered once, when that is done or after a few seconds with what is here, whatever the server
+        // does; it would stay loading otherwise.
         DeferredReply reply = new DeferredReply();
-        postsWork.execute(() -> {
-            posts.syncFollowing();
-            posts.catchUp();
-            synchronized (XmppBackend.this) {
-                reply.complete(postsPage(channelId, owner, 0, limit, message -> true), null);
+        AtomicBoolean answered = new AtomicBoolean();
+        Runnable answer = () -> {
+            if (!answered.compareAndSet(false, true)) {
+                return;
             }
+            synchronized (XmppBackend.this) {
+                try {
+                    reply.complete(postsPage(channelId, owner, 0, limit, message -> true), null);
+                } catch (RuntimeException e) {
+                    FileLog.e("cogram: feed not read", e);
+                    reply.complete(null, roomError("POSTS_UNAVAILABLE"));
+                }
+            }
+        };
+        Utilities.globalQueue.postRunnable(answer, FEED_WAIT_MS);
+        postsWork.execute(() -> {
+            try {
+                posts.syncFollowing();
+                posts.catchUp();
+            } catch (RuntimeException e) {
+                FileLog.e("cogram: feed not synced", e);
+            }
+            answer.run();
         });
         return reply;
     }
