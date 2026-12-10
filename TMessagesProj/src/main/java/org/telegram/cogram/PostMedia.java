@@ -11,6 +11,7 @@ import org.bouncycastle.crypto.modes.AEADBlockCipher;
 import org.bouncycastle.crypto.modes.GCMBlockCipher;
 import org.bouncycastle.crypto.params.AEADParameters;
 import org.bouncycastle.crypto.params.KeyParameter;
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.FileLog;
 
 import java.io.ByteArrayOutputStream;
@@ -26,16 +27,21 @@ import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import eu.siacs.conversations.entities.Account;
 import eu.siacs.conversations.http.AesGcmURL;
 import eu.siacs.conversations.http.HttpConnectionManager;
 import eu.siacs.conversations.xmpp.manager.HttpUploadManager;
 import okhttp3.HttpUrl;
+import okhttp3.MediaType;
+import okhttp3.RequestBody;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
@@ -54,6 +60,7 @@ final class PostMedia {
     private static final int KEY_BYTES = 32;
     private static final int IV_BYTES = 12;
     private static final long UPLOAD_MINUTES = 10;
+    private static final String OCTET_STREAM = "application/octet-stream";
     static final int THUMB_SIDE = 64;
     private static final long STALL_MS = 30_000;
     private static final long POLL_MS = 200;
@@ -268,7 +275,7 @@ final class PostMedia {
      * key, and sets its link (with the key) on the media. The file then becomes the cached copy of that link, so our
      * post shows at once. Returns whether it is uploaded.
      */
-    static boolean upload(Context context, Account account, File file, Posts.Media media) {
+    static boolean upload(Context context, Account account, File file, Posts.Media media, Batch batch) {
         File directory = new File(context.getCacheDir(), DIRECTORY);
         byte[] secret = new byte[IV_BYTES + KEY_BYTES];
         new SecureRandom().nextBytes(secret);
@@ -284,8 +291,16 @@ final class PostMedia {
                  OutputStream out = new CipherOutputStream(new FileOutputStream(encrypted), cipher)) {
                 copy(in, out, Posts.MAX_FILE_BYTES);
             }
+            // The server's upload slot, then the file sent to it, counting what is sent (see Batch).
             HttpUploadManager uploads = account.getXmppConnection().getManager(HttpUploadManager.class);
-            HttpUrl uploaded = uploads.upload(encrypted, "application/octet-stream", null).get(UPLOAD_MINUTES, TimeUnit.MINUTES);
+            HttpUploadManager.Slot slot = uploads.request(encrypted, OCTET_STREAM, encrypted.length()).get(UPLOAD_MINUTES, TimeUnit.MINUTES);
+            Request request = new Request.Builder().url(slot.put).put(counted(encrypted, batch)).headers(slot.headers).build();
+            try (Response response = HttpConnectionManager.okHttpClient(context).newCall(request).execute()) {
+                if (!response.isSuccessful()) {
+                    throw new IOException("HTTP " + response.code());
+                }
+            }
+            HttpUrl uploaded = slot.get;
             media.url = AesGcmURL.toAesGcmUrl(uploaded.newBuilder().fragment(hex(secret)).build());
             if (!Posts.isMediaUrl(media.url)) {
                 return false;
@@ -300,6 +315,89 @@ final class PostMedia {
             return false;
         } finally {
             encrypted.delete();
+        }
+    }
+
+    /** A file to send as a request's body, adding what is sent to the batch it is part of. */
+    private static RequestBody counted(File file, Batch batch) {
+        return new RequestBody() {
+            @Override
+            public MediaType contentType() {
+                return MediaType.parse(OCTET_STREAM);
+            }
+
+            @Override
+            public long contentLength() {
+                return file.length();
+            }
+
+            @Override
+            public void writeTo(okio.BufferedSink sink) throws IOException {
+                byte[] buffer = new byte[64 * 1024];
+                try (InputStream in = new FileInputStream(file)) {
+                    for (int read = in.read(buffer); read != -1; read = in.read(buffer)) {
+                        sink.write(buffer, 0, read);
+                        batch.sent(read);
+                    }
+                }
+            }
+        };
+    }
+
+    /**
+     * One post of ours being uploaded: its files' size and how much of it is sent. The Posts tab shows all of them as
+     * one bar (see progress).
+     */
+    static final class Batch {
+        private final long total;
+        private final AtomicLong sent = new AtomicLong();
+        private volatile long told;
+
+        private Batch(long total) {
+            this.total = Math.max(1, total);
+        }
+
+        private void sent(long bytes) {
+            long now = sent.addAndGet(bytes);
+            // The bar moves in steps of a hundredth, so the screen is not redrawn for every piece sent.
+            if (now - told >= total / 100) {
+                told = now;
+                tell();
+            }
+        }
+    }
+
+    private static final List<Batch> BATCHES = new CopyOnWriteArrayList<>();
+    // What the Posts tab runs, on the UI thread, when the upload moves on; null while the tab is not open.
+    static volatile Runnable onProgress;
+
+    static Batch begin(long total) {
+        Batch batch = new Batch(total);
+        BATCHES.add(batch);
+        tell();
+        return batch;
+    }
+
+    static void end(Batch batch) {
+        BATCHES.remove(batch);
+        tell();
+    }
+
+    /** How much of our posts being uploaded is sent, from 0 to 1; -1 when none is. */
+    static float progress() {
+        long total = 0;
+        long sent = 0;
+        for (Batch batch : BATCHES) {
+            total += batch.total;
+            sent += Math.min(batch.sent.get(), batch.total);
+        }
+        return total == 0 ? -1f : sent / (float) total;
+    }
+
+    private static void tell() {
+        Runnable listener = onProgress;
+        if (listener != null) {
+            AndroidUtilities.runOnUIThread(listener);
         }
     }
 

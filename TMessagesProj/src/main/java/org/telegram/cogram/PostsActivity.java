@@ -15,8 +15,12 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.FileLog;
+import org.telegram.messenger.FileStreamLoadOperation;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MediaController;
+import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
@@ -33,8 +37,10 @@ import org.telegram.ui.Components.ChatAttachAlertDocumentLayout;
 import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.LineProgressView;
 import org.telegram.ui.Components.RadialProgressView;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.VideoPlayer;
 import org.telegram.ui.DialogsActivity;
 import org.telegram.ui.MainTabsActivity;
 import org.telegram.ui.PhotoViewer;
@@ -69,6 +75,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     // Each post is the messages of one album, oldest first, so the caption leads.
     private final ArrayList<List<MessageObject>> posts = new ArrayList<>();
     private ChatAttachAlert attachAlert;
+    private LineProgressView uploadBar;
     private boolean loading;
     private boolean loaded;
     private boolean endReached;
@@ -92,6 +99,8 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
 
     @Override
     public void onFragmentDestroy() {
+        stopPlayer();
+        PostMedia.onProgress = null;
         getNotificationCenter().removeObserver(this, NotificationCenter.storiesUpdated);
         getNotificationCenter().removeObserver(this, NotificationCenter.didReceiveNewMessages);
         getNotificationCenter().removeObserver(this, NotificationCenter.messagesDeleted);
@@ -125,6 +134,12 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         content.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray));
         actionBar.setAddToContainer(false);
         content.addView(actionBar, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        // How much of a post of ours being uploaded is sent, under the title while it goes on.
+        uploadBar = new LineProgressView(context);
+        uploadBar.setProgressColor(Theme.getColor(Theme.key_featuredStickers_addButton));
+        content.addView(uploadBar, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 3));
+        PostMedia.onProgress = this::showUpload;
+        showUpload();
 
         storiesCell = new DialogStoriesCell(context, this, currentAccount, DialogStoriesCell.TYPE_DIALOGS);
         // The bar draws around the action bar's menu, as over the chats, and opens as there at their top.
@@ -146,6 +161,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                 if (layoutManager.findLastVisibleItemPosition() >= adapter.getItemCount() - 4) {
                     load(true);
                 }
+                checkPlayer();
             }
         });
         int bottom = hasMainTabs ? DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS : 0;
@@ -162,6 +178,123 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         updateStories(false);
         // Back from posting or commenting, or from another tab: the newest posts and counts.
         load(false);
+    }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        stopPlayer();
+    }
+
+    // The feed plays one video at a time, with sound: the most visible post whose only media is a video. Where each
+    // video stopped is kept, so it goes on from there when it comes back, in the feed or opened in full.
+    private static final String PREFERENCE_MUTED = "posts_feed_muted";
+    private static final float VISIBLE_TO_PLAY = 0.6f;
+    private VideoPlayer player;
+    private PostCell playingCell;
+    private MessageObject playing;
+    private final HashMap<Integer, Long> positions = new HashMap<>();
+
+    /** Plays the video most in view, if any is enough in view, and stops the one that no longer is. */
+    private void checkPlayer() {
+        if (listView == null || isPaused() || getParentActivity() == null) {
+            return;
+        }
+        PostCell best = null;
+        float bestShown = VISIBLE_TO_PLAY;
+        for (int i = 0; i < listView.getChildCount(); i++) {
+            View child = listView.getChildAt(i);
+            if (!(child instanceof PostCell) || ((PostCell) child).video() == null || child.getHeight() == 0) {
+                continue;
+            }
+            int top = Math.max(child.getTop(), 0);
+            int bottom = Math.min(child.getBottom(), listView.getHeight());
+            float shown = (bottom - top) / (float) Math.min(child.getHeight(), listView.getHeight());
+            if (shown >= bestShown) {
+                bestShown = shown;
+                best = (PostCell) child;
+            }
+        }
+        // The same video, shown again after the feed reloaded, goes on playing.
+        if (best == playingCell && (best == null || playing != null && best.video().getId() == playing.getId())) {
+            playing = best == null ? null : best.video();
+            return;
+        }
+        stopPlayer();
+        if (best != null) {
+            startPlayer(best, best.video());
+        }
+    }
+
+    private void startPlayer(PostCell cell, MessageObject video) {
+        playingCell = cell;
+        playing = video;
+        player = new VideoPlayer();
+        player.setDelegate(new VideoPlayer.VideoPlayerDelegate() {
+            @Override
+            public void onStateChanged(boolean playWhenReady, int playbackState) {
+            }
+
+            @Override
+            public void onError(VideoPlayer failed, Exception e) {
+                FileLog.e("cogram: feed video not played", e);
+                if (failed == player) {
+                    stopPlayer();
+                }
+            }
+
+            @Override
+            public void onVideoSizeChanged(int width, int height, int unappliedRotationDegrees, float pixelWidthHeightRatio) {
+            }
+
+            @Override
+            public void onRenderedFirstFrame() {
+                if (playingCell == cell) {
+                    cell.showVideo();
+                }
+            }
+        });
+        player.setTextureView(cell.attachVideo(isMuted()));
+        player.preparePlayer(FileStreamLoadOperation.prepareUri(currentAccount, video.getDocument(), video), "other");
+        player.setLooping(true);
+        player.setMute(isMuted());
+        Long position = positions.get(video.getId());
+        if (position != null) {
+            player.seekTo(position);
+        }
+        player.play();
+    }
+
+    /** Stops the feed's video, keeping where it stopped. */
+    private void stopPlayer() {
+        if (player != null) {
+            if (playing != null) {
+                positions.put(playing.getId(), player.getCurrentPosition());
+            }
+            player.releasePlayer(true);
+            player = null;
+        }
+        if (playingCell != null) {
+            playingCell.detachVideo();
+        }
+        playingCell = null;
+        playing = null;
+    }
+
+    private void showUpload() {
+        if (uploadBar == null) {
+            return;
+        }
+        float progress = PostMedia.progress();
+        uploadBar.setVisibility(progress < 0 ? View.GONE : View.VISIBLE);
+        uploadBar.setProgress(Math.max(0f, progress), progress > 0);
+    }
+
+    /** Sound is on unless turned off here, or the phone is silent. */
+    private boolean isMuted() {
+        android.media.AudioManager audio = (android.media.AudioManager) ApplicationLoader.applicationContext.getSystemService(Context.AUDIO_SERVICE);
+        boolean silent = audio != null && audio.getRingerMode() != android.media.AudioManager.RINGER_MODE_NORMAL;
+        return silent || MessagesController.getGlobalMainSettings().getBoolean(PREFERENCE_MUTED, false);
     }
 
     /** Asks for the newest page of the feed, or the page under the posts shown. */
@@ -382,6 +515,12 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             if (getParentActivity() == null || index >= media.size()) {
                 return;
             }
+            // A video goes on in full from where the feed played it.
+            MessageObject opened = media.get(index);
+            if (opened == playing && player != null && opened.getDuration() > 0) {
+                opened.forceSeekTo = Math.min(1f, player.getCurrentPosition() / 1000f / (float) opened.getDuration());
+            }
+            stopPlayer();
             PhotoViewer.getInstance().setParentActivity(PostsActivity.this);
             PhotoViewer.getInstance().openPhoto(new ArrayList<>(media), index, -Posts.FEED_ID, 0, 0, new PhotoViewer.EmptyPhotoViewerProvider());
         }
@@ -389,6 +528,23 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         @Override
         public void openComments(MessageObject post) {
             PostsActivity.this.openComments(post);
+        }
+
+        @Override
+        public boolean isMuted() {
+            return PostsActivity.this.isMuted();
+        }
+
+        @Override
+        public void toggleMute() {
+            boolean muted = !isMuted();
+            MessagesController.getGlobalMainSettings().edit().putBoolean(PREFERENCE_MUTED, muted).apply();
+            if (player != null) {
+                player.setMute(muted);
+            }
+            if (playingCell != null) {
+                playingCell.setMuted(muted);
+            }
         }
 
         @Override
@@ -593,7 +749,13 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         @Override
         public void onBindViewHolder(RecyclerView.ViewHolder holder, int position) {
             if (holder.getItemViewType() == TYPE_POST) {
-                ((PostCell) holder.itemView).set(posts.get(position - HEADERS));
+                // A cell shown again for another post no longer plays what it played.
+                List<MessageObject> post = posts.get(position - HEADERS);
+                if (holder.itemView == playingCell && (playing == null || post.get(0).getId() != playing.getId())) {
+                    stopPlayer();
+                }
+                ((PostCell) holder.itemView).set(post);
+                listView.post(PostsActivity.this::checkPlayer);
             } else if (holder.getItemViewType() == TYPE_FOOTER) {
                 footer((FrameLayout) holder.itemView);
             }

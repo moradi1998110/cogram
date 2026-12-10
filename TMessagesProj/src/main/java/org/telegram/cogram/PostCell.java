@@ -4,6 +4,7 @@ import android.content.Context;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -44,6 +45,11 @@ final class PostCell extends LinearLayout {
         void openComments(MessageObject post);
 
         void openMenu(View anchor, List<MessageObject> post);
+
+        /** Turns the feed's sound on or off. */
+        void toggleMute();
+
+        boolean isMuted();
     }
 
     private static final int MAX_LINES = 6;
@@ -132,6 +138,39 @@ final class PostCell extends LinearLayout {
         return view;
     }
 
+    /** The video the feed plays with sound in this post: its only picture or video, when that is a video. */
+    MessageObject video() {
+        return grid.media.size() == 1 && grid.media.get(0).isVideo() ? grid.media.get(0) : null;
+    }
+
+    /** Where the feed's player draws this post's video; shown once its first frame is drawn (see showVideo). */
+    TextureView attachVideo(boolean muted) {
+        detachVideo();
+        grid.texture = new TextureView(getContext());
+        grid.texture.setAlpha(0f);
+        // Over the picture, under the marks and the sound button.
+        grid.addView(grid.texture, 1);
+        setMuted(muted);
+        return grid.texture;
+    }
+
+    void showVideo() {
+        if (grid.texture != null) {
+            grid.texture.setAlpha(1f);
+        }
+    }
+
+    void detachVideo() {
+        if (grid.texture != null) {
+            grid.removeView(grid.texture);
+            grid.texture = null;
+        }
+    }
+
+    void setMuted(boolean muted) {
+        grid.sound.setImageResource(muted ? R.drawable.media_unmute : R.drawable.media_mute);
+    }
+
     /** Shows a post: its messages, the caption on the first. */
     void set(List<MessageObject> post) {
         this.post = post;
@@ -172,6 +211,9 @@ final class PostCell extends LinearLayout {
         private final BackupImageView[] images = new BackupImageView[SHOWN];
         private final ImageView[] plays = new ImageView[SHOWN];
         private final TextView more;
+        // The sound button of a post's only video, and where the feed's player draws it.
+        private final ImageView sound;
+        private TextureView texture;
         private final int gap = AndroidUtilities.dp(2);
         private List<MessageObject> media = new ArrayList<>();
 
@@ -195,6 +237,12 @@ final class PostCell extends LinearLayout {
             more.setGravity(Gravity.CENTER);
             more.setBackgroundColor(0x66000000);
             addView(more);
+            sound = new ImageView(context);
+            sound.setScaleType(ImageView.ScaleType.CENTER);
+            sound.setColorFilter(0xffffffff);
+            sound.setBackground(Theme.createCircleDrawable(AndroidUtilities.dp(32), 0x66000000));
+            sound.setOnClickListener(v -> delegate.toggleMute());
+            addView(sound);
         }
 
         void set(List<MessageObject> media) {
@@ -210,6 +258,8 @@ final class PostCell extends LinearLayout {
                 }
             }
             more.setVisibility(media.size() > SHOWN ? VISIBLE : GONE);
+            sound.setVisibility(video() != null ? VISIBLE : GONE);
+            setMuted(delegate.isMuted());
             more.setText("+" + (media.size() - SHOWN + 1));
             requestLayout();
         }
@@ -228,6 +278,12 @@ final class PostCell extends LinearLayout {
                 }
             }
             TLRPC.Document document = message.isVideo() ? message.getDocument() : null;
+            if (document != null && media.size() == 1) {
+                if (preview != null) {
+                    image.setImage(ImageLocation.getForDocument(preview, document), "b", (android.graphics.drawable.Drawable) null, message);
+                }
+                return;
+            }
             if (document != null) {
                 image.setImage(ImageLocation.getForDocument(document), ImageLoader.AUTOPLAY_FILTER, null, null,
                         preview == null ? null : ImageLocation.getForDocument(preview, document), "b", null, document.size, 0, message);
@@ -320,6 +376,15 @@ final class PostCell extends LinearLayout {
                 place(plays[i], markLeft, bottom - mark, markLeft + mark, bottom);
                 if (i == SHOWN - 1) {
                     place(more, left, top, right, bottom);
+                }
+                if (i == 0 && count == 1) {
+                    if (texture != null) {
+                        place(texture, left, top, right, bottom);
+                    }
+                    int size = AndroidUtilities.dp(32);
+                    int margin = AndroidUtilities.dp(10);
+                    int soundLeft = LocaleController.isRTL ? left + margin : right - margin - size;
+                    place(sound, soundLeft, bottom - margin - size, soundLeft + size, bottom - margin);
                 }
             }
         }
