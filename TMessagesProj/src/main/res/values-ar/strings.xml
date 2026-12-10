@@ -1569,7 +1569,15 @@
     <string name="PhogramPostsTab">المنشورات</string>
     <string name="PhogramNewPost">منشور جديد</string>
     <string name="PhogramComments">التعليقات</string>
-    <string name="PhogramPostUnavailable">لم يُنشر هذا المنشور. يحمل المنشور من صورة أو فيديو واحد إلى عشرة، والفيديو حتى 3 دقائق، والملف حتى 100 ميغابايت.</string>
+    <string name="PhogramPostUnavailable">لم يُنشر هذا المنشور. يحمل المنشور نصاً، أو من صورة أو فيديو واحد إلى عشرة، والفيديو حتى 3 دقائق، والملف حتى 100 ميغابايت.</string>
+    <string name="PhogramWhatsOnYourMind">بماذا تفكر؟</string>
+    <string name="PhogramComment">تعليق</string>
+    <string name="PhogramCommentsCount">التعليقات: %1$d</string>
+    <string name="PhogramViewProfile">عرض الملف الشخصي</string>
+    <string name="PhogramUnfollow">إلغاء المتابعة</string>
+    <string name="PhogramDeletePost">حذف المنشور</string>
+    <string name="PhogramDeletePostText">سيُحذف هذا المنشور وتعليقاته عند الجميع.</string>
+    <string name="PhogramFeedEmpty">تظهر هنا منشورات من تتابعهم. افتح الملف الشخصي لأي شخص وتابع منشوراته.</string>
     <string name="PhogramStoryUnavailable">لم تُنشر هذه القصة. تصل القصص مشفّرةً إلى جهات اتصالك التي تستخدم فوكرام على كل أجهزتها، والنشر للجميع غير متاح بعد.</string>
     <string name="PhogramStoryReplyPlain">أُرسل ردّك رسالةً عادية دون القصة، لأن جهة الاتصال هذه لا تستخدم فوكرام على كل أجهزتها.</string>
     <string name="PhogramStorySkipped">لم تصل هذه القصة إلى %1$d من جهات اتصالك، لأنهم لا يستخدمون فوكرام على كل أجهزتهم بعد.</string>

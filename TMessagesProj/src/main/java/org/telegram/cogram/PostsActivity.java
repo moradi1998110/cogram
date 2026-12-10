@@ -2,33 +2,68 @@ package org.telegram.cogram;
 
 import android.content.Context;
 import android.os.Bundle;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
+
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
+import org.telegram.tgnet.TLRPC;
+import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
-import org.telegram.ui.Components.LayoutHelper;
-import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ChatActivity;
-import org.telegram.ui.ChatActivityContainer;
+import org.telegram.ui.Components.AvatarDrawable;
+import org.telegram.ui.Components.BackupImageView;
+import org.telegram.ui.Components.ItemOptions;
+import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.RadialProgressView;
+import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.DialogsActivity;
 import org.telegram.ui.MainTabsActivity;
+import org.telegram.ui.PhotoViewer;
+import org.telegram.ui.ProfileActivity;
 import org.telegram.ui.Stories.DialogStoriesCell;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
- * Phogram's Posts tab: the stories of our contacts at the top, as Telegram shows them over the chats, and the posts of
- * the people we follow under them (see {@link Posts}).
+ * Phogram's Posts tab, laid out as social apps lay out a feed: the stories of our contacts, a "what's on your mind"
+ * row that opens our own posts, and the posts of the people we follow as cards (see PostCell). The posts come from the
+ * feed channel the gateway answers (see Posts), asked page by page as Telegram asks a channel's history.
  */
 public class PostsActivity extends BaseFragment implements MainTabsActivity.TabFragmentDelegate, NotificationCenter.NotificationCenterDelegate {
 
     private static final int MENU_NEW_POST = 1;
+    private static final int PAGE = 40;
+    private static final int TYPE_COMPOSER = 0;
+    private static final int TYPE_POST = 1;
+    private static final int TYPE_FOOTER = 2;
 
     private boolean hasMainTabs;
     private DialogStoriesCell storiesCell;
-    private ChatActivityContainer feed;
+    private RecyclerListView listView;
+    private LinearLayoutManager layoutManager;
+    private Adapter adapter;
+    // Each post is the messages of one album, oldest first, so the caption leads.
+    private final ArrayList<List<MessageObject>> posts = new ArrayList<>();
+    private boolean loading;
+    private boolean loaded;
+    private boolean endReached;
+    // Answers to an older load are dropped once a newer one was asked.
+    private int generation;
 
     public PostsActivity(Bundle args) {
         super(args);
@@ -40,15 +75,16 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             hasMainTabs = arguments.getBoolean("hasMainTabs", false);
         }
         getNotificationCenter().addObserver(this, NotificationCenter.storiesUpdated);
+        getNotificationCenter().addObserver(this, NotificationCenter.didReceiveNewMessages);
+        getNotificationCenter().addObserver(this, NotificationCenter.messagesDeleted);
         return super.onFragmentCreate();
     }
 
     @Override
     public void onFragmentDestroy() {
         getNotificationCenter().removeObserver(this, NotificationCenter.storiesUpdated);
-        if (feed != null) {
-            feed.chatActivity.onFragmentDestroy();
-        }
+        getNotificationCenter().removeObserver(this, NotificationCenter.didReceiveNewMessages);
+        getNotificationCenter().removeObserver(this, NotificationCenter.messagesDeleted);
         super.onFragmentDestroy();
     }
 
@@ -71,28 +107,36 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             }
         });
 
-        // From the top: the title, the stories, then the feed down to the tabs.
         LinearLayout content = new LinearLayout(context);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+        content.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray));
         actionBar.setAddToContainer(false);
         content.addView(actionBar, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         storiesCell = new DialogStoriesCell(context, this, currentAccount, DialogStoriesCell.TYPE_DIALOGS);
-        // The bar draws around the action bar's menu, as over the chats.
+        // The bar draws around the action bar's menu, as over the chats, and opens as there at their top.
         storiesCell.setActionBar(actionBar);
-        // Open, as over the chats at their top; the bar starts undecided, drawing its open and closed looks at once.
         storiesCell.setProgressToCollapse(0f, false);
+        storiesCell.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
         // Its own height has 8dp of room on top, which the chats' screen also lifts it by.
         content.addView(storiesCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, -8, 0, 0));
 
-        // The feed under the stories: Telegram's own channel screen, for a channel the gateway answers (see Posts).
         getMessagesController().putChat(Posts.feedChat(), false);
-        Bundle args = new Bundle();
-        args.putLong("chat_id", Posts.FEED_ID);
-        feed = new ChatActivityContainer(context, getParentLayout(), args);
+        listView = new RecyclerListView(context);
+        layoutManager = new LinearLayoutManager(context, LinearLayoutManager.VERTICAL, false);
+        listView.setLayoutManager(layoutManager);
+        listView.setVerticalScrollBarEnabled(false);
+        listView.setAdapter(adapter = new Adapter());
+        listView.setOnScrollListener(new RecyclerView.OnScrollListener() {
+            @Override
+            public void onScrolled(RecyclerView recyclerView, int dx, int dy) {
+                if (layoutManager.findLastVisibleItemPosition() >= adapter.getItemCount() - 4) {
+                    load(true);
+                }
+            }
+        });
         int bottom = hasMainTabs ? DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS : 0;
-        content.addView(feed, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f, 0, 0, 0, bottom));
+        content.addView(listView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f, 0, 0, 0, bottom));
 
         fragmentView = content;
         updateStories(false);
@@ -103,21 +147,63 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     public void onResume() {
         super.onResume();
         updateStories(false);
-        if (feed != null) {
-            feed.onResume();
+        // Back from posting or commenting, or from another tab: the newest posts and counts.
+        load(false);
+    }
+
+    /** Asks for the newest page of the feed, or the page under the posts shown. */
+    private void load(boolean more) {
+        if (more && (loading || endReached || posts.isEmpty())) {
+            return;
+        }
+        loading = true;
+        int asked = ++generation;
+        TLRPC.TL_messages_getHistory request = new TLRPC.TL_messages_getHistory();
+        request.peer = getMessagesController().getInputPeer(-Posts.FEED_ID);
+        request.offset_id = more ? oldestId() : 0;
+        request.limit = PAGE;
+        getConnectionsManager().sendRequest(request, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            if (asked != generation) {
+                return;
+            }
+            loading = false;
+            loaded = true;
+            if (response instanceof TLRPC.messages_Messages) {
+                loaded((TLRPC.messages_Messages) response, more);
+            }
+            adapter.notifyDataSetChanged();
+        }));
+    }
+
+    private void loaded(TLRPC.messages_Messages page, boolean more) {
+        getMessagesController().putUsers(page.users, false);
+        getMessagesController().putChats(page.chats, false);
+        if (!more) {
+            posts.clear();
+        }
+        endReached = page.messages.isEmpty();
+        // The messages come newest first; an album's are next to each other, and may go on from the last page.
+        List<MessageObject> post = more && !posts.isEmpty() ? posts.get(posts.size() - 1) : null;
+        for (TLRPC.Message message : page.messages) {
+            MessageObject object = new MessageObject(currentAccount, message, true, true);
+            long group = message.grouped_id;
+            if (post != null && group != 0 && group == post.get(0).messageOwner.grouped_id) {
+                post.add(0, object);
+            } else {
+                post = new ArrayList<>();
+                post.add(object);
+                posts.add(post);
+            }
         }
     }
 
-    @Override
-    public void onPause() {
-        super.onPause();
-        if (feed != null) {
-            feed.onPause();
-        }
+    private int oldestId() {
+        List<MessageObject> last = posts.get(posts.size() - 1);
+        return last.get(0).getId();
     }
 
     /**
-     * Opens our own posts channel, where Telegram's composer (photos, videos, albums, a caption) posts; the gateway
+     * Opens our own posts channel, where Telegram's composer posts text, photos, videos and albums; the gateway
      * publishes what it sends there (see CogramGateway#sendPost).
      */
     private void openOwnPosts() {
@@ -130,6 +216,116 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         presentFragment(new ChatActivity(args));
     }
 
+    private final PostCell.Delegate cellDelegate = new PostCell.Delegate() {
+        @Override
+        public void openProfile(long userId) {
+            Bundle args = new Bundle();
+            args.putLong("user_id", userId);
+            presentFragment(new ProfileActivity(args));
+        }
+
+        @Override
+        public void openMedia(List<MessageObject> media, int index) {
+            if (getParentActivity() == null || index >= media.size()) {
+                return;
+            }
+            PhotoViewer.getInstance().setParentActivity(PostsActivity.this);
+            PhotoViewer.getInstance().openPhoto(new ArrayList<>(media), index, -Posts.FEED_ID, 0, 0, new PhotoViewer.EmptyPhotoViewerProvider());
+        }
+
+        @Override
+        public void openComments(MessageObject post) {
+            PostsActivity.this.openComments(post);
+        }
+
+        @Override
+        public void openMenu(View anchor, List<MessageObject> post) {
+            MessageObject first = post.get(0);
+            long author = first.getFromChatId();
+            ItemOptions options = ItemOptions.makeOptions(PostsActivity.this, anchor);
+            if (author == getUserConfig().getClientUserId()) {
+                options.add(R.drawable.msg_delete, LocaleController.getString(R.string.Delete), true, () -> deletePost(post));
+            } else {
+                options.add(R.drawable.msg_openprofile, LocaleController.getString(R.string.PhogramViewProfile), () -> openProfile(author));
+                options.add(R.drawable.msg_leave, LocaleController.getString(R.string.PhogramUnfollow), true, () -> unfollow(author));
+            }
+            options.show();
+        }
+    };
+
+    /** Opens a post's comments: Telegram's page of a channel post's comments, for the thread the gateway answers. */
+    private void openComments(MessageObject post) {
+        TLRPC.TL_messages_getDiscussionMessage request = new TLRPC.TL_messages_getDiscussionMessage();
+        request.peer = getMessagesController().getInputPeer(-Posts.FEED_ID);
+        request.msg_id = post.getId();
+        getConnectionsManager().sendRequest(request, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            if (!(response instanceof TLRPC.TL_messages_discussionMessage) || getParentActivity() == null) {
+                return;
+            }
+            TLRPC.TL_messages_discussionMessage discussion = (TLRPC.TL_messages_discussionMessage) response;
+            getMessagesController().putUsers(discussion.users, false);
+            getMessagesController().putChats(discussion.chats, false);
+            ArrayList<MessageObject> thread = new ArrayList<>();
+            for (TLRPC.Message message : discussion.messages) {
+                message.isThreadMessage = true;
+                thread.add(new MessageObject(currentAccount, message, true, true));
+            }
+            if (thread.isEmpty()) {
+                return;
+            }
+            Bundle args = new Bundle();
+            args.putLong("chat_id", -thread.get(0).getDialogId());
+            args.putInt("message_id", Math.max(1, discussion.read_inbox_max_id));
+            ChatActivity comments = new ChatActivity(args);
+            comments.setThreadMessages(thread, getMessagesController().getChat(Posts.FEED_ID), post.getId(),
+                    discussion.read_inbox_max_id, discussion.read_outbox_max_id, null);
+            presentFragment(comments);
+        }));
+    }
+
+    private void deletePost(List<MessageObject> post) {
+        if (getParentActivity() == null) {
+            return;
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+        builder.setTitle(LocaleController.getString(R.string.PhogramDeletePost));
+        builder.setMessage(LocaleController.getString(R.string.PhogramDeletePostText));
+        builder.setPositiveButton(LocaleController.getString(R.string.Delete), (dialog, which) -> {
+            ArrayList<Integer> ids = new ArrayList<>();
+            for (MessageObject message : post) {
+                ids.add(message.getId());
+            }
+            getMessagesController().deleteMessages(ids, null, null, -Posts.FEED_ID, 0, true, ChatActivity.MODE_DEFAULT);
+            posts.remove(post);
+            adapter.notifyDataSetChanged();
+        });
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        AlertDialog dialog = builder.create();
+        showDialog(dialog);
+        View button = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE);
+        if (button instanceof TextView) {
+            ((TextView) button).setTextColor(Theme.getColor(Theme.key_text_RedBold));
+        }
+    }
+
+    /** Stops following someone, as leaving their posts channel does (see XmppBackend#follow). */
+    private void unfollow(long userId) {
+        TLRPC.User user = getMessagesController().getUser(userId);
+        TLRPC.User self = getUserConfig().getCurrentUser();
+        if (user == null || self == null) {
+            return;
+        }
+        TLRPC.TL_channel channel = Posts.chat(Posts.channelOf(userId), user.first_name == null ? "" : user.first_name, false);
+        getMessagesController().putChat(channel, false);
+        getMessagesController().deleteParticipantFromChat(channel.id, self);
+        for (int i = posts.size() - 1; i >= 0; i--) {
+            if (posts.get(i).get(0).getFromChatId() == userId) {
+                posts.remove(i);
+            }
+        }
+        adapter.notifyDataSetChanged();
+    }
+
     private void updateStories(boolean animated) {
         if (storiesCell != null) {
             storiesCell.updateItems(animated, false);
@@ -140,10 +336,118 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     public void didReceivedNotification(int id, int account, Object... args) {
         if (id == NotificationCenter.storiesUpdated) {
             updateStories(true);
+        } else if (id == NotificationCenter.didReceiveNewMessages) {
+            if ((Long) args[0] == -Posts.FEED_ID && !(Boolean) args[2]) {
+                load(false);
+            }
+        } else if (id == NotificationCenter.messagesDeleted) {
+            if ((Long) args[1] == Posts.FEED_ID) {
+                load(false);
+            }
         }
     }
 
     @Override
     public void onParentScrollToTop() {
+        if (listView != null) {
+            listView.smoothScrollToPosition(0);
+        }
+    }
+
+    /** The "what's on your mind" row: our picture and a field that opens our posts, where we post. */
+    private View composer(Context context) {
+        FrameLayout row = new FrameLayout(context);
+        row.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+        int start = LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT;
+        int end = LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT;
+        BackupImageView avatar = new BackupImageView(context);
+        avatar.setRoundRadius(AndroidUtilities.dp(20));
+        TLRPC.User self = getUserConfig().getCurrentUser();
+        AvatarDrawable drawable = new AvatarDrawable();
+        drawable.setInfo(currentAccount, self);
+        avatar.setForUserOrChat(self, drawable);
+        row.addView(avatar, LayoutHelper.createFrame(40, 40, start | Gravity.CENTER_VERTICAL, 12, 0, 12, 0));
+        TextView field = new TextView(context);
+        field.setText(LocaleController.getString(R.string.PhogramWhatsOnYourMind));
+        field.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+        field.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
+        field.setGravity(Gravity.CENTER_VERTICAL | start);
+        field.setPadding(AndroidUtilities.dp(14), 0, AndroidUtilities.dp(14), 0);
+        field.setBackground(Theme.createRoundRectDrawable(AndroidUtilities.dp(20), Theme.getColor(Theme.key_windowBackgroundGray)));
+        row.addView(field, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 40, start | Gravity.CENTER_VERTICAL, 62, 0, 52, 0));
+        ImageView photo = new ImageView(context);
+        photo.setImageResource(R.drawable.msg_photos);
+        photo.setColorFilter(Theme.getColor(Theme.key_windowBackgroundWhiteGreenText));
+        photo.setScaleType(ImageView.ScaleType.CENTER);
+        row.addView(photo, LayoutHelper.createFrame(40, 40, end | Gravity.CENTER_VERTICAL, 8, 0, 8, 0));
+        View.OnClickListener open = v -> openOwnPosts();
+        row.setOnClickListener(open);
+        field.setOnClickListener(open);
+        photo.setOnClickListener(open);
+        row.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, AndroidUtilities.dp(64)));
+        return row;
+    }
+
+    private final class Adapter extends RecyclerListView.SelectionAdapter {
+
+        @Override
+        public int getItemCount() {
+            return 1 + posts.size() + (endReached && !posts.isEmpty() ? 0 : 1);
+        }
+
+        @Override
+        public int getItemViewType(int position) {
+            return position == 0 ? TYPE_COMPOSER : position <= posts.size() ? TYPE_POST : TYPE_FOOTER;
+        }
+
+        @Override
+        public boolean isEnabled(RecyclerView.ViewHolder holder) {
+            return false;
+        }
+
+        @Override
+        public RecyclerView.ViewHolder onCreateViewHolder(ViewGroup parent, int viewType) {
+            Context context = parent.getContext();
+            View view;
+            if (viewType == TYPE_COMPOSER) {
+                view = composer(context);
+            } else if (viewType == TYPE_POST) {
+                view = new PostCell(context, cellDelegate);
+                RecyclerView.LayoutParams params = new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                params.topMargin = AndroidUtilities.dp(8);
+                view.setLayoutParams(params);
+            } else {
+                view = new FrameLayout(context);
+                view.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+            return new RecyclerListView.Holder(view);
+        }
+
+        @Override
+        public void onBindViewHolder(RecyclerView.ViewHolder holder, int position) {
+            if (holder.getItemViewType() == TYPE_POST) {
+                ((PostCell) holder.itemView).set(posts.get(position - 1));
+            } else if (holder.getItemViewType() == TYPE_FOOTER) {
+                footer((FrameLayout) holder.itemView);
+            }
+        }
+
+        /** Under the posts: loading, or what the feed is for while it has none. */
+        private void footer(FrameLayout footer) {
+            footer.removeAllViews();
+            Context context = footer.getContext();
+            if (loaded && posts.isEmpty()) {
+                TextView empty = new TextView(context);
+                empty.setText(LocaleController.getString(R.string.PhogramFeedEmpty));
+                empty.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+                empty.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
+                empty.setGravity(Gravity.CENTER);
+                footer.addView(empty, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER, 32, 48, 32, 48));
+            } else {
+                RadialProgressView progress = new RadialProgressView(context);
+                progress.setSize(AndroidUtilities.dp(28));
+                footer.addView(progress, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER, 0, 24, 0, 24));
+            }
+        }
     }
 }

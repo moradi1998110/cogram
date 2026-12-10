@@ -232,7 +232,7 @@ final class Posts {
             }
             post.media.add(media);
         }
-        return post.media.isEmpty() ? null : post;
+        return post.media.isEmpty() && post.text.trim().isEmpty() ? null : post;
     }
 
     private static Media media(Element link, Element size) {
@@ -364,7 +364,7 @@ final class Posts {
 
     /** Whether a post keeps every limit {@link #parse} sets. */
     private static boolean isValid(Post post) {
-        if (!isId(post.id) || post.published <= 0 || post.text.length() > MAX_TEXT || post.media.isEmpty()
+        if (!isId(post.id) || post.published <= 0 || post.text.length() > MAX_TEXT || post.media.isEmpty() && post.text.trim().isEmpty()
                 || post.media.size() > MAX_MEDIA) {
             return false;
         }
