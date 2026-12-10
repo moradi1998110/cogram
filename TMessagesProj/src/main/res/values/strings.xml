@@ -11948,6 +11948,8 @@
     <string name="PhogramComments">Comments</string>
     <string name="PhogramPostUnavailable">This post wasn\'t published. A post holds text, or 1 to 10 photos or videos with videos up to 3 minutes and files up to 100 MB.</string>
     <string name="PhogramPublish">Post</string>
+    <string name="PhogramNewPostOne">1 new post</string>
+    <string name="PhogramNewPostsCount">%1$d new posts</string>
     <string name="PhogramWhatsOnYourMind">What\'s on your mind?</string>
     <string name="PhogramViewProfile">View profile</string>
     <string name="PhogramUnfollow">Unfollow</string>
