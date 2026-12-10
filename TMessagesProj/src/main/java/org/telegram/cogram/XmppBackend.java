@@ -4184,6 +4184,8 @@ final class XmppBackend implements GatewayBackend {
                 return answerRequests(channelId, java.util.Collections.singletonList(hide.user_id.user_id), hide.approved);
             } else if (owner == selfId && request instanceof TLRPC.TL_messages_hideAllChatJoinRequests) {
                 return answerRequests(channelId, followRequests, ((TLRPC.TL_messages_hideAllChatJoinRequests) request).approved);
+            } else if (request instanceof TLRPC.TL_channels_deleteMessages) {
+                return deletePosts(channelId, ((TLRPC.TL_channels_deleteMessages) request).id);
             } else if (request instanceof TLRPC.TL_messages_search) {
                 return postsSearch(channelId, owner, (TLRPC.TL_messages_search) request);
             } else if (request instanceof TLRPC.TL_messages_getSearchCounters) {
@@ -4485,6 +4487,8 @@ final class XmppBackend implements GatewayBackend {
             channelId = channelId(((TLRPC.TL_messages_hideChatJoinRequest) request).peer);
         } else if (request instanceof TLRPC.TL_messages_hideAllChatJoinRequests) {
             channelId = channelId(((TLRPC.TL_messages_hideAllChatJoinRequests) request).peer);
+        } else if (request instanceof TLRPC.TL_channels_deleteMessages) {
+            channelId = channelId(((TLRPC.TL_channels_deleteMessages) request).channel);
         } else if (request instanceof TLRPC.TL_channels_getChannels) {
             for (TLRPC.InputChannel channel : ((TLRPC.TL_channels_getChannels) request).id) {
                 if (Posts.ownerOf(channelId(channel)) >= 0) {
@@ -4892,6 +4896,40 @@ final class XmppBackend implements GatewayBackend {
         return result;
     }
 
+    /**
+     * Deletes the posts of ours these messages are of, in the feed or our channel: a post goes as a whole, from the
+     * server first. Answers once the server took it; Telegram has already taken the messages off the screen.
+     */
+    private TLObject deletePosts(long channelId, List<Integer> messageIds) {
+        Set<String> items = new java.util.LinkedHashSet<>();
+        for (int id : messageIds) {
+            XmppIdMap.PostPart part = ids.postPart(id);
+            if (part != null && part.row.owner == selfId) {
+                items.add(part.row.item);
+            }
+        }
+        DeferredReply reply = new DeferredReply();
+        postsWork.execute(() -> {
+            boolean deleted = true;
+            for (String item : items) {
+                deleted &= posts.delete(item);
+            }
+            synchronized (XmppBackend.this) {
+                if (!deleted) {
+                    reply.complete(null, roomError(CogramGateway.ERROR_POST_UNAVAILABLE));
+                    return;
+                }
+                int pts = postsPts(channelId) + messageIds.size();
+                savePostsPts(channelId, pts);
+                TLRPC.TL_messages_affectedMessages affected = new TLRPC.TL_messages_affectedMessages();
+                affected.pts = pts;
+                affected.pts_count = messageIds.size();
+                reply.complete(affected, null);
+            }
+        });
+        return reply;
+    }
+
     /** A post's messages in a channel, newest (the last picture) first; none when the kept post no longer reads. */
     private List<TLRPC.Message> postMessages(XmppIdMap.PostRow row, long channelId) {
         ArrayList<TLRPC.Message> messages = new ArrayList<>();
@@ -4899,7 +4937,8 @@ final class XmppBackend implements GatewayBackend {
         if (post == null) {
             return messages;
         }
-        for (int index = post.media.size() - 1; index >= 0; index--) {
+        // A post of text alone is one message without media.
+        for (int index = Math.max(post.media.size(), 1) - 1; index >= 0; index--) {
             TLRPC.TL_message tl = new TLRPC.TL_message();
             tl.id = ids.postMessageId(row, index);
             TLRPC.TL_peerChannel channel = new TLRPC.TL_peerChannel();
@@ -4911,7 +4950,7 @@ final class XmppBackend implements GatewayBackend {
             tl.out = row.owner == selfId;
             tl.date = post.published;
             tl.message = index == 0 ? post.text : "";
-            tl.media = postMedia(tl.id, post.media.get(index), post.published);
+            tl.media = post.media.isEmpty() ? new TLRPC.TL_messageMediaEmpty() : postMedia(tl.id, post.media.get(index), post.published);
             tl.flags = TLObject.FLAG_8 | TLObject.FLAG_9;
             if (index == 0 && !post.entities.isEmpty()) {
                 tl.entities.addAll(post.entities);
@@ -4941,7 +4980,7 @@ final class XmppBackend implements GatewayBackend {
      * publishes.
      */
     @Override
-    public synchronized TLObject publishPost(List<Posts.Upload> uploads, String caption, List<TLRPC.MessageEntity> entities) {
+    public synchronized TLObject publishPost(List<Posts.Upload> uploads, String caption, List<TLRPC.MessageEntity> entities, long randomId) {
         Posts.Post post = new Posts.Post();
         post.id = Stories.newId();
         post.text = caption == null ? "" : caption;
@@ -4955,7 +4994,7 @@ final class XmppBackend implements GatewayBackend {
             }
             post.media.add(media);
         }
-        if (service == null || post.media.isEmpty() || post.media.size() != uploads.size()
+        if (service == null || post.media.isEmpty() && post.text.trim().isEmpty() || post.media.size() != uploads.size()
                 || post.media.size() > Posts.MAX_MEDIA || post.text.length() > Posts.MAX_TEXT) {
             for (Posts.Upload upload : uploads) {
                 upload.file.delete();
@@ -4981,7 +5020,7 @@ final class XmppBackend implements GatewayBackend {
                 return;
             }
             synchronized (XmppBackend.this) {
-                reply.complete(postSent(post, uploads), null);
+                reply.complete(postSent(post, uploads, randomId), null);
             }
         });
         return reply;
@@ -5017,7 +5056,7 @@ final class XmppBackend implements GatewayBackend {
     }
 
     /** Telegram's answer to our new post: each message's id for its random id, and the messages, in our channel. */
-    private TLRPC.TL_updates postSent(Posts.Post post, List<Posts.Upload> uploads) {
+    private TLRPC.TL_updates postSent(Posts.Post post, List<Posts.Upload> uploads, long randomId) {
         TLRPC.TL_updates updates = new TLRPC.TL_updates();
         updates.date = now();
         XmppIdMap.PostRow row = ids.post(selfId, post.id);
@@ -5033,7 +5072,7 @@ final class XmppBackend implements GatewayBackend {
             int index = messages.size() - 1 - i;
             TL_update.TL_updateMessageID sentId = new TL_update.TL_updateMessageID();
             sentId.id = message.id;
-            sentId.random_id = uploads.get(index).randomId;
+            sentId.random_id = uploads.isEmpty() ? randomId : uploads.get(index).randomId;
             updates.updates.add(sentId);
             TL_update.TL_updateNewChannelMessage sent = new TL_update.TL_updateNewChannelMessage();
             sent.message = message;

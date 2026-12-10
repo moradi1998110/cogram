@@ -535,9 +535,14 @@ public final class CogramGateway {
                 return backend.sendComment(thread, send.message, send.random_id);
             }
             if (isPostsPeer(send.peer)) {
-                // A post is pictures or videos with a caption; text alone is not one.
-                showPostUnavailable();
-                throw new GatewayError(ERROR_POST_UNAVAILABLE);
+                // A post of text alone.
+                TLObject sent = send.message == null || send.message.trim().isEmpty() ? null
+                        : backend.publishPost(new ArrayList<>(), send.message, send.entities, send.random_id);
+                if (sent == null) {
+                    showPostUnavailable();
+                    throw new GatewayError(ERROR_POST_UNAVAILABLE);
+                }
+                return sent;
             }
             if (send.reply_to instanceof TLRPC.TL_inputReplyToStory && send.reply_to.peer != null
                     && peerId(send.reply_to.peer) == peerId(send.peer)) {
@@ -1113,7 +1118,7 @@ public final class CogramGateway {
 
     /** Publishes a post, or tells the user why it was not. */
     private TLObject sendPost(List<Posts.Upload> files, String caption, List<TLRPC.MessageEntity> entities) {
-        TLObject sent = files.isEmpty() ? null : backend.publishPost(files, caption, entities);
+        TLObject sent = files.isEmpty() ? null : backend.publishPost(files, caption, entities, 0);
         if (sent == null) {
             showPostUnavailable();
             throw new GatewayError(ERROR_POST_UNAVAILABLE);
