@@ -3284,6 +3284,10 @@ final class XmppBackend implements GatewayBackend {
                 users.put(user.id, user);
             }
         }
+        // We stay ourselves: a chat with our own address, or our address in the roster, must not stand in for us as
+        // a stranger, which Telegram would take for someone who is neither us nor a contact (our stories then never
+        // show). The entry keeps its place first.
+        users.put(me.id, me);
         return new ArrayList<>(users.values());
     }
 
