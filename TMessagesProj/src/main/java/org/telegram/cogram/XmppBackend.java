@@ -1541,6 +1541,10 @@ final class XmppBackend implements GatewayBackend {
             if (feed != null) {
                 updates.add(feed);
             }
+            TLRPC.Updates comments = commentUpdates();
+            if (comments != null) {
+                updates.add(comments);
+            }
         }
     }
 
@@ -4160,6 +4164,9 @@ final class XmppBackend implements GatewayBackend {
     private volatile List<Long> followers = new ArrayList<>();
     private volatile List<Long> followRequests = new ArrayList<>();
     private final ExecutorService postsWork = Executors.newSingleThreadExecutor();
+    // Comments fetched apart from the rest of posts' work, and those new since the last sync.
+    private final ExecutorService commentsWork = Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.ConcurrentLinkedQueue<TLRPC.Message> commentsArrived = new java.util.concurrent.ConcurrentLinkedQueue<>();
     // When each person's posts were last fetched for their profile, so opening it often fetches them once.
     private final Map<Long, Long> postsFetched = new java.util.concurrent.ConcurrentHashMap<>();
     private static final long POSTS_FETCH_MS = 5 * 60 * 1000;
@@ -4314,40 +4321,89 @@ final class XmppBackend implements GatewayBackend {
             return reply;
         }
         XmppIdMap.PostRow row = part.row;
-        postsWork.execute(() -> {
-            posts.fetchComments(row.owner, row.item);
-            synchronized (XmppBackend.this) {
-                TLRPC.TL_messages_discussionMessage result = new TLRPC.TL_messages_discussionMessage();
-                List<TLRPC.Message> messages = postMessages(row, Posts.DISCUSSION_ID);
-                // The first picture, with the caption, whose id is the post's and so the thread's.
-                TLRPC.Message start = messages.get(messages.size() - 1);
-                TLRPC.TL_messageFwdHeader from = new TLRPC.TL_messageFwdHeader();
-                TLRPC.TL_peerChannel channel = new TLRPC.TL_peerChannel();
-                channel.channel_id = channelId;
-                from.from_id = channel;
-                from.channel_post = row.id;
-                from.date = start.date;
-                from.saved_from_peer = channel;
-                from.saved_from_msg_id = row.id;
-                from.flags = TLObject.FLAG_0 | TLObject.FLAG_2 | TLObject.FLAG_4;
-                start.fwd_from = from;
-                start.flags |= TLObject.FLAG_2;
-                result.messages.add(start);
-                List<XmppIdMap.CommentRow> comments = ids.comments(row.owner, row.item);
-                int newest = comments.isEmpty() ? 0 : comments.get(comments.size() - 1).id;
-                result.max_id = newest;
-                result.read_inbox_max_id = newest;
-                result.read_outbox_max_id = newest;
-                result.flags = TLObject.FLAG_0 | TLObject.FLAG_1 | TLObject.FLAG_2;
-                result.chats.add(Posts.discussionChat());
-                result.chats.add(postsChat(channelId));
-                List<TLRPC.Message> all = new ArrayList<>(result.messages);
-                all.addAll(commentMessages(row, comments));
-                addAuthors(result.users, all);
-                reply.complete(result, null);
-            }
-        });
+        // The thread opens at once with the comments kept here; the server's come after, as new comments do.
+        refreshComments(row);
+        TLRPC.TL_messages_discussionMessage result = new TLRPC.TL_messages_discussionMessage();
+        List<TLRPC.Message> messages = postMessages(row, Posts.DISCUSSION_ID);
+        // The first picture, with the caption, whose id is the post's and so the thread's.
+        TLRPC.Message start = messages.get(messages.size() - 1);
+        TLRPC.TL_messageFwdHeader from = new TLRPC.TL_messageFwdHeader();
+        TLRPC.TL_peerChannel channel = new TLRPC.TL_peerChannel();
+        channel.channel_id = channelId;
+        from.from_id = channel;
+        from.channel_post = row.id;
+        from.date = start.date;
+        from.saved_from_peer = channel;
+        from.saved_from_msg_id = row.id;
+        from.flags = TLObject.FLAG_0 | TLObject.FLAG_2 | TLObject.FLAG_4;
+        start.fwd_from = from;
+        start.flags |= TLObject.FLAG_2;
+        result.messages.add(start);
+        List<XmppIdMap.CommentRow> comments = ids.comments(row.owner, row.item);
+        int newest = comments.isEmpty() ? 0 : comments.get(comments.size() - 1).id;
+        result.max_id = newest;
+        result.read_inbox_max_id = newest;
+        result.read_outbox_max_id = newest;
+        result.flags = TLObject.FLAG_0 | TLObject.FLAG_1 | TLObject.FLAG_2;
+        result.chats.add(Posts.discussionChat());
+        result.chats.add(postsChat(channelId));
+        List<TLRPC.Message> all = new ArrayList<>(result.messages);
+        all.addAll(commentMessages(row, comments));
+        addAuthors(result.users, all);
+        reply.complete(result, null);
         return reply;
+    }
+
+    /**
+     * Fetches a post's comments from the server, on a thread of their own so they never wait behind an upload, and
+     * has Telegram show those that are new here (see commentUpdates).
+     */
+    private void refreshComments(XmppIdMap.PostRow row) {
+        commentsWork.execute(() -> {
+            Set<Integer> known = new java.util.HashSet<>();
+            for (XmppIdMap.CommentRow comment : ids.comments(row.owner, row.item)) {
+                known.add(comment.id);
+            }
+            if (!posts.fetchComments(row.owner, row.item)) {
+                return;
+            }
+            List<XmppIdMap.CommentRow> fresh = new ArrayList<>();
+            for (XmppIdMap.CommentRow comment : ids.comments(row.owner, row.item)) {
+                if (!known.contains(comment.id)) {
+                    fresh.add(comment);
+                }
+            }
+            if (fresh.isEmpty()) {
+                return;
+            }
+            synchronized (XmppBackend.this) {
+                commentsArrived.addAll(commentMessages(row, fresh));
+            }
+            scheduleSync();
+        });
+    }
+
+    /** Telegram's updates for comments fetched since the last sync, so an open thread shows them; null when none. */
+    private TLRPC.Updates commentUpdates() {
+        if (commentsArrived.isEmpty()) {
+            return null;
+        }
+        TLRPC.TL_updates updates = new TLRPC.TL_updates();
+        updates.date = now();
+        int pts = postsPts(Posts.DISCUSSION_ID);
+        List<TLRPC.Message> shown = new ArrayList<>();
+        for (TLRPC.Message message = commentsArrived.poll(); message != null; message = commentsArrived.poll()) {
+            TL_update.TL_updateNewChannelMessage update = new TL_update.TL_updateNewChannelMessage();
+            update.message = message;
+            update.pts = ++pts;
+            update.pts_count = 1;
+            updates.updates.add(update);
+            shown.add(message);
+        }
+        savePostsPts(Posts.DISCUSSION_ID, pts);
+        updates.chats.add(Posts.discussionChat());
+        addAuthors(updates.users, shown);
+        return updates;
     }
 
     /** A thread's comments, as Telegram pages them: below an id, or around it with a negative add_offset. */
@@ -5137,6 +5193,8 @@ final class XmppBackend implements GatewayBackend {
             video.w = media.width;
             video.h = media.height;
             video.duration = media.durationMs / 1000.0;
+            // Played as it downloads (see PostMedia#file); Telegram streams only a video marked so.
+            video.supports_streaming = true;
             document.attributes.add(video);
             TLRPC.TL_documentAttributeFilename name = new TLRPC.TL_documentAttributeFilename();
             name.file_name = "post.mp4";

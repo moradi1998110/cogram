@@ -250,7 +250,10 @@ final class PostCell extends LinearLayout {
             setMeasuredDimension(width, media.isEmpty() ? 0 : height);
         }
 
-        /** The height of a single picture or video: its own shape, from a wide 2:1 to a tall 4:5. */
+        /**
+         * The height of a single picture or video: its own shape, from a wide 2:1 to a tall 9:16, and no more than most
+         * of the screen, so a video filmed upright shows nearly whole.
+         */
         private int singleHeight(int width, MessageObject message) {
             int w = 0;
             int h = 0;
@@ -267,7 +270,8 @@ final class PostCell extends LinearLayout {
                 }
             }
             float ratio = w > 0 && h > 0 ? (float) h / w : 1f;
-            return (int) (width * Math.max(0.5f, Math.min(1.25f, ratio)));
+            int height = (int) (width * Math.max(0.5f, Math.min(16f / 9f, ratio)));
+            return Math.min(height, (int) (AndroidUtilities.displaySize.y * 0.85f));
         }
 
         @Override
