@@ -29,6 +29,7 @@ import org.telegram.ui.ChatActivity;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.ChatAttachAlert;
+import org.telegram.ui.Components.ChatAttachAlertDocumentLayout;
 import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
@@ -288,8 +289,41 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                     getNotificationCenter().doOnIdle(runnable);
                 }
             });
+            // Files picked in the sheet's file list: their pictures and videos are posted, as the gallery's are.
+            attachAlert.setDocumentsDelegate(new ChatAttachAlertDocumentLayout.DocumentSelectActivityDelegate() {
+                @Override
+                public void didSelectFiles(ArrayList<String> files, String caption, ArrayList<TLRPC.MessageEntity> entities, ArrayList<MessageObject> messages, boolean notify, int scheduleDate, int scheduleRepeatPeriod, long effectId, boolean invertMedia, long payStars) {
+                    ArrayList<SendMessagesHelper.SendingMediaInfo> media = new ArrayList<>();
+                    for (int i = 0; files != null && i < files.size(); i++) {
+                        String mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(
+                                android.webkit.MimeTypeMap.getFileExtensionFromUrl(files.get(i).toLowerCase(java.util.Locale.ROOT)));
+                        if (mime == null || !mime.startsWith("image/") && !mime.startsWith("video/")) {
+                            media.clear();
+                            break;
+                        }
+                        SendMessagesHelper.SendingMediaInfo info = new SendMessagesHelper.SendingMediaInfo();
+                        info.path = files.get(i);
+                        info.isVideo = mime.startsWith("video/");
+                        media.add(info);
+                    }
+                    if (!media.isEmpty()) {
+                        media.get(0).caption = caption;
+                        media.get(0).entities = entities;
+                    }
+                    send(dialogId, media);
+                }
+
+                @Override
+                public void didSelectPhotos(ArrayList<SendMessagesHelper.SendingMediaInfo> photos, boolean notify, int scheduleDate, int scheduleRepeatPeriod, long payStars) {
+                    send(dialogId, photos);
+                }
+            });
+            // Videos too, which the sheet leaves out of its gallery outside a chat.
+            attachAlert.getPhotoLayout().setIncludeVideosInGallery(true);
         }
         attachAlert.setDialogId(dialogId);
+        attachAlert.getPhotoLayout().loadGalleryPhotos();
+        attachAlert.enableDefaultMode();
         attachAlert.init();
         showDialog(attachAlert);
     }
@@ -316,11 +350,23 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             media.add(info);
             photo.reset();
         }
-        attachAlert.dismiss(true);
-        if (!media.isEmpty()) {
-            SendMessagesHelper.prepareSendingMedia(getAccountInstance(), media, dialogId, null, null, null, null, false, true,
-                    null, true, 0, 0, 0, false, null, null, 0, false, 0, 0, null);
+        send(dialogId, media);
+    }
+
+    /**
+     * Posts pictures and videos as one album, as Telegram sends an album to a chat; tells what a post may hold when
+     * there is none to post or too many.
+     */
+    private void send(long dialogId, ArrayList<SendMessagesHelper.SendingMediaInfo> media) {
+        if (attachAlert != null) {
+            attachAlert.dismiss(true);
         }
+        if (media == null || media.isEmpty() || media.size() > Posts.MAX_MEDIA) {
+            CogramGateway.showPostUnavailable();
+            return;
+        }
+        SendMessagesHelper.prepareSendingMedia(getAccountInstance(), media, dialogId, null, null, null, null, false, true,
+                null, true, 0, 0, 0, false, null, null, 0, false, 0, 0, null);
     }
 
     private final PostCell.Delegate cellDelegate = new PostCell.Delegate() {
