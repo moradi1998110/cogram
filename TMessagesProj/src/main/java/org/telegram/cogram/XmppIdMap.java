@@ -257,6 +257,12 @@ final class XmppIdMap extends SQLiteOpenHelper {
                 new String[]{String.valueOf(owner), item});
     }
 
+    synchronized CommentRow comment(long owner, String item, String comment) {
+        List<CommentRow> rows = commentRows("SELECT " + COMMENT_COLUMNS + " FROM comments WHERE owner = ? AND item = ? AND comment = ?",
+                new String[]{String.valueOf(owner), item, comment});
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
     synchronized CommentRow commentById(int id) {
         List<CommentRow> rows = commentRows("SELECT " + COMMENT_COLUMNS + " FROM comments WHERE id = ?", new String[]{String.valueOf(id)});
         return rows.isEmpty() ? null : rows.get(0);
@@ -333,6 +339,12 @@ final class XmppIdMap extends SQLiteOpenHelper {
     synchronized PostRow post(long owner, String item) {
         List<PostRow> rows = postRows("SELECT " + POST_COLUMNS + " FROM posts WHERE owner = ? AND item = ?",
                 new String[]{String.valueOf(owner), item});
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /** A post by its item id, whoever's it is; null when not kept here. */
+    synchronized PostRow postByItem(String item) {
+        List<PostRow> rows = postRows("SELECT " + POST_COLUMNS + " FROM posts WHERE item = ? LIMIT 1", new String[]{item});
         return rows.isEmpty() ? null : rows.get(0);
     }
 

@@ -4164,9 +4164,12 @@ final class XmppBackend implements GatewayBackend {
     private volatile List<Long> followers = new ArrayList<>();
     private volatile List<Long> followRequests = new ArrayList<>();
     private final ExecutorService postsWork = Executors.newSingleThreadExecutor();
-    // Comments fetched apart from the rest of posts' work, and those new since the last sync.
-    private final ExecutorService commentsWork = Executors.newSingleThreadExecutor();
-    private final java.util.concurrent.ConcurrentLinkedQueue<TLRPC.Message> commentsArrived = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    // What the screen waits for (comments, older posts), apart from posts' longer work such as uploads.
+    private final ExecutorService readsWork = Executors.newSingleThreadExecutor();
+    // The posts whose comments the server sends us as they are written (see watchComments), oldest first.
+    private static final String PREFERENCE_WATCHED = "posts_watched";
+    private static final int MAX_WATCHED = 100;
+    private static final int OLDER_ROUNDS = 5;
     // When each person's posts were last fetched for their profile, so opening it often fetches them once.
     private final Map<Long, Long> postsFetched = new java.util.concurrent.ConcurrentHashMap<>();
     private static final long POSTS_FETCH_MS = 5 * 60 * 1000;
@@ -4359,7 +4362,8 @@ final class XmppBackend implements GatewayBackend {
      * has Telegram show those that are new here (see commentUpdates).
      */
     private void refreshComments(XmppIdMap.PostRow row) {
-        commentsWork.execute(() -> {
+        watchComments(row.item);
+        readsWork.execute(() -> {
             Set<Integer> known = new java.util.HashSet<>();
             for (XmppIdMap.CommentRow comment : ids.comments(row.owner, row.item)) {
                 known.add(comment.id);
@@ -4376,29 +4380,62 @@ final class XmppBackend implements GatewayBackend {
             if (fresh.isEmpty()) {
                 return;
             }
-            synchronized (XmppBackend.this) {
-                commentsArrived.addAll(commentMessages(row, fresh));
-            }
+            posts.commentsArrived.addAll(fresh);
             scheduleSync();
+        });
+    }
+
+    /**
+     * Has the server send us a post's comments as they are written: a post of ours, one we commented on or opened
+     * the comments of. The newest {@link #MAX_WATCHED} are kept; the oldest is let go past that.
+     */
+    private void watchComments(String item) {
+        readsWork.execute(() -> {
+            List<String> watched = new ArrayList<>(java.util.Arrays.asList(preferences.getString(PREFERENCE_WATCHED, "").split(",")));
+            watched.remove("");
+            boolean known = watched.remove(item);
+            if (!known && !posts.watchComments(item, true)) {
+                return;
+            }
+            watched.add(item);
+            while (watched.size() > MAX_WATCHED) {
+                posts.watchComments(watched.remove(0), false);
+            }
+            preferences.edit().putString(PREFERENCE_WATCHED, TextUtils.join(",", watched)).apply();
         });
     }
 
     /** Telegram's updates for comments fetched since the last sync, so an open thread shows them; null when none. */
     private TLRPC.Updates commentUpdates() {
-        if (commentsArrived.isEmpty()) {
+        if (posts.commentsArrived.isEmpty() && posts.commentsGone.isEmpty()) {
             return null;
         }
         TLRPC.TL_updates updates = new TLRPC.TL_updates();
         updates.date = now();
         int pts = postsPts(Posts.DISCUSSION_ID);
         List<TLRPC.Message> shown = new ArrayList<>();
-        for (TLRPC.Message message = commentsArrived.poll(); message != null; message = commentsArrived.poll()) {
+        for (XmppIdMap.CommentRow comment = posts.commentsArrived.poll(); comment != null; comment = posts.commentsArrived.poll()) {
+            XmppIdMap.PostRow row = ids.post(comment.owner, comment.item);
+            if (row == null) {
+                continue;
+            }
+            TLRPC.Message message = commentMessages(row, java.util.Collections.singletonList(comment)).get(0);
             TL_update.TL_updateNewChannelMessage update = new TL_update.TL_updateNewChannelMessage();
             update.message = message;
             update.pts = ++pts;
             update.pts_count = 1;
             updates.updates.add(update);
             shown.add(message);
+        }
+        TL_update.TL_updateDeleteChannelMessages gone = new TL_update.TL_updateDeleteChannelMessages();
+        gone.channel_id = Posts.DISCUSSION_ID;
+        for (Integer id = posts.commentsGone.poll(); id != null; id = posts.commentsGone.poll()) {
+            gone.messages.add(id);
+        }
+        if (!gone.messages.isEmpty()) {
+            gone.pts = pts += gone.messages.size();
+            gone.pts_count = gone.messages.size();
+            updates.updates.add(gone);
         }
         savePostsPts(Posts.DISCUSSION_ID, pts);
         updates.chats.add(Posts.discussionChat());
@@ -4485,7 +4522,8 @@ final class XmppBackend implements GatewayBackend {
             return reply;
         }
         XmppIdMap.PostRow row = part.row;
-        postsWork.execute(() -> {
+        watchComments(row.item);
+        readsWork.execute(() -> {
             XmppIdMap.CommentRow comment = posts.comment(row.owner, row.item, text);
             synchronized (XmppBackend.this) {
                 if (comment == null) {
@@ -4888,8 +4926,10 @@ final class XmppBackend implements GatewayBackend {
         // Newer than an id is asked for only after a jump into the channel, which it does not offer.
         int limit = request.add_offset >= 0 ? Math.max(1, request.limit) : 0;
         long now = System.currentTimeMillis();
-        if (owner != 0 || request.offset_id != 0 || now - feedSynced < FEED_SYNC_MS) {
-            return postsPage(channelId, owner, request.offset_id, limit, message -> true);
+        boolean refresh = owner == 0 && request.offset_id == 0 && request.hash == Posts.REFRESH;
+        if (owner != 0 || request.offset_id != 0 || !refresh && now - feedSynced < FEED_SYNC_MS) {
+            TLRPC.TL_messages_channelMessages page = postsPage(channelId, owner, request.offset_id, limit, message -> true);
+            return request.offset_id == 0 || page.messages.size() >= limit ? page : postsOlder(channelId, owner, request.offset_id, limit);
         }
         // The feed's first page after a while: our list of followed people and their newest posts are fetched first
         // (another of our devices may have changed the list), so the feed opens with them.
@@ -4920,6 +4960,50 @@ final class XmppBackend implements GatewayBackend {
                 FileLog.e("cogram: feed not synced", e);
             }
             answer.run();
+        });
+        return reply;
+    }
+
+    /**
+     * A page below what is kept here, after fetching the next older page of the people the channel shows (the feed:
+     * ourselves and whom we follow) from the server; those whose posts are all read are not asked again.
+     */
+    private TLObject postsOlder(long channelId, long owner, int offsetId, int limit) {
+        List<Long> people = new ArrayList<>();
+        if (owner != 0) {
+            people.add(owner);
+        } else {
+            people.add(selfId);
+            for (Map.Entry<Long, Boolean> follow : ids.follows().entrySet()) {
+                if (!follow.getValue()) {
+                    people.add(follow.getKey());
+                }
+            }
+        }
+        DeferredReply reply = new DeferredReply();
+        readsWork.execute(() -> {
+            TLRPC.TL_messages_channelMessages page = null;
+            try {
+                // A page fetched may hold only posts already shown, so it goes on (a few pages at most) until there
+                // are enough below or nobody has older ones.
+                for (int round = 0; round < OLDER_ROUNDS; round++) {
+                    boolean more = false;
+                    for (long person : people) {
+                        more |= posts.fetchOlder(person);
+                    }
+                    synchronized (XmppBackend.this) {
+                        page = postsPage(channelId, owner, offsetId, limit, message -> true);
+                    }
+                    if (!more || page.messages.size() >= limit) {
+                        break;
+                    }
+                }
+            } catch (RuntimeException e) {
+                FileLog.e("cogram: older posts not fetched", e);
+            }
+            synchronized (XmppBackend.this) {
+                reply.complete(page != null ? page : postsPage(channelId, owner, offsetId, limit, message -> true), null);
+            }
         });
         return reply;
     }
@@ -5112,6 +5196,7 @@ final class XmppBackend implements GatewayBackend {
                 reply.complete(null, roomError(CogramGateway.ERROR_POST_UNAVAILABLE));
                 return;
             }
+            watchComments(post.id);
             synchronized (XmppBackend.this) {
                 reply.complete(postSent(post, uploads, randomId), null);
             }
