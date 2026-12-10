@@ -80,13 +80,11 @@ final class XmppIdMap extends SQLiteOpenHelper {
         if (oldVersion < 9) {
             createStories(db);
         }
-        if (oldVersion < 10) {
-            addStoryColumns(db);
-        }
-        if (oldVersion < 11) {
-            createPosts(db);
-        }
+        // Test builds of posts numbered them 10 and 11, before the stories' columns took 10; each step below is safe
+        // to run again, so a database from either line reaches the same tables.
         if (oldVersion < 12) {
+            addStoryColumns(db);
+            createPosts(db);
             createComments(db);
         }
     }
@@ -118,8 +116,18 @@ final class XmppIdMap extends SQLiteOpenHelper {
      * is not: only a later revision of its owner, adding us back, brings it back.
      */
     private static void addStoryColumns(SQLiteDatabase db) {
-        db.execSQL("ALTER TABLE stories ADD COLUMN people TEXT");
-        db.execSQL("ALTER TABLE stories ADD COLUMN gone INTEGER NOT NULL DEFAULT -1");
+        Set<String> columns = new HashSet<>();
+        try (Cursor cursor = db.rawQuery("PRAGMA table_info(stories)", null)) {
+            while (cursor.moveToNext()) {
+                columns.add(cursor.getString(1));
+            }
+        }
+        if (!columns.contains("people")) {
+            db.execSQL("ALTER TABLE stories ADD COLUMN people TEXT");
+        }
+        if (!columns.contains("gone")) {
+            db.execSQL("ALTER TABLE stories ADD COLUMN gone INTEGER NOT NULL DEFAULT -1");
+        }
     }
 
     /** Someone who saw a story, from a row of {@code story_views}. */
@@ -188,10 +196,10 @@ final class XmppIdMap extends SQLiteOpenHelper {
      * private account has our request ({@code requested}).
      */
     private static void createPosts(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE posts (id INTEGER PRIMARY KEY, owner INTEGER NOT NULL, item TEXT NOT NULL,"
+        db.execSQL("CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY, owner INTEGER NOT NULL, item TEXT NOT NULL,"
                 + " published INTEGER NOT NULL, updated INTEGER NOT NULL, body TEXT NOT NULL, UNIQUE (owner, item))");
-        db.execSQL("CREATE INDEX posts_published ON posts (published)");
-        db.execSQL("CREATE TABLE follows (peer INTEGER PRIMARY KEY, requested INTEGER NOT NULL)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS posts_published ON posts (published)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS follows (peer INTEGER PRIMARY KEY, requested INTEGER NOT NULL)");
     }
 
     /**
@@ -199,7 +207,7 @@ final class XmppIdMap extends SQLiteOpenHelper {
      * with who wrote them as the server said, and Telegram's id for each in the discussion group, by its time.
      */
     private static void createComments(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE comments (id INTEGER PRIMARY KEY, owner INTEGER NOT NULL, item TEXT NOT NULL, comment TEXT NOT NULL,"
+        db.execSQL("CREATE TABLE IF NOT EXISTS comments (id INTEGER PRIMARY KEY, owner INTEGER NOT NULL, item TEXT NOT NULL, comment TEXT NOT NULL,"
                 + " author INTEGER NOT NULL, published INTEGER NOT NULL, body TEXT NOT NULL, UNIQUE (owner, item, comment))");
     }
 
