@@ -297,8 +297,11 @@ final class XmppStories {
 
     private void noteFile(Message message) {
         String ref = message.getMessageId();
-        if (ref == null || !fileRefs.contains(ref) || parts.contains(message.getUuid())
-                || message.getEncryption() != Message.ENCRYPTION_AXOLOTL || !host.isMedia(message)) {
+        if (ref == null || !fileRefs.contains(ref) || parts.contains(message.getUuid())) {
+            return;
+        }
+        if (message.getEncryption() != Message.ENCRYPTION_AXOLOTL || !host.isMedia(message)) {
+            if (BuildVars.LOGS_ENABLED) FileLog.d("cogram: diag file " + message.getUuid() + " for a story not taken: encryption " + message.getEncryption() + " media " + host.isMedia(message) + " status " + message.getStatus());
             return;
         }
         // Only a file from the marker's own sender belongs to the story.
@@ -307,6 +310,7 @@ final class XmppStories {
             // Ours shows once its file is out, not while it uploads, so Telegram's progress stays until then and a
             // failed upload is never taken for a posted story.
             uploading.add(message.getUuid());
+            if (BuildVars.LOGS_ENABLED) FileLog.d("cogram: diag own story file " + message.getUuid() + " still uploading, status " + message.getStatus());
             return;
         }
         uploading.remove(message.getUuid());
@@ -385,6 +389,7 @@ final class XmppStories {
                 continue;
             }
             TL_stories.StoryItem item = toTl(row);
+            if (BuildVars.LOGS_ENABLED) FileLog.d("cogram: diag announce story " + row.story + " of " + row.owner + " id " + row.id + (item == null ? " without media" : ""));
             if (item == null) {
                 continue;
             }
