@@ -1,7 +1,6 @@
 package org.telegram.cogram;
 
 import android.content.Context;
-import android.graphics.drawable.Drawable;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -14,6 +13,7 @@ import android.widget.TextView;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.FileLoader;
+import org.telegram.messenger.ImageLoader;
 import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessageObject;
@@ -205,17 +205,40 @@ final class PostCell extends LinearLayout {
                 images[i].setVisibility(shown ? VISIBLE : GONE);
                 plays[i].setVisibility(shown && media.get(i).isVideo() ? VISIBLE : GONE);
                 images[i].clearImage();
-                if (shown && !media.get(i).isVideo()) {
-                    MessageObject message = media.get(i);
-                    TLRPC.PhotoSize size = FileLoader.getClosestPhotoSizeWithSize(message.photoThumbs, AndroidUtilities.getPhotoSize());
-                    if (size != null) {
-                        images[i].setImage(ImageLocation.getForObject(size, message.photoThumbsObject), null, (Drawable) null, message);
-                    }
+                if (shown) {
+                    show(images[i], media.get(i));
                 }
             }
             more.setVisibility(media.size() > SHOWN ? VISIBLE : GONE);
             more.setText("+" + (media.size() - SHOWN + 1));
             requestLayout();
+        }
+
+        /**
+         * Shows a picture, or plays a video muted as it loads, as Telegram plays videos in chats; the post's small
+         * preview shows blurred until then.
+         */
+        private void show(BackupImageView image, MessageObject message) {
+            TLRPC.PhotoSize preview = null;
+            if (message.photoThumbs != null) {
+                for (TLRPC.PhotoSize size : message.photoThumbs) {
+                    // Kept to a file by Telegram (see PostsActivity#loaded), under the kind the post's preview has.
+                    if (Posts.THUMB_TYPE.equals(size.type)) {
+                        preview = size;
+                    }
+                }
+            }
+            TLRPC.Document document = message.isVideo() ? message.getDocument() : null;
+            if (document != null) {
+                image.setImage(ImageLocation.getForDocument(document), ImageLoader.AUTOPLAY_FILTER, null, null,
+                        preview == null ? null : ImageLocation.getForDocument(preview, document), "b", null, document.size, 0, message);
+                return;
+            }
+            TLRPC.PhotoSize size = FileLoader.getClosestPhotoSizeWithSize(message.photoThumbs, AndroidUtilities.getPhotoSize());
+            if (size != null && size != preview) {
+                image.setImage(ImageLocation.getForObject(size, message.photoThumbsObject), null,
+                        preview == null ? null : ImageLocation.getForObject(preview, message.photoThumbsObject), "b", size.size, message);
+            }
         }
 
         @Override
@@ -288,7 +311,10 @@ final class PostCell extends LinearLayout {
                     left = mirrored;
                 }
                 place(images[i], left, top, right, bottom);
-                place(plays[i], left, top, right, bottom);
+                // A small mark in the corner: the video under it plays.
+                int mark = AndroidUtilities.dp(32);
+                int markLeft = LocaleController.isRTL ? right - mark : left;
+                place(plays[i], markLeft, bottom - mark, markLeft + mark, bottom);
                 if (i == SHOWN - 1) {
                     place(more, left, top, right, bottom);
                 }

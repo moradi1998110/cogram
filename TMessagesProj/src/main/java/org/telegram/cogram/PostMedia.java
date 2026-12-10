@@ -1,6 +1,9 @@
 package org.telegram.cogram;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.media.MediaMetadataRetriever;
 
 import org.bouncycastle.crypto.engines.AESEngine;
 import org.bouncycastle.crypto.io.CipherOutputStream;
@@ -10,6 +13,7 @@ import org.bouncycastle.crypto.params.AEADParameters;
 import org.bouncycastle.crypto.params.KeyParameter;
 import org.telegram.messenger.FileLog;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -22,6 +26,8 @@ import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import eu.siacs.conversations.entities.Account;
@@ -36,7 +42,8 @@ import okhttp3.ResponseBody;
 /**
  * The pictures and videos of posts: fetched once from their link with the engine's HTTP client, decrypted when the
  * link carries a key (aesgcm, as chats' files are), and kept in the app's cache, where Telegram reads them. A file is
- * kept only once its whole content checked out, so nothing a server altered is ever shown.
+ * kept only once its whole content checked out. A video plays from what is decrypted so far, so a server that altered
+ * it could have some frames shown before the check stops it; a picture is shown only once whole and checked.
  */
 final class PostMedia {
 
@@ -46,14 +53,22 @@ final class PostMedia {
     private static final int KEY_BYTES = 32;
     private static final int IV_BYTES = 12;
     private static final long UPLOAD_MINUTES = 10;
-    // One fetch at a time for each file, however many parts of it Telegram asks for at once.
-    private static final ConcurrentHashMap<String, Object> FETCHING = new ConcurrentHashMap<>();
+    static final int THUMB_SIDE = 64;
+    private static final long STALL_MS = 30_000;
+    private static final long POLL_MS = 200;
+    // One download for each file, however many parts of it Telegram asks for at once.
+    private static final ConcurrentHashMap<String, Download> DOWNLOADS = new ConcurrentHashMap<>();
+    private static final ExecutorService WORK = Executors.newFixedThreadPool(4);
 
     private PostMedia() {
     }
 
-    /** The file of a post's picture or video, fetched first if it is not here; null when it cannot be had. */
-    static File file(Context context, Posts.Media media) {
+    /**
+     * The file of a post's picture or video once its first {@code end} bytes are here, so a video plays while it
+     * loads: the whole file once it checked out, or the part decrypted so far. Starts the download once; null when
+     * the file cannot be had, or it failed its check (a part already read then goes no further).
+     */
+    static File file(Context context, Posts.Media media, long end) {
         if (!Posts.isMediaUrl(media.url)) {
             return null;
         }
@@ -63,24 +78,122 @@ final class PostMedia {
         if (file.isFile()) {
             return file;
         }
-        Object lock = FETCHING.computeIfAbsent(name, key -> new Object());
-        synchronized (lock) {
-            File part = new File(directory, name + ".part");
-            try {
-                if (file.isFile()) {
-                    return file;
+        if (!directory.isDirectory() && !directory.mkdirs()) {
+            return null;
+        }
+        Download download = DOWNLOADS.computeIfAbsent(name, key -> {
+            Download started = new Download(context, media.url, new File(directory, name + ".part"), file, name);
+            WORK.execute(started);
+            return started;
+        });
+        long seen = -1;
+        long deadline = 0;
+        synchronized (download) {
+            while (true) {
+                if (download.done) {
+                    return download.ok ? file : null;
                 }
-                if (!directory.isDirectory() && !directory.mkdirs()) {
+                long have = download.part.length();
+                if (have >= end) {
+                    return download.part;
+                }
+                long now = System.currentTimeMillis();
+                // Waits while the file keeps coming, and gives up once it stalls.
+                if (have != seen) {
+                    seen = have;
+                    deadline = now + STALL_MS;
+                } else if (now > deadline) {
                     return null;
                 }
-                fetch(context, media.url, part);
-                return part.renameTo(file) ? file : null;
+                try {
+                    download.wait(POLL_MS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return null;
+                }
+            }
+        }
+    }
+
+    /** One download of a file, decrypted into its part file as it comes, which becomes the file once it checked out. */
+    private static final class Download implements Runnable {
+        final Context context;
+        final String url;
+        final File part;
+        final File file;
+        final String name;
+        volatile boolean done;
+        volatile boolean ok;
+
+        Download(Context context, String url, File part, File file, String name) {
+            this.context = context;
+            this.url = url;
+            this.part = part;
+            this.file = file;
+            this.name = name;
+        }
+
+        @Override
+        public void run() {
+            try {
+                fetch(context, url, part);
+                ok = part.renameTo(file);
             } catch (Exception e) {
                 FileLog.e("cogram: post media not fetched", e);
-                return null;
             } finally {
-                part.delete();
-                FETCHING.remove(name, lock);
+                if (!ok) {
+                    part.delete();
+                }
+                DOWNLOADS.remove(name, this);
+                synchronized (this) {
+                    done = true;
+                    notifyAll();
+                }
+            }
+        }
+    }
+
+    /**
+     * A small JPEG of a picture, or of a video's first frame, for a post to carry so it shows at once (blurred) while
+     * its file comes; null when one cannot be made small enough.
+     */
+    static byte[] thumb(File file, boolean video) {
+        Bitmap bitmap = null;
+        try {
+            if (video) {
+                MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+                try {
+                    retriever.setDataSource(file.getAbsolutePath());
+                    bitmap = retriever.getFrameAtTime(0);
+                } finally {
+                    retriever.release();
+                }
+            } else {
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                options.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(file.getAbsolutePath(), options);
+                options.inSampleSize = Math.max(1, Math.max(options.outWidth, options.outHeight) / (THUMB_SIDE * 4));
+                options.inJustDecodeBounds = false;
+                bitmap = BitmapFactory.decodeFile(file.getAbsolutePath(), options);
+            }
+            if (bitmap == null) {
+                return null;
+            }
+            float scale = THUMB_SIDE / (float) Math.max(bitmap.getWidth(), bitmap.getHeight());
+            Bitmap small = Bitmap.createScaledBitmap(bitmap, Math.max(1, Math.round(bitmap.getWidth() * scale)),
+                    Math.max(1, Math.round(bitmap.getHeight() * scale)), true);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            small.compress(Bitmap.CompressFormat.JPEG, 60, out);
+            if (small != bitmap) {
+                small.recycle();
+            }
+            return out.size() <= Posts.MAX_THUMB_BYTES ? out.toByteArray() : null;
+        } catch (Exception e) {
+            FileLog.e("cogram: post preview not made", e);
+            return null;
+        } finally {
+            if (bitmap != null) {
+                bitmap.recycle();
             }
         }
     }

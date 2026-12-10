@@ -3500,8 +3500,19 @@ final class XmppBackend implements GatewayBackend {
         XmppIdMap.PostPart post = ids.postPart((int) (mediaId & 0xffffffffL));
         if (post != null) {
             Posts.Post kept = Posts.fromJson(post.row.body);
-            File postFile = kept == null || post.index >= kept.media.size() ? null : PostMedia.file(context, kept.media.get(post.index));
-            return postFile == null ? null : filePart(postFile, offset, limit);
+            if (kept == null || post.index >= kept.media.size()) {
+                return null;
+            }
+            // The file is decrypted as it comes, so a video plays while it loads; a part read as the download
+            // finished is read again from the whole file.
+            for (int attempt = 0; attempt < 2; attempt++) {
+                File postFile = PostMedia.file(context, kept.media.get(post.index), offset + limit);
+                TLRPC.TL_upload_file part = postFile == null ? null : filePart(postFile, offset, limit);
+                if (part != null || postFile == null || postFile.exists()) {
+                    return part;
+                }
+            }
+            return null;
         }
         // An older file, such as a story's that its chat does not show, may be only in the engine's database.
         String uuid = ids.messageUuid((int) (mediaId & 0xffffffffL));
@@ -5054,8 +5065,12 @@ final class XmppBackend implements GatewayBackend {
             }
         }
         // The same limits as a post read from the server: a size, a length, and a picture's or video's kind.
-        return media.width > 0 && media.height > 0 && media.size > 0 && media.size <= Posts.MAX_FILE_BYTES
-                && media.durationMs <= Posts.MAX_VIDEO_MS && Posts.isMediaType(media.mime) ? media : null;
+        if (media.width <= 0 || media.height <= 0 || media.size <= 0 || media.size > Posts.MAX_FILE_BYTES
+                || media.durationMs > Posts.MAX_VIDEO_MS || !Posts.isMediaType(media.mime)) {
+            return null;
+        }
+        media.thumb = PostMedia.thumb(upload.file, media.isVideo());
+        return media;
     }
 
     /** Telegram's answer to our new post: each message's id for its random id, and the messages, in our channel. */
@@ -5113,6 +5128,11 @@ final class XmppBackend implements GatewayBackend {
             TLRPC.TL_documentAttributeFilename name = new TLRPC.TL_documentAttributeFilename();
             name.file_name = "post.mp4";
             document.attributes.add(name);
+            TLRPC.PhotoSize thumb = postThumb(media);
+            if (thumb != null) {
+                document.thumbs.add(thumb);
+                document.flags |= TLObject.FLAG_0;
+            }
             TLRPC.TL_messageMediaDocument documentMedia = new TLRPC.TL_messageMediaDocument();
             documentMedia.document = document;
             documentMedia.flags = TLObject.FLAG_0;
@@ -5125,6 +5145,10 @@ final class XmppBackend implements GatewayBackend {
             photo.date = date;
             photo.dc_id = PHOTO_DC_ID;
             addPhotoSizes(photo, media.width, media.height, (int) Math.min(Integer.MAX_VALUE, media.size));
+            TLRPC.PhotoSize thumb = postThumb(media);
+            if (thumb != null) {
+                photo.sizes.add(0, thumb);
+            }
             TLRPC.TL_messageMediaPhoto photoMedia = new TLRPC.TL_messageMediaPhoto();
             photoMedia.photo = photo;
             photoMedia.flags = TLObject.FLAG_0;
@@ -5133,6 +5157,20 @@ final class XmppBackend implements GatewayBackend {
         // Telegram's parser fills in the file locations its loaders use.
         SerializedData data = serialize(result);
         return TLRPC.MessageMedia.TLdeserialize(data, data.readInt32(false), false);
+    }
+
+    /** A post's preview of a picture or video, which Telegram shows (blurred) while the file comes; null without one. */
+    private static TLRPC.PhotoSize postThumb(Posts.Media media) {
+        if (media.thumb == null) {
+            return null;
+        }
+        float scale = PostMedia.THUMB_SIDE / (float) Math.max(media.width, media.height);
+        TLRPC.TL_photoCachedSize size = new TLRPC.TL_photoCachedSize();
+        size.type = Posts.THUMB_TYPE;
+        size.w = Math.max(1, Math.round(media.width * scale));
+        size.h = Math.max(1, Math.round(media.height * scale));
+        size.bytes = media.thumb;
+        return size;
     }
 
     /** The authors of these messages, for Telegram to show each post's name and picture. */
