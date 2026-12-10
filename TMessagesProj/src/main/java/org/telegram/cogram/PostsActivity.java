@@ -35,6 +35,7 @@ import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.ChatAttachAlert;
 import org.telegram.ui.Components.ChatAttachAlertDocumentLayout;
 import org.telegram.ui.Components.EditTextBoldCursor;
+import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.LineProgressView;
@@ -78,6 +79,9 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     private final ArrayList<List<MessageObject>> waiting = new ArrayList<>();
     private TextView bubble;
     private static final int PULL_DP = 96;
+    private static final long REFRESH_MS = 10 * 60 * 1000;
+    // When the feed was last fetched from the server, for every Posts tab while the app runs.
+    private static long refreshed;
     private RadialProgressView refreshView;
     private boolean refreshing;
     private ChatAttachAlert attachAlert;
@@ -195,8 +199,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                     refreshView.setAlpha(Math.min(1f, pull / AndroidUtilities.dp(PULL_DP)));
                 } else if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) {
                     if (pulled && action == android.view.MotionEvent.ACTION_UP) {
-                        setRefreshing(true);
-                        load(false, true);
+                        refresh();
                     } else if (!refreshing) {
                         refreshView.setVisibility(View.GONE);
                     }
@@ -380,10 +383,16 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         }
         getConnectionsManager().sendRequest(request, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
             if (asked != generation) {
+                // A newer load took its place; what this refresh fetched is kept here and shows with that load.
+                if (refresh) {
+                    setRefreshing(false);
+                }
                 return;
             }
             loading = false;
-            setRefreshing(false);
+            if (refresh) {
+                setRefreshing(false);
+            }
             boolean first = !loaded;
             loaded = true;
             if (!(response instanceof TLRPC.messages_Messages)) {
@@ -410,7 +419,18 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             } else {
                 merge(group(page.messages, new ArrayList<>()));
             }
+            // Shown at once from what is kept; then fetched from the server, now and then.
+            if (!more && !refresh && System.currentTimeMillis() - refreshed > REFRESH_MS) {
+                refresh();
+            }
         }));
+    }
+
+    /** Fetches the feed from the server again, with the spinner at its top, and merges what is new (see merge). */
+    private void refresh() {
+        refreshed = System.currentTimeMillis();
+        setRefreshing(true);
+        load(false, true);
     }
 
     /**
@@ -515,6 +535,10 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
 
     private void setRefreshing(boolean on) {
         refreshing = on;
+        // An empty feed shows placeholder cards while it is fetched, or what it is for once it was (see footer).
+        if (posts.isEmpty() && adapter != null) {
+            adapter.notifyItemChanged(HEADERS);
+        }
         if (refreshView != null) {
             refreshView.setVisibility(on ? View.VISIBLE : View.GONE);
             refreshView.setAlpha(1f);
@@ -972,7 +996,13 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         private void footer(FrameLayout footer) {
             footer.removeAllViews();
             Context context = footer.getContext();
-            if (loaded && posts.isEmpty()) {
+            if (posts.isEmpty() && (!loaded || refreshing)) {
+                // Placeholder cards, as Telegram shows while a list loads.
+                FlickerLoadingView placeholder = new FlickerLoadingView(context);
+                placeholder.setViewType(FlickerLoadingView.DIALOG_CELL_TYPE);
+                placeholder.setIsSingleCell(false);
+                footer.addView(placeholder, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 240, Gravity.TOP));
+            } else if (posts.isEmpty()) {
                 TextView empty = new TextView(context);
                 empty.setText(LocaleController.getString(R.string.PhogramFeedEmpty));
                 empty.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
