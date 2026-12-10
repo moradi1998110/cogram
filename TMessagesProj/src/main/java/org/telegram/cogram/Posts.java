@@ -63,6 +63,8 @@ final class Posts {
     static final int MAX_THUMB_BYTES = 4096;
     // The kind Telegram is given the preview as, apart from the sizes of the file itself.
     static final String THUMB_TYPE = "c";
+    // The feed's first page asked with this hash is fetched from the server now (pulled down), not from what is kept.
+    static final long REFRESH = 0x50686f67L;
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9_-]{8,64}");
     // An aesgcm link's key: a 12 or 16 byte nonce and a 32 byte key, in hex.
     private static final Pattern AESGCM_KEY = Pattern.compile("[0-9a-fA-F]{88}|[0-9a-fA-F]{96}");

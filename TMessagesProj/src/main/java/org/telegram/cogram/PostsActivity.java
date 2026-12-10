@@ -77,6 +77,9 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     // Newer posts that wait under the bubble while the feed is read further down.
     private final ArrayList<List<MessageObject>> waiting = new ArrayList<>();
     private TextView bubble;
+    private static final int PULL_DP = 96;
+    private RadialProgressView refreshView;
+    private boolean refreshing;
     private ChatAttachAlert attachAlert;
     private LineProgressView uploadBar;
     private boolean loading;
@@ -173,7 +176,35 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             }
         });
         int bottom = hasMainTabs ? DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS : 0;
-        FrameLayout feed = new FrameLayout(context);
+        FrameLayout feed = new FrameLayout(context) {
+            private float startY;
+            private boolean pulled;
+
+            // Pulled down at the top of the feed, past a finger's length: the feed is fetched from the server again.
+            @Override
+            public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+                int action = event.getActionMasked();
+                if (action == android.view.MotionEvent.ACTION_DOWN) {
+                    startY = event.getY();
+                    pulled = false;
+                } else if (action == android.view.MotionEvent.ACTION_MOVE && !refreshing && !listView.canScrollVertically(-1)) {
+                    float pull = Math.max(0, event.getY() - startY);
+                    pulled = pull > AndroidUtilities.dp(PULL_DP);
+                    refreshView.setVisibility(pull > 0 ? View.VISIBLE : View.GONE);
+                    refreshView.setTranslationY(Math.min(pull, AndroidUtilities.dp(PULL_DP)) / 2f);
+                    refreshView.setAlpha(Math.min(1f, pull / AndroidUtilities.dp(PULL_DP)));
+                } else if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) {
+                    if (pulled && action == android.view.MotionEvent.ACTION_UP) {
+                        setRefreshing(true);
+                        load(false, true);
+                    } else if (!refreshing) {
+                        refreshView.setVisibility(View.GONE);
+                    }
+                    pulled = false;
+                }
+                return super.dispatchTouchEvent(event);
+            }
+        };
         feed.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
         bubble = new TextView(context);
         bubble.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
@@ -191,6 +222,12 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         bubble.setAlpha(0f);
         bubble.setOnClickListener(v -> showWaiting(true));
         feed.addView(bubble, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, 36, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, 12, 0, 0));
+        refreshView = new RadialProgressView(context);
+        refreshView.setSize(AndroidUtilities.dp(22));
+        refreshView.setBackground(Theme.createCircleDrawable(AndroidUtilities.dp(40), Theme.getColor(Theme.key_windowBackgroundWhite)));
+        refreshView.setElevation(AndroidUtilities.dp(3));
+        refreshView.setVisibility(View.GONE);
+        feed.addView(refreshView, LayoutHelper.createFrame(40, 40, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, 12, 0, 0));
         content.addView(feed, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f, 0, 0, 0, bottom));
 
         fragmentView = content;
@@ -323,8 +360,12 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         return silent || MessagesController.getGlobalMainSettings().getBoolean(PREFERENCE_MUTED, false);
     }
 
-    /** Asks for the newest page of the feed, or the page under the posts shown. */
     private void load(boolean more) {
+        load(more, false);
+    }
+
+    /** Asks for the newest page of the feed (fetched from the server first when refreshing), or the page below. */
+    private void load(boolean more, boolean refresh) {
         if (more && (loading || endReached || posts.isEmpty())) {
             return;
         }
@@ -334,11 +375,15 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         request.peer = getMessagesController().getInputPeer(-Posts.FEED_ID);
         request.offset_id = more ? oldestId() : 0;
         request.limit = PAGE;
+        if (refresh) {
+            request.hash = Posts.REFRESH;
+        }
         getConnectionsManager().sendRequest(request, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
             if (asked != generation) {
                 return;
             }
             loading = false;
+            setRefreshing(false);
             boolean first = !loaded;
             loaded = true;
             if (!(response instanceof TLRPC.messages_Messages)) {
@@ -466,6 +511,15 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                         bubble.setVisibility(View.GONE);
                     }
                 }).start();
+    }
+
+    private void setRefreshing(boolean on) {
+        refreshing = on;
+        if (refreshView != null) {
+            refreshView.setVisibility(on ? View.VISIBLE : View.GONE);
+            refreshView.setAlpha(1f);
+            refreshView.setTranslationY(on ? AndroidUtilities.dp(PULL_DP) / 2f : 0);
+        }
     }
 
     /** Takes deleted posts out where they are, so nothing else moves. */
@@ -789,7 +843,8 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         if (id == NotificationCenter.storiesUpdated) {
             updateStories(true);
         } else if (id == NotificationCenter.didReceiveNewMessages) {
-            if ((Long) args[0] == -Posts.FEED_ID && !(Boolean) args[2]) {
+            long dialogId = (Long) args[0];
+            if ((dialogId == -Posts.FEED_ID || dialogId == -Posts.DISCUSSION_ID) && !(Boolean) args[2]) {
                 load(false);
             }
         } else if (id == NotificationCenter.messageReceivedByServer) {
@@ -799,7 +854,9 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             }
         } else if (id == NotificationCenter.messagesDeleted) {
             long channelId = (Long) args[1];
-            if (channelId == Posts.FEED_ID || channelId == Posts.channelOf(getUserConfig().getClientUserId())) {
+            if (channelId == Posts.DISCUSSION_ID) {
+                load(false);
+            } else if (channelId == Posts.FEED_ID || channelId == Posts.channelOf(getUserConfig().getClientUserId())) {
                 @SuppressWarnings("unchecked")
                 List<Integer> deleted = (List<Integer>) args[0];
                 removePosts(deleted);

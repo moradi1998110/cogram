@@ -63,6 +63,11 @@ final class XmppPosts {
     /** Posts the server pushed, new or changed, and those it said were deleted, until the next sync takes them. */
     final ConcurrentLinkedQueue<XmppIdMap.PostRow> arrived = new ConcurrentLinkedQueue<>();
     final ConcurrentLinkedQueue<XmppIdMap.PostRow> deleted = new ConcurrentLinkedQueue<>();
+    // Comments new here, and the ids of those deleted, since the backend last told Telegram.
+    final ConcurrentLinkedQueue<XmppIdMap.CommentRow> commentsArrived = new ConcurrentLinkedQueue<>();
+    final ConcurrentLinkedQueue<Integer> commentsGone = new ConcurrentLinkedQueue<>();
+    // Where each person's older posts go on from on the server; "" once all are read.
+    private final Map<Long, String> older = new java.util.concurrent.ConcurrentHashMap<>();
 
     XmppPosts(XmppIdMap ids, Host host) {
         this.ids = ids;
@@ -92,7 +97,13 @@ final class XmppPosts {
         String node = items.getAttribute("node");
         boolean self = from.equals(account.getJid().asBareJid());
         boolean changed;
-        if (Posts.NODE.equals(node)) {
+        if (node != null && node.startsWith(Posts.COMMENTS_PREFIX)) {
+            // Only from the server's own PubSub service, where comments are.
+            if (!from.equals(pubsubService())) {
+                return;
+            }
+            changed = readComments(node.substring(Posts.COMMENTS_PREFIX.length()), items);
+        } else if (Posts.NODE.equals(node)) {
             long owner = host.peerId(from.toString());
             Boolean requested = ids.follows().get(owner);
             if (!self && (requested == null || requested)) {
@@ -230,7 +241,27 @@ final class XmppPosts {
         }
         Element page = answer.findChild("set", RSM);
         String first = page == null ? null : Posts.content(page, "first", RSM);
-        return items.getChildren().size() < PAGE || first == null || first.length() > 256 ? null : first;
+        String next = items.getChildren().size() < PAGE || first == null || first.length() > 256 ? null : first;
+        // A newest page sets where older ones start only the first time; an older page moves it on.
+        if (before == null) {
+            older.putIfAbsent(owner, next == null ? "" : next);
+        } else {
+            older.put(owner, next == null ? "" : next);
+        }
+        return next;
+    }
+
+    /**
+     * Fetches a page of someone's posts older than those read so far, as the feed or their channel is scrolled
+     * down. Returns false once all their posts are read (no request then).
+     */
+    boolean fetchOlder(long owner) {
+        String cursor = older.get(owner);
+        if ("".equals(cursor)) {
+            return false;
+        }
+        fetch(owner, cursor);
+        return true;
     }
 
     /**
@@ -448,6 +479,65 @@ final class XmppPosts {
         }
         ids.keepComments(owner, post, kept);
         return true;
+    }
+
+    /**
+     * Subscribes us to a post's comments, or no longer, so the server sends each comment written or deleted as an
+     * event (see onEvent). Returns whether the server took it.
+     */
+    boolean watchComments(String post, boolean watch) {
+        Jid service = pubsubService();
+        String self = self();
+        if (service == null || self == null || !Posts.isId(post)) {
+            return false;
+        }
+        Iq request = new Iq(Iq.Type.SET);
+        request.setTo(service);
+        Element change = request.addChild("pubsub", PUBSUB).addChild(watch ? "subscribe" : "unsubscribe");
+        change.setAttribute("node", Posts.COMMENTS_PREFIX + post);
+        change.setAttribute("jid", self);
+        return send(request) != null;
+    }
+
+    /**
+     * Takes comments the server sent: those written, only with the writer the server names, and those deleted, of a
+     * post kept here. Returns whether any changed.
+     */
+    private boolean readComments(String post, Element items) {
+        XmppIdMap.PostRow row = Posts.isId(post) ? ids.postByItem(post) : null;
+        if (row == null) {
+            return false;
+        }
+        boolean changed = false;
+        int now = host.now();
+        int read = 0;
+        for (Element child : items.getChildren()) {
+            if (++read > PAGE * 2) {
+                break;
+            }
+            String id = child.getAttribute("id");
+            if ("item".equals(child.getName())) {
+                Jid publisher = Jid.ofOrInvalid(child.getAttribute("publisher"));
+                Posts.Comment comment = Posts.parseComment(id, child.findChild("entry", Posts.ATOM), now);
+                if (comment == null || publisher instanceof Jid.Invalid || ids.comment(row.owner, post, comment.id) != null) {
+                    continue;
+                }
+                XmppIdMap.CommentRow kept = ids.putComment(row.owner, post, comment.id,
+                        host.peerId(publisher.asBareJid().toString()), comment.published, comment.text);
+                if (kept != null) {
+                    commentsArrived.add(kept);
+                    changed = true;
+                }
+            } else if ("retract".equals(child.getName()) && id != null) {
+                XmppIdMap.CommentRow gone = ids.comment(row.owner, post, id);
+                if (gone != null) {
+                    ids.deleteComment(gone.id);
+                    commentsGone.add(gone.id);
+                    changed = true;
+                }
+            }
+        }
+        return changed;
     }
 
     /** Writes a comment of ours on a post. Returns it as kept here, or null when the server did not take it. */
