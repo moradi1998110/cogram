@@ -5081,10 +5081,19 @@ final class XmppBackend implements GatewayBackend {
         // Uploads take a while, so they run off the gateway's threads and this object's lock.
         postsWork.execute(() -> {
             boolean uploaded = true;
-            for (int i = 0; i < uploads.size() && uploaded; i++) {
-                Posts.Media media = post.media.get(i);
-                media.thumb = PostMedia.thumb(uploads.get(i).file, media.isVideo());
-                uploaded = PostMedia.upload(context, account, uploads.get(i).file, media);
+            long total = 0;
+            for (Posts.Upload upload : uploads) {
+                total += upload.file.length();
+            }
+            PostMedia.Batch batch = PostMedia.begin(total);
+            try {
+                for (int i = 0; i < uploads.size() && uploaded; i++) {
+                    Posts.Media media = post.media.get(i);
+                    media.thumb = PostMedia.thumb(uploads.get(i).file, media.isVideo());
+                    uploaded = PostMedia.upload(context, account, uploads.get(i).file, media, batch);
+                }
+            } finally {
+                PostMedia.end(batch);
             }
             post.published = now();
             post.updated = post.published;
