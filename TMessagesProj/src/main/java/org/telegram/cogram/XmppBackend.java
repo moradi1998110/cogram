@@ -147,6 +147,14 @@ final class XmppBackend implements GatewayBackend {
     private final Set<Integer> pendingDeletes = java.util.concurrent.ConcurrentHashMap.newKeySet();
     // What Telegram last received of each message's text and reactions, so changes are sent as edits.
     private final Map<Integer, String> snapshots = new HashMap<>();
+    // The chat each message found only in the engine's database is in, the latest few, read without the lock.
+    private final Map<String, Conversation> storedIn = java.util.Collections.synchronizedMap(
+            new LinkedHashMap<String, Conversation>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Conversation> eldest) {
+                    return size() > 64;
+                }
+            });
     // Each poll's votes as read from storage, changed only under this object's lock.
     private final Map<String, Polls.Record> pollRecords = new java.util.concurrent.ConcurrentHashMap<>();
     // Our anonymous polls whose counts are on their way to the room.
@@ -1551,6 +1559,11 @@ final class XmppBackend implements GatewayBackend {
         if (!tl.entities.isEmpty()) {
             update.entities = tl.entities;
             update.flags |= TLObject.FLAG_7;
+        }
+        if (tl.reply_to != null) {
+            // A reply, to a message or a story, which Telegram shows above the text.
+            update.reply_to = tl.reply_to;
+            update.flags |= TLObject.FLAG_3;
         }
         return update;
     }
@@ -3486,7 +3499,9 @@ final class XmppBackend implements GatewayBackend {
             File postFile = kept == null || post.index >= kept.media.size() ? null : PostMedia.file(context, kept.media.get(post.index));
             return postFile == null ? null : filePart(postFile, offset, limit);
         }
-        Message message = findMessage(ids.messageUuid((int) (mediaId & 0xffffffffL)));
+        // An older file, such as a story's that its chat does not show, may be only in the engine's database.
+        String uuid = ids.messageUuid((int) (mediaId & 0xffffffffL));
+        Message message = uuid == null ? null : messageWithUuid(uuid);
         if (message == null) {
             return null;
         }
@@ -4034,6 +4049,9 @@ final class XmppBackend implements GatewayBackend {
                 : ids.storiesById(userId, java.util.Collections.singletonList(storyId));
         String line = !rows.isEmpty() && announcedEverywhere(contact, Stories.FEATURE, PREFERENCE_STORIES_PEER)
                 ? Stories.replyLine(rows.get(0).story) : null;
+        if (line == null && contact != null) {
+            CogramGateway.showStoryReplyPlain();
+        }
         return sendText(userId, text, 0, line, randomId);
     }
 
@@ -4077,16 +4095,28 @@ final class XmppBackend implements GatewayBackend {
 
     private Message messageWithUuid(String uuid) {
         Message message = findMessage(uuid);
+        if (message != null || service == null) {
+            return message;
+        }
+        // The chat a message was last found in is asked first: a file is read in many parts, each asking again.
+        Conversation known = storedIn.get(uuid);
+        message = known == null ? null : storedMessage(known, uuid);
         if (message != null) {
             return message;
         }
         for (Conversation conversation : chats()) {
-            message = service.databaseBackend.getMessageWithUuidOrRemoteId(conversation, uuid);
-            if (message != null && uuid.equals(message.getUuid())) {
+            message = storedMessage(conversation, uuid);
+            if (message != null) {
+                storedIn.put(uuid, conversation);
                 return message;
             }
         }
         return null;
+    }
+
+    private Message storedMessage(Conversation conversation, String uuid) {
+        Message message = service.databaseBackend.getMessageWithUuidOrRemoteId(conversation, uuid);
+        return message != null && uuid.equals(message.getUuid()) ? message : null;
     }
 
     private long peerOf(Message message) {
@@ -5267,9 +5297,10 @@ final class XmppBackend implements GatewayBackend {
         }
         ArrayList<Conversation> recipients = new ArrayList<>();
         int[] skipped = {0};
+        String[] people = {null};
         boolean ours = request.peer instanceof TLRPC.TL_inputPeerSelf
                 || request.peer instanceof TLRPC.TL_inputPeerUser && request.peer.user_id == selfId;
-        String audience = ours ? storyAudience(request.privacy_rules, recipients, skipped) : null;
+        String audience = ours ? storyAudience(request.privacy_rules, recipients, skipped, people) : null;
         Stories.Story story = audience == null ? null : storyOf(request, audience, file, photo, attributes);
         ArrayList<Message[]> copies = new ArrayList<>();
         for (int i = 0; story != null && i < recipients.size(); i++) {
@@ -5293,7 +5324,7 @@ final class XmppBackend implements GatewayBackend {
         // Run when the first file is out, under this object's lock.
         PendingSend send = track(first[1], randomId, () -> {
             sendStoryCopies(first[1].getBody(), others);
-            return stories.sent(story.id, randomId, first[0], first[1]);
+            return stories.sent(story.id, randomId, first[0], first[1], people[0]);
         });
         whenEncryptionDecided(recipients.get(0), first[0], reason -> {
             file.delete();
@@ -5343,9 +5374,10 @@ final class XmppBackend implements GatewayBackend {
         LinkedHashMap<Conversation, List<Message>> holders = storyHolders(row);
         ArrayList<Conversation> recipients = new ArrayList<>();
         int[] skipped = {0};
+        String[] people = {row.people};
         String audience;
         if ((request.flags & TLObject.FLAG_2) != 0) {
-            audience = storyAudience(request.privacy_rules, recipients, skipped);
+            audience = storyAudience(request.privacy_rules, recipients, skipped, people);
         } else {
             audience = before.audience;
             recipients.addAll(keptHolders(holders));
@@ -5359,6 +5391,7 @@ final class XmppBackend implements GatewayBackend {
         if (story == null || !reviseStory(row, before, story, holders, recipients, false)) {
             return storyRefused();
         }
+        ids.putStoryPeople(selfId, row.story, people[0]);
         if (skipped[0] > 0) {
             CogramGateway.showStorySkipped(skipped[0]);
         }
@@ -5448,6 +5481,9 @@ final class XmppBackend implements GatewayBackend {
         ArrayList<Message[]> sends = new ArrayList<>();
         ArrayList<String> retracted = new ArrayList<>();
         ArrayList<Conversation> added = new ArrayList<>(recipients);
+        if (!resend && story == before && addsSomeone(holders, recipients)) {
+            story = Stories.next(before, row.date);
+        }
         for (Map.Entry<Conversation, List<Message>> holder : holders.entrySet()) {
             Message file = null;
             for (Message part : holder.getValue()) {
@@ -5491,12 +5527,27 @@ final class XmppBackend implements GatewayBackend {
         return true;
     }
 
+    /** Whether a story goes to someone who has no file of it now. */
+    private static boolean addsSomeone(Map<Conversation, List<Message>> holders, List<Conversation> recipients) {
+        for (Conversation conversation : recipients) {
+            boolean hasFile = false;
+            for (Message part : holders.containsKey(conversation) ? holders.get(conversation) : java.util.Collections.<Message>emptyList()) {
+                hasFile |= isMedia(part);
+            }
+            if (!hasFile) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * Who a story goes to, from Telegram's privacy rules: our contacts, less those left out, our close friends, or the
      * people chosen. Fills {@code recipients} with the chats of those who take stories and counts the others in
-     * {@code skipped}. Returns the audience, or null for one Phogram does not post to: everyone, or a chat's members.
+     * {@code skipped}, and puts who the rules named in {@code people} (see {@link Stories#people}). Returns the
+     * audience, or null for one Phogram does not post to: everyone, or a chat's members.
      */
-    private String storyAudience(List<TLRPC.InputPrivacyRule> rules, List<Conversation> recipients, int[] skipped) {
+    private String storyAudience(List<TLRPC.InputPrivacyRule> rules, List<Conversation> recipients, int[] skipped, String[] people) {
         String audience = null;
         Set<Long> chosen = new java.util.HashSet<>();
         Set<Long> excluded = new java.util.HashSet<>();
@@ -5519,6 +5570,9 @@ final class XmppBackend implements GatewayBackend {
         if (audience == null) {
             return null;
         }
+        // Kept here only, so Telegram's privacy screen shows them again; close friends are a list of their own.
+        people[0] = Stories.people(Stories.AUDIENCE_SELECTED.equals(audience) ? chosen : java.util.Collections.emptySet(),
+                Stories.AUDIENCE_CONTACTS.equals(audience) ? excluded : java.util.Collections.emptySet());
         List<Contact> candidates = new ArrayList<>();
         for (Contact contact : rosterContacts()) {
             long peerId = peerId(contact);

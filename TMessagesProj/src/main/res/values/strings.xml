@@ -11948,6 +11948,7 @@
     <string name="PhogramComments">Comments</string>
     <string name="PhogramPostUnavailable">This post wasn\'t published. A post holds 1 to 10 photos or videos, videos up to 3 minutes, files up to 100 MB.</string>
     <string name="PhogramStoryUnavailable">This story wasn\'t posted. Stories go, encrypted, to your contacts who use Phogram on all their devices. Posting to everyone isn\'t available yet.</string>
+    <string name="PhogramStoryReplyPlain">Your reply was sent as a regular message, without the story: this contact doesn\'t use Phogram on all their devices.</string>
     <string name="PhogramStorySkipped">This story didn\'t reach %1$d of your contacts: they don\'t use Phogram on all their devices yet.</string>
     <string name="PhogramBackground">Background activity</string>
     <string name="PhogramBackgroundNotifications">Notifications</string>

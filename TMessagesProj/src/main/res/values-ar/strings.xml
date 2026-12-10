@@ -1568,6 +1568,7 @@
     <string name="PhogramComments">التعليقات</string>
     <string name="PhogramPostUnavailable">لم يُنشر هذا المنشور. يحمل المنشور من صورة أو فيديو واحد إلى عشرة، والفيديو حتى 3 دقائق، والملف حتى 100 ميغابايت.</string>
     <string name="PhogramStoryUnavailable">لم تُنشر هذه القصة. تصل القصص مشفّرةً إلى جهات اتصالك التي تستخدم فوكرام على كل أجهزتها، والنشر للجميع غير متاح بعد.</string>
+    <string name="PhogramStoryReplyPlain">أُرسل ردّك رسالةً عادية دون القصة، لأن جهة الاتصال هذه لا تستخدم فوكرام على كل أجهزتها.</string>
     <string name="PhogramStorySkipped">لم تصل هذه القصة إلى %1$d من جهات اتصالك، لأنهم لا يستخدمون فوكرام على كل أجهزتهم بعد.</string>
     <string name="PhogramBackground">العمل في الخلفية</string>
     <string name="PhogramBackgroundNotifications">الإشعارات</string>

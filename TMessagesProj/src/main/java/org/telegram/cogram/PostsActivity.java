@@ -79,6 +79,8 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         content.addView(actionBar, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         storiesCell = new DialogStoriesCell(context, this, currentAccount, DialogStoriesCell.TYPE_DIALOGS);
+        // The bar draws around the action bar's menu, as over the chats.
+        storiesCell.setActionBar(actionBar);
         content.addView(storiesCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, DialogStoriesCell.HEIGHT_IN_DP));
 
         // The feed under the stories: Telegram's own channel screen, for a channel the gateway answers (see Posts).

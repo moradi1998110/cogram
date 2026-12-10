@@ -28,7 +28,7 @@ final class XmppIdMap extends SQLiteOpenHelper {
     private final Map<String, Integer> messageIds = new HashMap<>();
 
     XmppIdMap(Context context) {
-        super(context, DATABASE, null, 11);
+        super(context, DATABASE, null, 12);
     }
 
     /** Forgets every id, so the next account starts with fresh message ids and pts. */
@@ -49,6 +49,7 @@ final class XmppIdMap extends SQLiteOpenHelper {
         createCaptions(db);
         createAlbums(db);
         createStories(db);
+        addStoryColumns(db);
         createPosts(db);
         createComments(db);
     }
@@ -79,10 +80,11 @@ final class XmppIdMap extends SQLiteOpenHelper {
         if (oldVersion < 9) {
             createStories(db);
         }
-        if (oldVersion < 10) {
+        // Test builds of posts numbered them 10 and 11, before the stories' columns took 10; each step below is safe
+        // to run again, so a database from either line reaches the same tables.
+        if (oldVersion < 12) {
+            addStoryColumns(db);
             createPosts(db);
-        }
-        if (oldVersion < 11) {
             createComments(db);
         }
     }
@@ -106,6 +108,26 @@ final class XmppIdMap extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE story_reads (owner INTEGER PRIMARY KEY, max_id INTEGER NOT NULL)");
         db.execSQL("CREATE TABLE story_views (owner INTEGER NOT NULL, story TEXT NOT NULL, viewer INTEGER NOT NULL,"
                 + " date INTEGER NOT NULL, reaction TEXT NOT NULL, reacted INTEGER NOT NULL, PRIMARY KEY (owner, story, viewer))");
+    }
+
+    /**
+     * {@code people} keeps, for our own stories only, who Telegram's privacy named (see {@link Stories#people}), which
+     * never leaves this device. {@code gone} is the revision a contact's story had when it was deleted here, -1 while it
+     * is not: only a later revision of its owner, adding us back, brings it back.
+     */
+    private static void addStoryColumns(SQLiteDatabase db) {
+        Set<String> columns = new HashSet<>();
+        try (Cursor cursor = db.rawQuery("PRAGMA table_info(stories)", null)) {
+            while (cursor.moveToNext()) {
+                columns.add(cursor.getString(1));
+            }
+        }
+        if (!columns.contains("people")) {
+            db.execSQL("ALTER TABLE stories ADD COLUMN people TEXT");
+        }
+        if (!columns.contains("gone")) {
+            db.execSQL("ALTER TABLE stories ADD COLUMN gone INTEGER NOT NULL DEFAULT -1");
+        }
     }
 
     /** Someone who saw a story, from a row of {@code story_views}. */
@@ -174,10 +196,10 @@ final class XmppIdMap extends SQLiteOpenHelper {
      * private account has our request ({@code requested}).
      */
     private static void createPosts(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE posts (id INTEGER PRIMARY KEY, owner INTEGER NOT NULL, item TEXT NOT NULL,"
+        db.execSQL("CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY, owner INTEGER NOT NULL, item TEXT NOT NULL,"
                 + " published INTEGER NOT NULL, updated INTEGER NOT NULL, body TEXT NOT NULL, UNIQUE (owner, item))");
-        db.execSQL("CREATE INDEX posts_published ON posts (published)");
-        db.execSQL("CREATE TABLE follows (peer INTEGER PRIMARY KEY, requested INTEGER NOT NULL)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS posts_published ON posts (published)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS follows (peer INTEGER PRIMARY KEY, requested INTEGER NOT NULL)");
     }
 
     /**
@@ -185,7 +207,7 @@ final class XmppIdMap extends SQLiteOpenHelper {
      * with who wrote them as the server said, and Telegram's id for each in the discussion group, by its time.
      */
     private static void createComments(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE comments (id INTEGER PRIMARY KEY, owner INTEGER NOT NULL, item TEXT NOT NULL, comment TEXT NOT NULL,"
+        db.execSQL("CREATE TABLE IF NOT EXISTS comments (id INTEGER PRIMARY KEY, owner INTEGER NOT NULL, item TEXT NOT NULL, comment TEXT NOT NULL,"
                 + " author INTEGER NOT NULL, published INTEGER NOT NULL, body TEXT NOT NULL, UNIQUE (owner, item, comment))");
     }
 
@@ -423,6 +445,7 @@ final class XmppIdMap extends SQLiteOpenHelper {
         final boolean pinned;
         final String body;
         final String file;
+        final String people;
 
         StoryRow(Cursor cursor) {
             owner = cursor.getLong(0);
@@ -433,25 +456,40 @@ final class XmppIdMap extends SQLiteOpenHelper {
             pinned = cursor.getInt(5) != 0;
             body = cursor.getString(6);
             file = cursor.isNull(7) ? null : cursor.getString(7);
+            people = cursor.isNull(8) ? null : cursor.getString(8);
         }
     }
 
-    private static final String STORY_COLUMNS = "owner, story, id, date, expire, pinned, body, file";
+    private static final String STORY_COLUMNS = "owner, story, id, date, expire, pinned, body, file, people";
 
     /**
      * Records a story's marker message: the story the first time one of its markers is seen, the marker as a part of
      * it, and the file it announces. A new story takes the next id of its owner's stories, as Telegram numbers them.
      */
     synchronized void putStoryMarker(long owner, String story, int date, int expire, boolean pinned, String body,
-                                     String markerUuid, String fileRef) {
+                                     int revision, String markerUuid, String fileRef) {
         SQLiteDatabase db = getWritableDatabase();
         String[] key = {String.valueOf(owner), story};
         boolean known;
-        try (Cursor cursor = db.rawQuery("SELECT 1 FROM stories WHERE owner = ? AND story = ?", key)) {
+        int gone = -1;
+        try (Cursor cursor = db.rawQuery("SELECT gone FROM stories WHERE owner = ? AND story = ?", key)) {
             known = cursor.moveToFirst();
+            if (known) {
+                gone = cursor.getInt(0);
+            }
         }
         if (!known) {
             insertStory(db, owner, story, date, expire, pinned, body);
+        } else if (gone >= 0 && revision > gone) {
+            // Its owner added us back after taking it from us: it comes again, with the same id, as this revision.
+            ContentValues back = new ContentValues();
+            back.put("date", date);
+            back.put("expire", expire);
+            back.put("pinned", pinned ? 1 : 0);
+            back.put("body", body);
+            back.putNull("file");
+            back.put("gone", -1);
+            db.update("stories", back, "owner = ? AND story = ? AND body = ''", key);
         }
         putStoryPart(db, markerUuid, owner, story);
         ContentValues file = new ContentValues();
@@ -539,6 +577,13 @@ final class XmppIdMap extends SQLiteOpenHelper {
         return rows.isEmpty() ? null : rows.get(0);
     }
 
+    /** Keeps who Telegram's privacy named for one of our stories. */
+    synchronized void putStoryPeople(long owner, String story, String people) {
+        ContentValues values = new ContentValues();
+        values.put("people", people);
+        getWritableDatabase().update("stories", values, "owner = ? AND story = ?", new String[]{String.valueOf(owner), story});
+    }
+
     /** Replaces a story's marker with its owner's edit, unless the story was deleted. */
     synchronized void putStoryBody(long owner, String story, String body, boolean pinned) {
         ContentValues values = new ContentValues();
@@ -571,7 +616,7 @@ final class XmppIdMap extends SQLiteOpenHelper {
 
     /** The story a marker or file message belongs to, while it is not deleted, or null. */
     synchronized StoryRow storyOfPart(String uuid) {
-        List<StoryRow> rows = storyRows("SELECT s.owner, s.story, s.id, s.date, s.expire, s.pinned, s.body, s.file"
+        List<StoryRow> rows = storyRows("SELECT s.owner, s.story, s.id, s.date, s.expire, s.pinned, s.body, s.file, s.people"
                 + " FROM story_parts p JOIN stories s ON s.owner = p.owner AND s.story = p.story WHERE p.uuid = ? AND s.body != ''",
                 new String[]{uuid});
         return rows.isEmpty() ? null : rows.get(0);
@@ -594,10 +639,11 @@ final class XmppIdMap extends SQLiteOpenHelper {
      * server's archive, then finds it known and does not bring it back. Its messages stay listed as parts, so whatever
      * of them is still on the device stays out of the chat.
      */
-    synchronized void deleteStory(long owner, String story) {
+    synchronized void deleteStory(long owner, String story, int revision) {
         String[] key = {String.valueOf(owner), story};
         SQLiteDatabase db = getWritableDatabase();
         ContentValues emptied = new ContentValues();
+        emptied.put("gone", Math.max(0, revision));
         emptied.put("expire", 0);
         emptied.put("pinned", 0);
         emptied.put("body", "");
