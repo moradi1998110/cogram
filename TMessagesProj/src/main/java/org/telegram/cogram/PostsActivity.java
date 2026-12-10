@@ -16,9 +16,11 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.MediaController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
+import org.telegram.messenger.SendMessagesHelper;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
@@ -26,6 +28,8 @@ import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.ChatActivity;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
+import org.telegram.ui.Components.ChatAttachAlert;
+import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RadialProgressView;
@@ -37,6 +41,7 @@ import org.telegram.ui.ProfileActivity;
 import org.telegram.ui.Stories.DialogStoriesCell;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 
 /**
@@ -48,9 +53,12 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
 
     private static final int MENU_NEW_POST = 1;
     private static final int PAGE = 40;
-    private static final int TYPE_COMPOSER = 0;
-    private static final int TYPE_POST = 1;
-    private static final int TYPE_FOOTER = 2;
+    private static final int TYPE_STORIES = 0;
+    private static final int TYPE_COMPOSER = 1;
+    private static final int TYPE_POST = 2;
+    private static final int TYPE_FOOTER = 3;
+    // The stories and the "what's on your mind" row come before the posts.
+    private static final int HEADERS = 2;
 
     private boolean hasMainTabs;
     private DialogStoriesCell storiesCell;
@@ -59,6 +67,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     private Adapter adapter;
     // Each post is the messages of one album, oldest first, so the caption leads.
     private final ArrayList<List<MessageObject>> posts = new ArrayList<>();
+    private ChatAttachAlert attachAlert;
     private boolean loading;
     private boolean loaded;
     private boolean endReached;
@@ -102,7 +111,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                 if (id == -1) {
                     finishFragment();
                 } else if (id == MENU_NEW_POST) {
-                    openOwnPosts();
+                    openGallery();
                 }
             }
         });
@@ -118,8 +127,8 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         storiesCell.setActionBar(actionBar);
         storiesCell.setProgressToCollapse(0f, false);
         storiesCell.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
-        // Its own height has 8dp of room on top, which the chats' screen also lifts it by.
-        content.addView(storiesCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, -8, 0, 0));
+        // The stories are the list's first row: they scroll away under the title and come back at the top.
+        storiesCell.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         getMessagesController().putChat(Posts.feedChat(), false);
         listView = new RecyclerListView(context);
@@ -203,17 +212,112 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     }
 
     /**
-     * Opens our own posts channel, where Telegram's composer posts text, photos, videos and albums; the gateway
-     * publishes what it sends there (see CogramGateway#sendPost).
+     * Our own posts channel, where what we post is sent: the gateway publishes what is sent there (see
+     * CogramGateway#sendPost). Returns its dialog id.
      */
-    private void openOwnPosts() {
+    private long ownPosts() {
         long self = getUserConfig().getClientUserId();
         TLRPC.User user = getUserConfig().getCurrentUser();
         String name = user == null || user.first_name == null ? "" : user.first_name;
         getMessagesController().putChat(Posts.chat(Posts.channelOf(self), name, true), false);
-        Bundle args = new Bundle();
-        args.putLong("chat_id", Posts.channelOf(self));
-        presentFragment(new ChatActivity(args));
+        return -Posts.channelOf(self);
+    }
+
+    /** Writes a post of text alone. */
+    private void openTextPost() {
+        if (getParentActivity() == null) {
+            return;
+        }
+        EditTextBoldCursor field = new EditTextBoldCursor(getParentActivity());
+        field.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+        field.setTextColor(Theme.getColor(Theme.key_dialogTextBlack));
+        field.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint));
+        field.setHint(LocaleController.getString(R.string.PhogramWhatsOnYourMind));
+        field.setGravity(Gravity.TOP | (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT));
+        field.setMinLines(3);
+        field.setMaxLines(10);
+        field.setBackground(null);
+        field.setLineColors(Theme.getColor(Theme.key_dialogInputField), Theme.getColor(Theme.key_dialogInputFieldActivated), Theme.getColor(Theme.key_text_RedBold));
+        field.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(Posts.MAX_TEXT)});
+        FrameLayout box = new FrameLayout(getParentActivity());
+        box.addView(field, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 24, 8, 24, 0));
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+        builder.setTitle(LocaleController.getString(R.string.PhogramNewPost));
+        builder.setView(box);
+        builder.setPositiveButton(LocaleController.getString(R.string.PhogramPublish), (dialog, which) -> {
+            String text = field.getText() == null ? "" : field.getText().toString().trim();
+            if (!text.isEmpty()) {
+                getSendMessagesHelper().sendMessage(SendMessagesHelper.SendMessageParams.of(text, ownPosts()));
+            }
+        });
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        AlertDialog dialog = builder.create();
+        dialog.setOnShowListener(d -> {
+            field.requestFocus();
+            AndroidUtilities.showKeyboard(field);
+        });
+        showDialog(dialog);
+    }
+
+    /**
+     * Picks up to ten photos and videos, with a caption, from Telegram's gallery sheet (its camera and photo editor
+     * included), and posts them as one album.
+     */
+    private void openGallery() {
+        if (getParentActivity() == null) {
+            return;
+        }
+        long dialogId = ownPosts();
+        if (attachAlert == null) {
+            attachAlert = new ChatAttachAlert(getParentActivity(), this, false, false, true, getResourceProvider());
+            attachAlert.setAllowEnterCaption(true);
+            attachAlert.setMaxSelectedPhotos(Posts.MAX_MEDIA, true);
+            attachAlert.setDelegate(new ChatAttachAlert.ChatAttachViewDelegate() {
+                @Override
+                public void didPressedButton(int button, boolean arg, boolean notify, int scheduleDate, int scheduleRepeatPeriod, long effectId, boolean invertMedia, boolean forceDocument, long payStars) {
+                    if (button == 7 || button == 8) {
+                        sendPicked(dialogId);
+                    }
+                }
+
+                @Override
+                public void doOnIdle(Runnable runnable) {
+                    getNotificationCenter().doOnIdle(runnable);
+                }
+            });
+        }
+        attachAlert.setDialogId(dialogId);
+        attachAlert.init();
+        showDialog(attachAlert);
+    }
+
+    /** Sends what was picked in the gallery sheet to our posts, as Telegram sends an album to a chat. */
+    private void sendPicked(long dialogId) {
+        HashMap<Object, Object> picked = attachAlert.getPhotoLayout().getSelectedPhotos();
+        ArrayList<Object> order = attachAlert.getPhotoLayout().getSelectedPhotosOrder();
+        ArrayList<SendMessagesHelper.SendingMediaInfo> media = new ArrayList<>();
+        for (int i = 0; i < order.size() && media.size() < Posts.MAX_MEDIA; i++) {
+            Object entry = picked.get(order.get(i));
+            if (!(entry instanceof MediaController.PhotoEntry)) {
+                continue;
+            }
+            MediaController.PhotoEntry photo = (MediaController.PhotoEntry) entry;
+            SendMessagesHelper.SendingMediaInfo info = new SendMessagesHelper.SendingMediaInfo();
+            info.isVideo = photo.isVideo;
+            info.path = !photo.isVideo && photo.imagePath != null ? photo.imagePath : photo.path;
+            info.thumbPath = photo.thumbPath;
+            info.caption = photo.caption != null ? photo.caption.toString() : null;
+            info.entities = photo.entities;
+            info.masks = photo.stickers;
+            info.videoEditedInfo = photo.editedInfo;
+            media.add(info);
+            photo.reset();
+        }
+        attachAlert.dismiss(true);
+        if (!media.isEmpty()) {
+            SendMessagesHelper.prepareSendingMedia(getAccountInstance(), media, dialogId, null, null, null, null, false, true,
+                    null, true, 0, 0, 0, false, null, null, 0, false, 0, 0, null);
+        }
     }
 
     private final PostCell.Delegate cellDelegate = new PostCell.Delegate() {
@@ -337,7 +441,8 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         if (id == NotificationCenter.storiesUpdated) {
             updateStories(true);
         } else if (id == NotificationCenter.didReceiveNewMessages) {
-            if ((Long) args[0] == -Posts.FEED_ID && !(Boolean) args[2]) {
+            long dialogId = (Long) args[0];
+            if ((dialogId == -Posts.FEED_ID || dialogId == -Posts.channelOf(getUserConfig().getClientUserId())) && !(Boolean) args[2]) {
                 load(false);
             }
         } else if (id == NotificationCenter.messagesDeleted) {
@@ -366,7 +471,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         AvatarDrawable drawable = new AvatarDrawable();
         drawable.setInfo(currentAccount, self);
         avatar.setForUserOrChat(self, drawable);
-        row.addView(avatar, LayoutHelper.createFrame(40, 40, start | Gravity.CENTER_VERTICAL, 12, 0, 12, 0));
+        row.addView(avatar, frame(40, 40, start | Gravity.CENTER_VERTICAL, 12, 0, 0, 0));
         TextView field = new TextView(context);
         field.setText(LocaleController.getString(R.string.PhogramWhatsOnYourMind));
         field.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
@@ -374,30 +479,35 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         field.setGravity(Gravity.CENTER_VERTICAL | start);
         field.setPadding(AndroidUtilities.dp(14), 0, AndroidUtilities.dp(14), 0);
         field.setBackground(Theme.createRoundRectDrawable(AndroidUtilities.dp(20), Theme.getColor(Theme.key_windowBackgroundGray)));
-        row.addView(field, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 40, start | Gravity.CENTER_VERTICAL, 62, 0, 52, 0));
+        row.addView(field, frame(LayoutHelper.MATCH_PARENT, 40, start | Gravity.CENTER_VERTICAL, 62, 0, 56, 0));
         ImageView photo = new ImageView(context);
         photo.setImageResource(R.drawable.msg_photos);
         photo.setColorFilter(Theme.getColor(Theme.key_windowBackgroundWhiteGreenText));
         photo.setScaleType(ImageView.ScaleType.CENTER);
-        row.addView(photo, LayoutHelper.createFrame(40, 40, end | Gravity.CENTER_VERTICAL, 8, 0, 8, 0));
-        View.OnClickListener open = v -> openOwnPosts();
-        row.setOnClickListener(open);
-        field.setOnClickListener(open);
-        photo.setOnClickListener(open);
+        row.addView(photo, frame(40, 40, end | Gravity.CENTER_VERTICAL, 0, 0, 8, 0));
+        row.setOnClickListener(v -> openTextPost());
+        field.setOnClickListener(v -> openTextPost());
+        photo.setOnClickListener(v -> openGallery());
         row.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, AndroidUtilities.dp(64)));
         return row;
+    }
+
+    /** A frame's layout with margins from the reading side, so the same layout reads right in Arabic. */
+    private static FrameLayout.LayoutParams frame(int width, int height, int gravity, int start, int top, int end, int bottom) {
+        return LocaleController.isRTL ? LayoutHelper.createFrame(width, height, gravity, end, top, start, bottom)
+                : LayoutHelper.createFrame(width, height, gravity, start, top, end, bottom);
     }
 
     private final class Adapter extends RecyclerListView.SelectionAdapter {
 
         @Override
         public int getItemCount() {
-            return 1 + posts.size() + (endReached && !posts.isEmpty() ? 0 : 1);
+            return HEADERS + posts.size() + (endReached && !posts.isEmpty() ? 0 : 1);
         }
 
         @Override
         public int getItemViewType(int position) {
-            return position == 0 ? TYPE_COMPOSER : position <= posts.size() ? TYPE_POST : TYPE_FOOTER;
+            return position == 0 ? TYPE_STORIES : position == 1 ? TYPE_COMPOSER : position < HEADERS + posts.size() ? TYPE_POST : TYPE_FOOTER;
         }
 
         @Override
@@ -409,7 +519,15 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         public RecyclerView.ViewHolder onCreateViewHolder(ViewGroup parent, int viewType) {
             Context context = parent.getContext();
             View view;
-            if (viewType == TYPE_COMPOSER) {
+            if (viewType == TYPE_STORIES) {
+                // One bar for the whole list, never bound to another row.
+                if (storiesCell.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) storiesCell.getParent()).removeView(storiesCell);
+                }
+                RecyclerListView.Holder holder = new RecyclerListView.Holder(storiesCell);
+                holder.setIsRecyclable(false);
+                return holder;
+            } else if (viewType == TYPE_COMPOSER) {
                 view = composer(context);
             } else if (viewType == TYPE_POST) {
                 view = new PostCell(context, cellDelegate);
@@ -426,7 +544,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         @Override
         public void onBindViewHolder(RecyclerView.ViewHolder holder, int position) {
             if (holder.getItemViewType() == TYPE_POST) {
-                ((PostCell) holder.itemView).set(posts.get(position - 1));
+                ((PostCell) holder.itemView).set(posts.get(position - HEADERS));
             } else if (holder.getItemViewType() == TYPE_FOOTER) {
                 footer((FrameLayout) holder.itemView);
             }

@@ -3,6 +3,7 @@ package org.telegram.cogram;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
 
 import java.time.Instant;
@@ -134,6 +135,14 @@ final class Posts {
         chat.title = org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.PhogramComments);
         chat.megagroup = true;
         chat.photo = new TLRPC.TL_chatPhotoEmpty();
+        // Anyone may write a comment, which is text; Telegram takes a group without these rights as closed to them.
+        TLRPC.TL_chatBannedRights rights = new TLRPC.TL_chatBannedRights();
+        rights.send_media = rights.send_stickers = rights.send_gifs = rights.send_games = rights.send_inline = true;
+        rights.send_polls = rights.send_photos = rights.send_videos = rights.send_roundvideos = rights.send_audios = true;
+        rights.send_voices = rights.send_docs = rights.change_info = rights.invite_users = rights.pin_messages = true;
+        rights.manage_topics = true;
+        chat.default_banned_rights = rights;
+        chat.flags |= TLObject.FLAG_18;
         return chat;
     }
 
