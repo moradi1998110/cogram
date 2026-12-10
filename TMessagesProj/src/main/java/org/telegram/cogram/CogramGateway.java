@@ -289,6 +289,10 @@ public final class CogramGateway {
         return ENABLED && Posts.ownerOf(chatId) > 0;
     }
 
+    private static boolean isPostsFeedOrChannel(long chatId) {
+        return Posts.ownerOf(chatId) >= 0;
+    }
+
     /** Phogram's AI assistant, a bot inside the gateway; null until an account is connected. */
     private volatile AssistantBot assistant;
 
@@ -1489,6 +1493,16 @@ public final class CogramGateway {
                     empty.id = peer;
                     empty.peer = new TLRPC.TL_peerUser();
                     empty.peer.user_id = peer;
+                    empty.notify_settings = new TLRPC.TL_peerNotifySettings();
+                    result.dialogs.add(empty);
+                }
+                // The feed and people's posts channels are in no chat list; with no dialog, Telegram never asks for
+                // their posts and keeps loading. An empty one makes it ask (see XmppBackend#posts).
+                if (!found && input instanceof TLRPC.TL_inputPeerChannel && isPostsFeedOrChannel(peer)) {
+                    TLRPC.TL_dialog empty = new TLRPC.TL_dialog();
+                    empty.id = -peer;
+                    empty.peer = new TLRPC.TL_peerChannel();
+                    empty.peer.channel_id = peer;
                     empty.notify_settings = new TLRPC.TL_peerNotifySettings();
                     result.dialogs.add(empty);
                 }
