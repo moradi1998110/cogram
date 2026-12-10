@@ -231,6 +231,7 @@ public class VoIPFragment implements
     private int previousState;
     private WindowInsets lastInsets;
     private boolean wasEstablished;
+    private static final long CALL_ENDED_SHOWN_MS = 1500;
 
     float touchSlop;
 
@@ -471,6 +472,42 @@ public class VoIPFragment implements
 
     public void finish() {
         windowView.finish();
+    }
+
+    /**
+     * A call that was talking ends the way Telegram's ends when it asks for a rating: the screen says the
+     * call ended and its controls fade while the end tone plays, then it closes. No rating is asked,
+     * since XMPP calls have no server to send it to.
+     */
+    private void showCallEnded() {
+        buttonsLayout.animate().alpha(0f).setDuration(250).start();
+        if (emojiExpanded) {
+            emojiExpanded = false;
+            hideEmojiLayout.animate().alpha(0f).scaleY(0.3f).scaleX(0.3f).setDuration(250).setInterpolator(CubicBezierInterpolator.DEFAULT).setListener(new HideViewAfterAnimation(hideEmojiLayout)).start();
+            emojiLayout.animate().scaleX(1f).scaleY(1f).translationY(0).setInterpolator(CubicBezierInterpolator.DEFAULT).setDuration(250).start();
+            emojiRationalLayout.animate().alpha(0f).scaleY(0.7f).scaleX(0.7f).translationY(-AndroidUtilities.dp(120)).setListener(new HideViewAfterAnimation(hideEmojiLayout)).setDuration(250).setInterpolator(CubicBezierInterpolator.DEFAULT).start();
+        }
+        for (BackupImageView emojiView : emojiViews) {
+            emojiView.animate().alpha(0f).scaleX(0f).scaleY(0f).setInterpolator(CubicBezierInterpolator.DEFAULT).setDuration(250).start();
+        }
+        callingUserTitle.animate().alpha(0f).setDuration(70).setListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                callingUserTitle.setText(LocaleController.getString(R.string.VoipCallEnded));
+                callingUserTitle.animate().alpha(1f).setDuration(70).setListener(null).start();
+            }
+        }).start();
+        speakerPhoneIcon.animate().alpha(0f).setInterpolator(CubicBezierInterpolator.DEFAULT).setDuration(250).start();
+        statusTextView.showReconnect(false, true);
+        statusTextView.showBadConnection(false, true);
+        statusTextView.setDrawCallIcon();
+        callingUserMiniFloatingLayout.animate().alpha(0f).setDuration(250).start();
+        currentUserCameraFloatingLayout.animate().alpha(0f).setDuration(250).start();
+        if (previewDialog != null) {
+            previewDialog.dismiss(false, false);
+        }
+        notificationsLayout.animate().alpha(0f).setDuration(250).start();
+        AndroidUtilities.runOnUIThread(() -> windowView.finish(), CALL_ENDED_SHOWN_MS);
     }
 
     public static void clearInstance() {
@@ -1784,6 +1821,10 @@ public class VoIPFragment implements
             return;
         }
         lockOnScreen = false;
+        if (org.telegram.cogram.CogramGateway.ENABLED) {
+            // While it rings, only the power button turns the screen off, and that silences the ringing.
+            windowView.setKeepScreenOn(currentState == VoIPService.STATE_WAITING_INCOMING);
+        }
         boolean animated = previousState != -1;
         boolean showAcceptDeclineView = false;
         boolean showTimer = false;
@@ -1927,6 +1968,8 @@ public class VoIPFragment implements
                         previewDialog.dismiss(false, false);
                     }
                     notificationsLayout.animate().alpha(0f).setDuration(250).start();
+                } else if (org.telegram.cogram.CogramGateway.ENABLED && wasEstablished && !isFinished) {
+                    showCallEnded();
                 } else {
                     AndroidUtilities.runOnUIThread(() -> windowView.finish(), 200);
                 }
