@@ -1573,6 +1573,8 @@
     <string name="PhogramPublish">نشر</string>
     <string name="PhogramNewPostOne">منشور جديد</string>
     <string name="PhogramNewPostsCount">منشورات جديدة: %1$d</string>
+    <string name="PhogramSearchPosts">ابحث في المنشورات</string>
+    <string name="PhogramSearchEmpty">لا توجد منشورات بهذه الكلمات.</string>
     <string name="PhogramWhatsOnYourMind">بماذا تفكر؟</string>
     <string name="PhogramViewProfile">عرض الملف الشخصي</string>
     <string name="PhogramUnfollow">إلغاء المتابعة</string>

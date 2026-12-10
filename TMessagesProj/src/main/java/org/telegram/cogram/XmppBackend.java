@@ -4163,6 +4163,7 @@ final class XmppBackend implements GatewayBackend {
     private static final String PREFERENCE_WATCHED = "posts_watched";
     private static final int MAX_WATCHED = 100;
     private static final int OLDER_ROUNDS = 5;
+    private static final int SEARCH_SCAN = 2000;
     // When each person's posts were last fetched for their profile, so opening it often fetches them once.
     private final Map<Long, Long> postsFetched = new java.util.concurrent.ConcurrentHashMap<>();
     private static final long POSTS_FETCH_MS = 5 * 60 * 1000;
@@ -4773,16 +4774,51 @@ final class XmppBackend implements GatewayBackend {
     }
 
     /**
-     * The search of a posts channel's media for Telegram's grid of them: every post is pictures and videos, so a
-     * search for them is the channel's history; any other kind, or a text, finds nothing.
+     * The search of a posts channel: a text finds the posts kept here that have it (see postsText); a kind of media
+     * is Telegram's grid of them, which is the channel's history; any other kind finds nothing.
      */
     private TLRPC.TL_messages_channelMessages postsSearch(long channelId, long owner, TLRPC.TL_messages_search request) {
         TLRPC.MessagesFilter filter = request.filter;
+        if (!TextUtils.isEmpty(request.q) && (filter == null || filter instanceof TLRPC.TL_inputMessagesFilterEmpty)) {
+            return postsText(channelId, owner, request.q.trim(), request.offset_id, request.limit);
+        }
         boolean media = filter instanceof TLRPC.TL_inputMessagesFilterPhotoVideo || filter instanceof TLRPC.TL_inputMessagesFilterPhotos
                 || filter instanceof TLRPC.TL_inputMessagesFilterVideo;
         return postsPage(channelId, owner, request.offset_id, media && TextUtils.isEmpty(request.q) ? request.limit : 0,
                 message -> filter instanceof TLRPC.TL_inputMessagesFilterPhotoVideo
                         || message.media instanceof TLRPC.TL_messageMediaDocument == filter instanceof TLRPC.TL_inputMessagesFilterVideo);
+    }
+
+    /**
+     * The posts kept here whose text has this (in any case), newest first, below an id: each with all its messages.
+     * At most {@link #SEARCH_SCAN} posts are read, so a search never runs long.
+     */
+    private TLRPC.TL_messages_channelMessages postsText(long channelId, long owner, String text, int offsetId, int limit) {
+        TLRPC.TL_messages_channelMessages result = new TLRPC.TL_messages_channelMessages();
+        result.pts = postsPts(channelId);
+        String wanted = text.toLowerCase(java.util.Locale.ROOT);
+        int max = Math.max(1, Math.min(limit, 100));
+        int read = 0;
+        for (List<XmppIdMap.PostRow> page = wanted.isEmpty() ? new ArrayList<XmppIdMap.PostRow>() : ids.posts(owner, selfId, 0, 100);
+             !page.isEmpty() && result.messages.size() < max && read < SEARCH_SCAN;
+             page = ids.posts(owner, selfId, page.get(page.size() - 1).id, 100)) {
+            for (XmppIdMap.PostRow row : page) {
+                read++;
+                Posts.Post post = Posts.fromJson(row.body);
+                if (post == null || !post.text.toLowerCase(java.util.Locale.ROOT).contains(wanted)) {
+                    continue;
+                }
+                for (TLRPC.Message message : postMessages(row, channelId)) {
+                    if (offsetId == 0 || message.id < offsetId) {
+                        result.messages.add(message);
+                    }
+                }
+            }
+        }
+        result.count = result.messages.size();
+        result.chats.add(postsChat(channelId));
+        addAuthors(result.users, result.messages);
+        return result;
     }
 
     /** A page of a posts channel's messages below an id, newest first, those {@code wanted}; none for limit 0. */
