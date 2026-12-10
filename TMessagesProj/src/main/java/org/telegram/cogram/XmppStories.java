@@ -411,8 +411,8 @@ final class XmppStories {
         note(messages);
         long self = host.selfId();
         ids.putStoryPeople(self, story, people);
-        // The story is in Telegram's answer, so the sync that follows does not announce it again.
-        arrived.removeIf(waiting -> waiting.owner == self && waiting.story.equals(story));
+        // The sync that follows announces it too: Telegram may not take it from the answer alone (it adds a new story
+        // there only for someone it counts as a contact), and one it already has is only updated.
         XmppIdMap.StoryRow row = ids.story(self, story);
         if (row == null) {
             return null;
