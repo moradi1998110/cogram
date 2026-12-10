@@ -25,6 +25,7 @@ import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SendMessagesHelper;
+import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
@@ -65,8 +66,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     private static final int TYPE_COMPOSER = 1;
     private static final int TYPE_POST = 2;
     private static final int TYPE_FOOTER = 3;
-    // The stories and the "what's on your mind" row come before the posts.
-    private static final int HEADERS = 2;
+    private static final int MENU_SEARCH = 2;
 
     private boolean hasMainTabs;
     private DialogStoriesCell storiesCell;
@@ -80,12 +80,15 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     private TextView bubble;
     private static final int PULL_DP = 96;
     private static final long REFRESH_MS = 10 * 60 * 1000;
+    private static final long SEARCH_DELAY_MS = 300;
     // When the feed was last fetched from the server, for every Posts tab while the app runs.
     private static long refreshed;
     private RadialProgressView refreshView;
     private boolean refreshing;
     private ChatAttachAlert attachAlert;
     private LineProgressView uploadBar;
+    // The text searched for in the posts kept here, or null while the feed shows.
+    private String query;
     private boolean loading;
     private boolean loaded;
     private boolean endReached;
@@ -129,7 +132,26 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         if (!hasMainTabs) {
             actionBar.setBackButtonImage(R.drawable.ic_ab_back);
         }
-        actionBar.createMenu().addItem(MENU_NEW_POST, R.drawable.msg_add).setContentDescription(LocaleController.getString(R.string.PhogramNewPost));
+        org.telegram.ui.ActionBar.ActionBarMenu menu = actionBar.createMenu();
+        // The search finds posts kept here by a word of their text.
+        menu.addItem(MENU_SEARCH, R.drawable.ic_ab_search).setIsSearchField(true)
+                .setActionBarMenuItemSearchListener(new org.telegram.ui.ActionBar.ActionBarMenuItem.ActionBarMenuItemSearchListener() {
+                    @Override
+                    public void onSearchExpand() {
+                        search("");
+                    }
+
+                    @Override
+                    public void onSearchCollapse() {
+                        search(null);
+                    }
+
+                    @Override
+                    public void onTextChanged(android.widget.EditText editText) {
+                        search(editText.getText().toString());
+                    }
+                }).setSearchFieldHint(LocaleController.getString(R.string.PhogramSearchPosts));
+        menu.addItem(MENU_NEW_POST, R.drawable.msg_add).setContentDescription(LocaleController.getString(R.string.PhogramNewPost));
         actionBar.setActionBarMenuOnItemClick(new org.telegram.ui.ActionBar.ActionBar.ActionBarMenuOnItemClick() {
             @Override
             public void onItemClick(int id) {
@@ -157,9 +179,6 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         // The bar draws around the action bar's menu, as over the chats, and opens as there at their top.
         storiesCell.setActionBar(actionBar);
         storiesCell.setProgressToCollapse(0f, false);
-        storiesCell.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
-        // The stories are the list's first row: they scroll away under the title and come back at the top.
-        storiesCell.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         getMessagesController().putChat(Posts.feedChat(), false);
         listView = new RecyclerListView(context);
@@ -176,6 +195,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                 if (!waiting.isEmpty() && isAtTop()) {
                     showWaiting(false);
                 }
+                updateStoriesPosition();
                 checkPlayer();
             }
         });
@@ -191,7 +211,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                 if (action == android.view.MotionEvent.ACTION_DOWN) {
                     startY = event.getY();
                     pulled = false;
-                } else if (action == android.view.MotionEvent.ACTION_MOVE && !refreshing && !listView.canScrollVertically(-1)) {
+                } else if (action == android.view.MotionEvent.ACTION_MOVE && !refreshing && query == null && !listView.canScrollVertically(-1)) {
                     float pull = Math.max(0, event.getY() - startY);
                     pulled = pull > AndroidUtilities.dp(PULL_DP);
                     refreshView.setVisibility(pull > 0 ? View.VISIBLE : View.GONE);
@@ -209,6 +229,10 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             }
         };
         feed.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        // Over the list's first row, as over the chats: scrolled up, the stories shrink into the title.
+        feed.addView(storiesCell, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP));
+        feed.setClipChildren(false);
+        content.setClipChildren(false);
         bubble = new TextView(context);
         bubble.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
         bubble.setTypeface(AndroidUtilities.bold());
@@ -235,6 +259,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
 
         fragmentView = content;
         updateStories(false);
+        listView.post(this::updateStoriesPosition);
         return fragmentView;
     }
 
@@ -374,13 +399,26 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         }
         loading = true;
         int asked = ++generation;
-        TLRPC.TL_messages_getHistory request = new TLRPC.TL_messages_getHistory();
-        request.peer = getMessagesController().getInputPeer(-Posts.FEED_ID);
-        request.offset_id = more ? oldestId() : 0;
-        request.limit = PAGE;
-        if (refresh) {
-            request.hash = Posts.REFRESH;
+        TLObject request;
+        if (query != null) {
+            TLRPC.TL_messages_search search = new TLRPC.TL_messages_search();
+            search.peer = getMessagesController().getInputPeer(-Posts.FEED_ID);
+            search.q = query;
+            search.filter = new TLRPC.TL_inputMessagesFilterEmpty();
+            search.offset_id = more ? oldestId() : 0;
+            search.limit = PAGE;
+            request = search;
+        } else {
+            TLRPC.TL_messages_getHistory history = new TLRPC.TL_messages_getHistory();
+            history.peer = getMessagesController().getInputPeer(-Posts.FEED_ID);
+            history.offset_id = more ? oldestId() : 0;
+            history.limit = PAGE;
+            if (refresh) {
+                history.hash = Posts.REFRESH;
+            }
+            request = history;
         }
+        boolean searching = query != null;
         getConnectionsManager().sendRequest(request, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
             if (asked != generation) {
                 // A newer load took its place; what this refresh fetched is kept here and shows with that load.
@@ -407,12 +445,14 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                 int before = posts.size();
                 group(page.messages, posts);
                 // The last post may have gone on with this page (an album), then the new ones, then the end.
-                adapter.notifyItemChanged(HEADERS + before - 1);
-                adapter.notifyItemRangeInserted(HEADERS + before, posts.size() - before);
+                adapter.notifyItemChanged(headers() + before - 1);
+                adapter.notifyItemRangeInserted(headers() + before, posts.size() - before);
                 if (endReached) {
-                    adapter.notifyItemRemoved(HEADERS + posts.size());
+                    adapter.notifyItemRemoved(headers() + posts.size());
                 }
-            } else if (first || posts.isEmpty()) {
+            } else if (first || posts.isEmpty() || searching) {
+                posts.clear();
+                waiting.clear();
                 endReached = page.messages.isEmpty();
                 group(page.messages, posts);
                 adapter.notifyDataSetChanged();
@@ -420,11 +460,39 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                 merge(group(page.messages, new ArrayList<>()));
             }
             // Shown at once from what is kept; then fetched from the server, now and then.
-            if (!more && !refresh && System.currentTimeMillis() - refreshed > REFRESH_MS) {
+            if (!more && !refresh && !searching && System.currentTimeMillis() - refreshed > REFRESH_MS) {
                 refresh();
             }
         }));
     }
+
+    /**
+     * Shows the posts kept here whose text has these words (empty: none yet), or the feed again (null). A search is
+     * asked once typing pauses.
+     */
+    private void search(String text) {
+        String wanted = text == null ? null : text.trim();
+        if (wanted == null ? query == null : wanted.equals(query)) {
+            return;
+        }
+        stopPlayer();
+        query = wanted;
+        posts.clear();
+        waiting.clear();
+        endReached = wanted != null && wanted.isEmpty();
+        loaded = wanted != null;
+        updateBubble();
+        updateStoriesPosition();
+        adapter.notifyDataSetChanged();
+        AndroidUtilities.cancelRunOnUIThread(searchLater);
+        if (wanted == null) {
+            load(false);
+        } else if (!wanted.isEmpty()) {
+            AndroidUtilities.runOnUIThread(searchLater, SEARCH_DELAY_MS);
+        }
+    }
+
+    private final Runnable searchLater = () -> load(false);
 
     /** Fetches the feed from the server again, with the spinner at its top, and merges what is new (see merge). */
     private void refresh() {
@@ -465,7 +533,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             int at = indexOf(post.get(0).getId());
             if (at >= 0) {
                 posts.set(at, post);
-                adapter.notifyItemChanged(HEADERS + at);
+                adapter.notifyItemChanged(headers() + at);
             } else if (post.get(0).getId() > newest) {
                 newer.add(post);
                 ours |= post.get(0).getFromChatId() == getUserConfig().getClientUserId();
@@ -489,16 +557,21 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         return -1;
     }
 
+    /** The rows before the posts: the room of the stories and the "what's on your mind" row; none while searching. */
+    private int headers() {
+        return query == null ? 2 : 0;
+    }
+
     /** Whether the top of the feed is in view, where new posts may go in at once. */
     private boolean isAtTop() {
-        return layoutManager.findFirstVisibleItemPosition() <= HEADERS;
+        return layoutManager.findFirstVisibleItemPosition() <= headers();
     }
 
     /** Puts the posts waiting under the bubble on top of the feed, and goes up to them when asked. */
     private void showWaiting(boolean scroll) {
         if (!waiting.isEmpty()) {
             posts.addAll(0, waiting);
-            adapter.notifyItemRangeInserted(HEADERS, waiting.size());
+            adapter.notifyItemRangeInserted(headers(), waiting.size());
             waiting.clear();
         }
         updateBubble();
@@ -537,7 +610,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         refreshing = on;
         // An empty feed shows placeholder cards while it is fetched, or what it is for once it was (see footer).
         if (posts.isEmpty() && adapter != null) {
-            adapter.notifyItemChanged(HEADERS);
+            adapter.notifyItemChanged(headers());
         }
         if (refreshView != null) {
             refreshView.setVisibility(on ? View.VISIBLE : View.GONE);
@@ -552,7 +625,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             for (MessageObject message : posts.get(i)) {
                 if (messageIds.contains(message.getId())) {
                     posts.remove(i);
-                    adapter.notifyItemRemoved(HEADERS + i);
+                    adapter.notifyItemRemoved(headers() + i);
                     break;
                 }
             }
@@ -851,9 +924,27 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         for (int i = posts.size() - 1; i >= 0; i--) {
             if (posts.get(i).get(0).getFromChatId() == userId) {
                 posts.remove(i);
-                adapter.notifyItemRemoved(HEADERS + i);
+                adapter.notifyItemRemoved(headers() + i);
             }
         }
+    }
+
+    /**
+     * Places the stories over their room in the list, as the chats do: in full at the top, and shrunk into the
+     * title as the room scrolls away.
+     */
+    private void updateStoriesPosition() {
+        if (storiesCell == null || listView == null) {
+            return;
+        }
+        storiesCell.setVisibility(query == null ? View.VISIBLE : View.GONE);
+        int room = AndroidUtilities.dp(DialogStoriesCell.HEIGHT_IN_DP);
+        View first = layoutManager.findViewByPosition(0);
+        int scrolled = query != null ? room : first != null ? Math.max(0, Math.min(room, -first.getTop()))
+                : layoutManager.findFirstVisibleItemPosition() > 0 ? room : 0;
+        // The bar has 8dp of room on its top, which the chats lift it by too.
+        storiesCell.setTranslationY(-scrolled - AndroidUtilities.dp(8));
+        storiesCell.setProgressToCollapse(scrolled / (float) room);
     }
 
     private void updateStories(boolean animated) {
@@ -938,12 +1029,15 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
 
         @Override
         public int getItemCount() {
-            return HEADERS + posts.size() + (endReached && !posts.isEmpty() ? 0 : 1);
+            return headers() + posts.size() + (endReached && !posts.isEmpty() ? 0 : 1);
         }
 
         @Override
         public int getItemViewType(int position) {
-            return position == 0 ? TYPE_STORIES : position == 1 ? TYPE_COMPOSER : position < HEADERS + posts.size() ? TYPE_POST : TYPE_FOOTER;
+            if (position < headers()) {
+                return position == 0 ? TYPE_STORIES : TYPE_COMPOSER;
+            }
+            return position < headers() + posts.size() ? TYPE_POST : TYPE_FOOTER;
         }
 
         @Override
@@ -956,13 +1050,10 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             Context context = parent.getContext();
             View view;
             if (viewType == TYPE_STORIES) {
-                // One bar for the whole list, never bound to another row.
-                if (storiesCell.getParent() instanceof ViewGroup) {
-                    ((ViewGroup) storiesCell.getParent()).removeView(storiesCell);
-                }
-                RecyclerListView.Holder holder = new RecyclerListView.Holder(storiesCell);
-                holder.setIsRecyclable(false);
-                return holder;
+                // The room the stories are drawn over (see updateStoriesPosition).
+                view = new View(context);
+                view.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+                view.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, AndroidUtilities.dp(DialogStoriesCell.HEIGHT_IN_DP)));
             } else if (viewType == TYPE_COMPOSER) {
                 view = composer(context);
             } else if (viewType == TYPE_POST) {
@@ -981,7 +1072,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         public void onBindViewHolder(RecyclerView.ViewHolder holder, int position) {
             if (holder.getItemViewType() == TYPE_POST) {
                 // A cell shown again for another post no longer plays what it played.
-                List<MessageObject> post = posts.get(position - HEADERS);
+                List<MessageObject> post = posts.get(position - headers());
                 if (holder.itemView == playingCell && (playing == null || post.get(0).getId() != playing.getId())) {
                     stopPlayer();
                 }
@@ -996,6 +1087,9 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         private void footer(FrameLayout footer) {
             footer.removeAllViews();
             Context context = footer.getContext();
+            if (query != null && query.isEmpty()) {
+                return;
+            }
             if (posts.isEmpty() && (!loaded || refreshing)) {
                 // Placeholder cards, as Telegram shows while a list loads.
                 FlickerLoadingView placeholder = new FlickerLoadingView(context);
@@ -1004,7 +1098,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                 footer.addView(placeholder, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 240, Gravity.TOP));
             } else if (posts.isEmpty()) {
                 TextView empty = new TextView(context);
-                empty.setText(LocaleController.getString(R.string.PhogramFeedEmpty));
+                empty.setText(LocaleController.getString(query != null ? R.string.PhogramSearchEmpty : R.string.PhogramFeedEmpty));
                 empty.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
                 empty.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
                 empty.setGravity(Gravity.CENTER);

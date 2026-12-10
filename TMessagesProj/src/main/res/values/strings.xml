@@ -11950,6 +11950,8 @@
     <string name="PhogramPublish">Post</string>
     <string name="PhogramNewPostOne">1 new post</string>
     <string name="PhogramNewPostsCount">%1$d new posts</string>
+    <string name="PhogramSearchPosts">Search posts</string>
+    <string name="PhogramSearchEmpty">No posts with these words.</string>
     <string name="PhogramWhatsOnYourMind">What\'s on your mind?</string>
     <string name="PhogramViewProfile">View profile</string>
     <string name="PhogramUnfollow">Unfollow</string>
