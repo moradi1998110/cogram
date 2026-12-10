@@ -59,6 +59,10 @@ final class Posts {
     private static final int MAX_ENTITIES = 100;
     private static final int MAX_URL = 2048;
     private static final int MAX_SIDE = 10000;
+    // A picture's or video's preview: a small JPEG, shown blurred while the file comes.
+    static final int MAX_THUMB_BYTES = 4096;
+    // The kind Telegram is given the preview as, apart from the sizes of the file itself.
+    static final String THUMB_TYPE = "c";
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9_-]{8,64}");
     // An aesgcm link's key: a 12 or 16 byte nonce and a 32 byte key, in hex.
     private static final Pattern AESGCM_KEY = Pattern.compile("[0-9a-fA-F]{88}|[0-9a-fA-F]{96}");
@@ -75,6 +79,8 @@ final class Posts {
         int width;
         int height;
         int durationMs;
+        // A small JPEG of it, or null.
+        byte[] thumb;
 
         boolean isVideo() {
             return mime.startsWith("video/");
@@ -244,6 +250,20 @@ final class Posts {
         return post.media.isEmpty() && post.text.trim().isEmpty() ? null : post;
     }
 
+    /** A preview from its text: a small JPEG, or null for anything else, which leaves the post without it. */
+    private static byte[] thumb(String base64) {
+        if (base64 == null || base64.isEmpty() || base64.length() > MAX_THUMB_BYTES * 4 / 3 + 4) {
+            return null;
+        }
+        try {
+            byte[] bytes = android.util.Base64.decode(base64, android.util.Base64.NO_WRAP);
+            boolean jpeg = bytes.length > 3 && bytes[0] == (byte) 0xFF && bytes[1] == (byte) 0xD8 && bytes[2] == (byte) 0xFF;
+            return jpeg && bytes.length <= MAX_THUMB_BYTES ? bytes : null;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
     private static Media media(Element link, Element size) {
         Media media = new Media();
         media.url = link.getAttribute("href");
@@ -255,6 +275,7 @@ final class Posts {
         media.width = number(size.getAttribute("w"));
         media.height = number(size.getAttribute("h"));
         media.durationMs = media.isVideo() ? number(size.getAttribute("d")) : 0;
+        media.thumb = thumb(size.getAttribute("t"));
         if (media.width < 1 || media.width > MAX_SIDE || media.height < 1 || media.height > MAX_SIDE
                 || media.durationMs < 0 || media.durationMs > MAX_VIDEO_MS) {
             return null;
@@ -286,6 +307,9 @@ final class Posts {
             if (media.isVideo()) {
                 size.setAttribute("d", media.durationMs);
             }
+            if (media.thumb != null) {
+                size.setAttribute("t", android.util.Base64.encodeToString(media.thumb, android.util.Base64.NO_WRAP));
+            }
         }
         for (TLRPC.MessageEntity entity : post.entities) {
             String type = Stories.entityType(entity);
@@ -316,7 +340,8 @@ final class Posts {
             JSONArray media = new JSONArray();
             for (Media item : post.media) {
                 media.put(new JSONObject().put("url", item.url).put("m", item.mime).put("s", item.size)
-                        .put("w", item.width).put("h", item.height).put("d", item.durationMs));
+                        .put("w", item.width).put("h", item.height).put("d", item.durationMs)
+                        .put("t", item.thumb == null ? "" : android.util.Base64.encodeToString(item.thumb, android.util.Base64.NO_WRAP)));
             }
             json.put("m", media);
             JSONArray entities = new JSONArray();
@@ -354,6 +379,7 @@ final class Posts {
                 one.width = item.optInt("w", 0);
                 one.height = item.optInt("h", 0);
                 one.durationMs = item.optInt("d", 0);
+                one.thumb = thumb(item.optString("t", ""));
                 post.media.add(one);
             }
             JSONArray entities = json.optJSONArray("e");
