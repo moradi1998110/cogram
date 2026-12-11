@@ -134,7 +134,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         }
         org.telegram.ui.ActionBar.ActionBarMenu menu = actionBar.createMenu();
         // The search finds posts kept here by a word of their text.
-        menu.addItem(MENU_SEARCH, R.drawable.ic_ab_search).setIsSearchField(true)
+        org.telegram.ui.ActionBar.ActionBarMenuItem searchItem = menu.addItem(MENU_SEARCH, R.drawable.outline_header_search).setIsSearchField(true)
                 .setActionBarMenuItemSearchListener(new org.telegram.ui.ActionBar.ActionBarMenuItem.ActionBarMenuItemSearchListener() {
                     @Override
                     public void onSearchExpand() {
@@ -150,7 +150,8 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                     public void onTextChanged(android.widget.EditText editText) {
                         search(editText.getText().toString());
                     }
-                }).setSearchFieldHint(LocaleController.getString(R.string.PhogramSearchPosts));
+                });
+        searchItem.setSearchFieldHint(LocaleController.getString(R.string.PhogramSearchPosts));
         menu.addItem(MENU_NEW_POST, R.drawable.msg_add).setContentDescription(LocaleController.getString(R.string.PhogramNewPost));
         actionBar.setActionBarMenuOnItemClick(new org.telegram.ui.ActionBar.ActionBar.ActionBarMenuOnItemClick() {
             @Override
