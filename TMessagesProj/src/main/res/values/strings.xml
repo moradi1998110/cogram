@@ -11961,7 +11961,7 @@
     <string name="PhogramPrivateAccount">Private account</string>
     <string name="PhogramPrivateAccountInfo">When your account is private, only people you approve see your posts. Your mutual contacts are approved by themselves, and your followers stay.</string>
     <string name="PhogramFollowContacts">Follow contacts</string>
-    <string name="PhogramFollowContactsInfo">You and your mutual contacts follow each other's posts. Someone you unfollow is not followed again.</string>
+    <string name="PhogramFollowContactsInfo">You and your mutual contacts see the posts of one another. Someone you unfollow is not followed again.</string>
     <string name="PhogramFollowRequests">Follow requests</string>
     <string name="PhogramFollowers">Followers</string>
     <string name="PhogramFollowing">Following</string>
