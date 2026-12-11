@@ -62,6 +62,8 @@ final class PostMedia {
     private static final int IV_BYTES = 12;
     private static final long UPLOAD_MINUTES = 10;
     private static final int UPLOAD_TIMEOUT_SECONDS = 60;
+    // A server may answer a while after the whole file reached it, while it stores it.
+    private static final int ANSWER_TIMEOUT_SECONDS = 180;
     private static final int UPLOAD_TRIES = 3;
     private static final long RETRY_MS = 5_000;
     private static final String OCTET_STREAM = "application/octet-stream";
@@ -323,14 +325,15 @@ final class PostMedia {
         OkHttpClient client = HttpConnectionManager.okHttpClient(context).newBuilder()
                 .connectTimeout(UPLOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .writeTimeout(UPLOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .readTimeout(UPLOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .readTimeout(ANSWER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .build();
         for (int attempt = 1; ; attempt++) {
             AtomicLong written = new AtomicLong();
+            HttpUploadManager.Slot slot = null;
             try {
                 // From the connection of now, which may have been made again since the last try.
                 HttpUploadManager uploads = account.getXmppConnection().getManager(HttpUploadManager.class);
-                HttpUploadManager.Slot slot = uploads.request(encrypted, OCTET_STREAM, encrypted.length()).get(UPLOAD_MINUTES, TimeUnit.MINUTES);
+                slot = uploads.request(encrypted, OCTET_STREAM, encrypted.length()).get(UPLOAD_MINUTES, TimeUnit.MINUTES);
                 Request request = new Request.Builder().url(slot.put).put(counted(encrypted, batch, written)).headers(slot.headers).build();
                 try (Response response = client.newCall(request).execute()) {
                     if (response.code() >= 500) {
@@ -341,13 +344,29 @@ final class PostMedia {
                 }
                 return slot.get;
             } catch (IOException | java.util.concurrent.TimeoutException | java.util.concurrent.ExecutionException e) {
+                boolean whole = slot != null && written.get() == encrypted.length();
+                if (attempt < UPLOAD_TRIES) {
+                    FileLog.e("cogram: post media upload interrupted (" + (whole ? "unanswered" : "unsent") + "): " + e);
+                    Thread.sleep(RETRY_MS * attempt);
+                }
+                // Sent whole but not answered: the server may have kept it all the same, which is asked before sending it again.
+                if (whole && isStored(client, slot.get, encrypted.length())) {
+                    return slot.get;
+                }
                 batch.undo(written.get());
                 if (attempt >= UPLOAD_TRIES) {
                     throw e;
                 }
-                FileLog.e("cogram: post media upload interrupted, trying again: " + e);
-                Thread.sleep(RETRY_MS * attempt);
             }
+        }
+    }
+
+    /** Whether the server keeps a file of this size at this link. */
+    private static boolean isStored(OkHttpClient client, HttpUrl url, long size) {
+        try (Response response = client.newCall(new Request.Builder().url(url).head().build()).execute()) {
+            return response.isSuccessful() && String.valueOf(size).equals(response.header("Content-Length"));
+        } catch (IOException e) {
+            return false;
         }
     }
 

@@ -194,6 +194,10 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         listView.setLayoutManager(layoutManager);
         listView.setVerticalScrollBarEnabled(false);
         listView.setAdapter(adapter = new Adapter());
+        // A post that changed is shown again in its own row, so the video playing in it stays on screen.
+        if (listView.getItemAnimator() instanceof androidx.recyclerview.widget.SimpleItemAnimator) {
+            ((androidx.recyclerview.widget.SimpleItemAnimator) listView.getItemAnimator()).setSupportsChangeAnimations(false);
+        }
         listView.setOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrolled(RecyclerView recyclerView, int dx, int dy) {
@@ -236,6 +240,9 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                 return super.dispatchTouchEvent(event);
             }
         };
+        // Under the tabs too, as the chats are, where it fades out behind them.
+        listView.setPadding(0, 0, 0, bottom);
+        listView.setClipToPadding(false);
         feed.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
         // Over the list's first row, as over the chats: scrolled up, the stories shrink into the title.
         feed.addView(storiesCell, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP));
@@ -266,7 +273,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         refreshView.setElevation(AndroidUtilities.dp(3));
         refreshView.setVisibility(View.GONE);
         feed.addView(refreshView, LayoutHelper.createFrame(40, 40, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, 12, 0, 0));
-        content.addView(feed, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f, 0, 0, 0, bottom));
+        content.addView(feed, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f));
 
         fragmentView = content;
         updateStories(false);
@@ -325,8 +332,8 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                 continue;
             }
             int top = Math.max(child.getTop(), 0);
-            int bottom = Math.min(child.getBottom(), listView.getHeight());
-            float shown = (bottom - top) / (float) Math.min(child.getHeight(), listView.getHeight());
+            int bottom = Math.min(child.getBottom(), listView.getHeight() - listView.getPaddingBottom());
+            float shown = (bottom - top) / (float) Math.min(child.getHeight(), listView.getHeight() - listView.getPaddingBottom());
             if (shown >= bestShown) {
                 bestShown = shown;
                 best = (PostCell) child;
@@ -558,8 +565,10 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         for (List<MessageObject> post : page) {
             int at = indexOf(post.get(0).getId());
             if (at >= 0) {
-                posts.set(at, post);
-                adapter.notifyItemChanged(headers() + at);
+                if (!sameAs(posts.get(at), post)) {
+                    posts.set(at, post);
+                    adapter.notifyItemChanged(headers() + at);
+                }
             } else if (post.get(0).getId() > newest) {
                 newer.add(post);
                 ours |= post.get(0).getFromChatId() == getUserConfig().getClientUserId();
@@ -572,6 +581,23 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         } else {
             updateBubble();
         }
+        listView.post(this::checkPlayer);
+    }
+
+    /** Whether a post fetched again shows as it is shown: its messages, text and comments count. */
+    private static boolean sameAs(List<MessageObject> shown, List<MessageObject> fetched) {
+        if (shown.size() != fetched.size()) {
+            return false;
+        }
+        for (int i = 0; i < shown.size(); i++) {
+            TLRPC.Message a = shown.get(i).messageOwner;
+            TLRPC.Message b = fetched.get(i).messageOwner;
+            if (a.id != b.id || a.edit_date != b.edit_date || !android.text.TextUtils.equals(a.message, b.message)
+                    || (a.replies == null ? -1 : a.replies.replies) != (b.replies == null ? -1 : b.replies.replies)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private int indexOf(int postId) {
@@ -1017,6 +1043,10 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         // The bar has 8dp of room on its top, which the chats lift it by too.
         storiesCell.setTranslationY(-scrolled - AndroidUtilities.dp(8));
         storiesCell.setProgressToCollapse(scrolled / (float) room);
+        // The title gives way to the shrunk stories, which tell their own, as over the chats.
+        if (actionBar.getTitleTextView() != null) {
+            actionBar.getTitleTextView().setAlpha(1f - scrolled / (float) room);
+        }
     }
 
     private void updateStories(boolean animated) {

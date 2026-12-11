@@ -289,6 +289,11 @@ public final class CogramGateway {
         return ENABLED && AssistantBot.isAssistant(dialogId);
     }
 
+    /** The feed, a person's posts or the posts' comments: chats the Posts tab shows, not the chat list. */
+    public static boolean isPostsDialog(long dialogId) {
+        return ENABLED && dialogId < 0 && (Posts.ownerOf(-dialogId) >= 0 || -dialogId == Posts.DISCUSSION_ID);
+    }
+
     /** Someone's posts channel (see Posts), which their profile shows even before we follow them. */
     public static boolean isPostsChannel(long chatId) {
         return ENABLED && Posts.ownerOf(chatId) > 0;
