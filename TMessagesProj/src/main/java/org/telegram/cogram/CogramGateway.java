@@ -143,6 +143,8 @@ public final class CogramGateway {
     private final int account;
     private final DispatchQueue queue = new DispatchQueue("cogramGateway");
     private final DispatchQueue mediaQueue = new DispatchQueue("cogramGatewayMedia");
+    // A post's file is served as it downloads, each part waiting for its bytes, so each request has a thread.
+    private static final java.util.concurrent.ExecutorService POST_MEDIA = java.util.concurrent.Executors.newCachedThreadPool();
     private final UploadParts uploads = new UploadParts();
     private volatile GatewayBackend backend;
 
@@ -196,6 +198,9 @@ public final class CogramGateway {
                 Utilities.stageQueue.postRunnable(() -> {
                     AccountInstance instance = AccountInstance.getInstance(account);
                     instance.getMessagesController().putUsers(new ArrayList<>(updates.users), false);
+                    for (TLRPC.Update update : updates.updates) {
+                        startPostsPts(instance.getMessagesController(), update);
+                    }
                     instance.getMessagesController().processUpdates(updates, false);
                 });
             }
@@ -284,6 +289,41 @@ public final class CogramGateway {
         return ENABLED && AssistantBot.isAssistant(dialogId);
     }
 
+    /** The feed, a person's posts or the posts' comments: chats the Posts tab shows, not the chat list. */
+    public static boolean isPostsDialog(long dialogId) {
+        return ENABLED && dialogId < 0 && (Posts.ownerOf(-dialogId) >= 0 || -dialogId == Posts.DISCUSSION_ID);
+    }
+
+    /** Someone's posts channel (see Posts), which their profile shows even before we follow them. */
+    public static boolean isPostsChannel(long chatId) {
+        return ENABLED && Posts.ownerOf(chatId) > 0;
+    }
+
+    /**
+     * Telegram learns a channel's pts from loadMessages, which the Posts tab and the comments do not go through, and
+     * drops the updates of a channel whose pts it does not know: their first live update starts it.
+     */
+    private static void startPostsPts(org.telegram.messenger.MessagesController controller, TLRPC.Update update) {
+        long channelId = 0;
+        int before = 0;
+        if (update instanceof TL_update.TL_updateNewChannelMessage) {
+            TL_update.TL_updateNewChannelMessage added = (TL_update.TL_updateNewChannelMessage) update;
+            channelId = added.message == null || added.message.peer_id == null ? 0 : added.message.peer_id.channel_id;
+            before = added.pts - added.pts_count;
+        } else if (update instanceof TL_update.TL_updateDeleteChannelMessages) {
+            TL_update.TL_updateDeleteChannelMessages gone = (TL_update.TL_updateDeleteChannelMessages) update;
+            channelId = gone.channel_id;
+            before = gone.pts - gone.pts_count;
+        }
+        if (channelId != 0 && before > 0 && (channelId == Posts.DISCUSSION_ID || isPostsFeedOrChannel(channelId))) {
+            controller.startChannelPts(channelId, before);
+        }
+    }
+
+    private static boolean isPostsFeedOrChannel(long chatId) {
+        return Posts.ownerOf(chatId) >= 0;
+    }
+
     /** Phogram's AI assistant, a bot inside the gateway; null until an account is connected. */
     private volatile AssistantBot assistant;
 
@@ -367,11 +407,12 @@ public final class CogramGateway {
             return;
         }
         // A file may first have to be fetched, which must not hold up every other request.
-        DispatchQueue target = isMediaRequest(request) ? mediaQueue : queue;
+        java.util.function.Consumer<Runnable> target = isPostMediaRequest(request) ? POST_MEDIA::execute
+                : isMediaRequest(request) ? mediaQueue::postRunnable : queue::postRunnable;
         final long received = System.currentTimeMillis();
         current.whenReady(() -> {
             final long ready = System.currentTimeMillis();
-            target.postRunnable(() -> {
+            target.accept(() -> {
             final long started = System.currentTimeMillis();
             TLObject response;
             try {
@@ -526,9 +567,14 @@ public final class CogramGateway {
                 return backend.sendComment(thread, send.message, send.random_id);
             }
             if (isPostsPeer(send.peer)) {
-                // A post is pictures or videos with a caption; text alone is not one.
-                showPostUnavailable();
-                throw new GatewayError(ERROR_POST_UNAVAILABLE);
+                // A post of text alone.
+                TLObject sent = send.message == null || send.message.trim().isEmpty() ? null
+                        : backend.publishPost(new ArrayList<>(), send.message, send.entities, send.random_id);
+                if (sent == null) {
+                    showPostUnavailable();
+                    throw new GatewayError(ERROR_POST_UNAVAILABLE);
+                }
+                return sent;
             }
             if (send.reply_to instanceof TLRPC.TL_inputReplyToStory && send.reply_to.peer != null
                     && peerId(send.reply_to.peer) == peerId(send.peer)) {
@@ -1012,6 +1058,10 @@ public final class CogramGateway {
         return privacyRules(request.key);
     }
 
+    private static boolean isPostMediaRequest(TLObject request) {
+        return isMediaRequest(request) && XmppBackend.isPostMediaId(((TLRPC.TL_upload_getFile) request).location.id);
+    }
+
     private static boolean isMediaRequest(TLObject request) {
         if (!(request instanceof TLRPC.TL_upload_getFile)) {
             return false;
@@ -1104,7 +1154,7 @@ public final class CogramGateway {
 
     /** Publishes a post, or tells the user why it was not. */
     private TLObject sendPost(List<Posts.Upload> files, String caption, List<TLRPC.MessageEntity> entities) {
-        TLObject sent = files.isEmpty() ? null : backend.publishPost(files, caption, entities);
+        TLObject sent = files.isEmpty() ? null : backend.publishPost(files, caption, entities, 0);
         if (sent == null) {
             showPostUnavailable();
             throw new GatewayError(ERROR_POST_UNAVAILABLE);
@@ -1114,9 +1164,17 @@ public final class CogramGateway {
 
     /** Tells the user a post was not published, and what a post may hold. */
     static void showPostUnavailable() {
+        showPostBulletin(org.telegram.messenger.R.string.PhogramPostUnavailable);
+    }
+
+    /** Tells the user a post could not be sent, which is sent again from our posts once the network is back. */
+    static void showPostNotSent() {
+        showPostBulletin(org.telegram.messenger.R.string.PhogramPostNotSent);
+    }
+
+    static void showPostBulletin(int text) {
         org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> org.telegram.ui.Components.BulletinFactory.global()
-                .createSimpleBulletin(org.telegram.messenger.R.raw.info,
-                        org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.PhogramPostUnavailable))
+                .createSimpleBulletin(org.telegram.messenger.R.raw.info, org.telegram.messenger.LocaleController.getString(text))
                 .show());
     }
 
@@ -1484,6 +1542,16 @@ public final class CogramGateway {
                     empty.id = peer;
                     empty.peer = new TLRPC.TL_peerUser();
                     empty.peer.user_id = peer;
+                    empty.notify_settings = new TLRPC.TL_peerNotifySettings();
+                    result.dialogs.add(empty);
+                }
+                // The feed and people's posts channels are in no chat list; with no dialog, Telegram never asks for
+                // their posts and keeps loading. An empty one makes it ask (see XmppBackend#posts).
+                if (!found && input instanceof TLRPC.TL_inputPeerChannel && isPostsFeedOrChannel(peer)) {
+                    TLRPC.TL_dialog empty = new TLRPC.TL_dialog();
+                    empty.id = -peer;
+                    empty.peer = new TLRPC.TL_peerChannel();
+                    empty.peer.channel_id = peer;
                     empty.notify_settings = new TLRPC.TL_peerNotifySettings();
                     result.dialogs.add(empty);
                 }
