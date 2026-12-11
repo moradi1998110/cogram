@@ -100,16 +100,20 @@ final class XmppPosts {
         if (node != null && node.startsWith(Posts.COMMENTS_PREFIX)) {
             // Only from the server's own PubSub service, where comments are.
             if (!from.equals(pubsubService())) {
+                FileLog.d("cogram: comments event ignored: not from the pubsub service");
                 return;
             }
             changed = readComments(node.substring(Posts.COMMENTS_PREFIX.length()), items);
+            FileLog.d("cogram: comments event, " + items.getChildren().size() + " items, taken: " + changed);
         } else if (Posts.NODE.equals(node)) {
             long owner = host.peerId(from.toString());
             Boolean requested = ids.follows().get(owner);
             if (!self && (requested == null || requested)) {
+                FileLog.d("cogram: posts event ignored: not followed");
                 return;
             }
             changed = readItems(self ? host.selfId() : owner, items, PUBSUB_EVENT);
+            FileLog.d("cogram: posts event, " + items.getChildren().size() + " items, taken: " + changed);
         } else if (FOLLOWING_NODE.equals(node) && self) {
             changed = readFollowing(items, PUBSUB_EVENT, false);
         } else {
@@ -520,6 +524,10 @@ final class XmppPosts {
                 Jid publisher = Jid.ofOrInvalid(child.getAttribute("publisher"));
                 Posts.Comment comment = Posts.parseComment(id, child.findChild("entry", Posts.ATOM), now);
                 if (comment == null || publisher instanceof Jid.Invalid || ids.comment(row.owner, post, comment.id) != null) {
+                    if (publisher instanceof Jid.Invalid) {
+                        // The server names no writer (ejabberd: mod_pubsub's item_publisher), so none is trusted.
+                        FileLog.d("cogram: comment without its publisher left out");
+                    }
                     continue;
                 }
                 XmppIdMap.CommentRow kept = ids.putComment(row.owner, post, comment.id,

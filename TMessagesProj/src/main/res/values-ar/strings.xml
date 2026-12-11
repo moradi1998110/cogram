@@ -1569,7 +1569,9 @@
     <string name="PhogramPostsTab">المنشورات</string>
     <string name="PhogramNewPost">منشور جديد</string>
     <string name="PhogramComments">التعليقات</string>
-    <string name="PhogramPostUnavailable">لم يُنشر هذا المنشور. يحمل المنشور نصاً، أو من صورة أو فيديو واحد إلى عشرة، والفيديو حتى 3 دقائق، والملف حتى 100 ميغابايت.</string>
+    <string name="PhogramPostUnavailable">لم يُنشر هذا المنشور. يحمل المنشور نصاً، أو من صورة أو فيديو واحد إلى عشرة، والفيديو حتى 10 دقائق، والملف حتى 100 ميغابايت.</string>
+    <string name="PhogramPostNotSent">تعذّر إرسال المنشور. تحقّق من الإنترنت، ثم أعد إرساله من منشوراتك.</string>
+    <string name="PhogramVideoTooLong">الفيديو أطول من 10 دقائق. قصّه ثم انشره.</string>
     <string name="PhogramPublish">نشر</string>
     <string name="PhogramNewPostOne">منشور جديد</string>
     <string name="PhogramNewPostsCount">منشورات جديدة: %1$d</string>

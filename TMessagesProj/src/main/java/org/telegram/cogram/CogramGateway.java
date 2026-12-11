@@ -198,6 +198,9 @@ public final class CogramGateway {
                 Utilities.stageQueue.postRunnable(() -> {
                     AccountInstance instance = AccountInstance.getInstance(account);
                     instance.getMessagesController().putUsers(new ArrayList<>(updates.users), false);
+                    for (TLRPC.Update update : updates.updates) {
+                        startPostsPts(instance.getMessagesController(), update);
+                    }
                     instance.getMessagesController().processUpdates(updates, false);
                 });
             }
@@ -289,6 +292,27 @@ public final class CogramGateway {
     /** Someone's posts channel (see Posts), which their profile shows even before we follow them. */
     public static boolean isPostsChannel(long chatId) {
         return ENABLED && Posts.ownerOf(chatId) > 0;
+    }
+
+    /**
+     * Telegram learns a channel's pts from loadMessages, which the Posts tab and the comments do not go through, and
+     * drops the updates of a channel whose pts it does not know: their first live update starts it.
+     */
+    private static void startPostsPts(org.telegram.messenger.MessagesController controller, TLRPC.Update update) {
+        long channelId = 0;
+        int before = 0;
+        if (update instanceof TL_update.TL_updateNewChannelMessage) {
+            TL_update.TL_updateNewChannelMessage added = (TL_update.TL_updateNewChannelMessage) update;
+            channelId = added.message == null || added.message.peer_id == null ? 0 : added.message.peer_id.channel_id;
+            before = added.pts - added.pts_count;
+        } else if (update instanceof TL_update.TL_updateDeleteChannelMessages) {
+            TL_update.TL_updateDeleteChannelMessages gone = (TL_update.TL_updateDeleteChannelMessages) update;
+            channelId = gone.channel_id;
+            before = gone.pts - gone.pts_count;
+        }
+        if (channelId != 0 && before > 0 && (channelId == Posts.DISCUSSION_ID || isPostsFeedOrChannel(channelId))) {
+            controller.startChannelPts(channelId, before);
+        }
     }
 
     private static boolean isPostsFeedOrChannel(long chatId) {
@@ -1155,9 +1179,17 @@ public final class CogramGateway {
 
     /** Tells the user a post was not published, and what a post may hold. */
     static void showPostUnavailable() {
+        showPostBulletin(org.telegram.messenger.R.string.PhogramPostUnavailable);
+    }
+
+    /** Tells the user a post could not be sent, which is sent again from our posts once the network is back. */
+    static void showPostNotSent() {
+        showPostBulletin(org.telegram.messenger.R.string.PhogramPostNotSent);
+    }
+
+    static void showPostBulletin(int text) {
         org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> org.telegram.ui.Components.BulletinFactory.global()
-                .createSimpleBulletin(org.telegram.messenger.R.raw.info,
-                        org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.PhogramPostUnavailable))
+                .createSimpleBulletin(org.telegram.messenger.R.raw.info, org.telegram.messenger.LocaleController.getString(text))
                 .show());
     }
 

@@ -11946,7 +11946,9 @@
     <string name="PhogramPostsTab">Posts</string>
     <string name="PhogramNewPost">New post</string>
     <string name="PhogramComments">Comments</string>
-    <string name="PhogramPostUnavailable">This post wasn\'t published. A post holds text, or 1 to 10 photos or videos with videos up to 3 minutes and files up to 100 MB.</string>
+    <string name="PhogramPostUnavailable">This post wasn\'t published. A post holds text, or 1 to 10 photos or videos with videos up to 10 minutes and files up to 100 MB.</string>
+    <string name="PhogramPostNotSent">The post couldn't be sent. Check the internet, then send it again from your posts.</string>
+    <string name="PhogramVideoTooLong">The video is longer than 10 minutes. Trim it, then post it.</string>
     <string name="PhogramPublish">Post</string>
     <string name="PhogramNewPostOne">1 new post</string>
     <string name="PhogramNewPostsCount">%1$d new posts</string>
