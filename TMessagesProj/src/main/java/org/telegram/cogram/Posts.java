@@ -54,7 +54,7 @@ final class Posts {
     static final int MAX_MEDIA = 10;
     static final int MAX_COMMENT = 2048;
     static final int MAX_TEXT = 4096;
-    static final int MAX_VIDEO_MS = 3 * 60 * 1000;
+    static final int MAX_VIDEO_MS = 10 * 60 * 1000;
     static final long MAX_FILE_BYTES = 100L * 1024 * 1024;
     private static final int MAX_ENTITIES = 100;
     private static final int MAX_URL = 2048;

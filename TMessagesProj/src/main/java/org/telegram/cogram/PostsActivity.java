@@ -138,11 +138,18 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                 .setActionBarMenuItemSearchListener(new org.telegram.ui.ActionBar.ActionBarMenuItem.ActionBarMenuItemSearchListener() {
                     @Override
                     public void onSearchExpand() {
+                        // A tab has no back arrow; the search shows one that closes it, as the back key does.
+                        if (hasMainTabs) {
+                            actionBar.setBackButtonImage(R.drawable.ic_ab_back);
+                        }
                         search("");
                     }
 
                     @Override
                     public void onSearchCollapse() {
+                        if (hasMainTabs) {
+                            actionBar.setBackButtonImage(0);
+                        }
                         search(null);
                     }
 
@@ -233,6 +240,9 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         // Over the list's first row, as over the chats: scrolled up, the stories shrink into the title.
         feed.addView(storiesCell, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP));
         feed.setClipChildren(false);
+        // The stories alone draw over the title; the posts scroll under it.
+        listView.setOutlineProvider(android.view.ViewOutlineProvider.BOUNDS);
+        listView.setClipToOutline(true);
         content.setClipChildren(false);
         bubble = new TextView(context);
         bubble.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
@@ -268,8 +278,23 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     public void onResume() {
         super.onResume();
         updateStories(false);
-        // Back from posting or commenting, or from another tab: the newest posts and counts.
+        // Back from posting or commenting, or from another tab: the newest posts and counts, and the video in view.
         load(false);
+        if (listView != null) {
+            listView.post(this::checkPlayer);
+        }
+    }
+
+    @Override
+    public boolean onBackPressed(boolean invoked) {
+        // The back key closes the search first, as over the chats, rather than leaving the tab.
+        if (actionBar != null && actionBar.isSearchFieldVisible()) {
+            if (invoked) {
+                actionBar.closeSearchField();
+            }
+            return false;
+        }
+        return super.onBackPressed(invoked);
     }
 
     @Override
@@ -794,9 +819,55 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             CogramGateway.showPostUnavailable();
             return;
         }
+        // Told before Telegram spends a while compressing it, not after.
+        for (SendMessagesHelper.SendingMediaInfo info : media) {
+            if (info.isVideo && durationMs(info) > Posts.MAX_VIDEO_MS) {
+                CogramGateway.showPostBulletin(R.string.PhogramVideoTooLong);
+                return;
+            }
+        }
         SendMessagesHelper.prepareSendingMedia(getAccountInstance(), media, dialogId, null, null, null, null, false, true,
                 null, true, 0, 0, 0, false, null, null, 0, false, 0, 0, null);
     }
+
+    /** How long a picked video plays, once trimmed if it was; 0 when it cannot be told, which the backend checks. */
+    private static long durationMs(SendMessagesHelper.SendingMediaInfo info) {
+        if (info.videoEditedInfo != null && info.videoEditedInfo.estimatedDuration > 0) {
+            return info.videoEditedInfo.estimatedDuration;
+        }
+        if (info.path == null) {
+            return 0;
+        }
+        android.media.MediaMetadataRetriever retriever = new android.media.MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(info.path);
+            String duration = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
+            return duration == null ? 0 : Long.parseLong(duration);
+        } catch (Exception e) {
+            return 0;
+        } finally {
+            try {
+                retriever.release();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    // Closed, the viewer leaves the feed's video going on from where it was watched in full.
+    private final PhotoViewer.EmptyPhotoViewerProvider viewerProvider = new PhotoViewer.EmptyPhotoViewerProvider() {
+        @Override
+        public void willHidePhotoViewer() {
+            PhotoViewer viewer = PhotoViewer.getInstance();
+            MessageObject shown = viewer.getCurrentMessageObject();
+            VideoPlayer full = viewer.getVideoPlayer();
+            if (shown != null && shown.isVideo() && full != null) {
+                positions.put(shown.getId(), full.getCurrentPosition());
+            }
+            if (listView != null) {
+                listView.post(PostsActivity.this::checkPlayer);
+            }
+        }
+    };
 
     private final PostCell.Delegate cellDelegate = new PostCell.Delegate() {
         @Override
@@ -818,7 +889,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             }
             stopPlayer();
             PhotoViewer.getInstance().setParentActivity(PostsActivity.this);
-            PhotoViewer.getInstance().openPhoto(new ArrayList<>(media), index, -Posts.FEED_ID, 0, 0, new PhotoViewer.EmptyPhotoViewerProvider());
+            PhotoViewer.getInstance().openPhoto(new ArrayList<>(media), index, -Posts.FEED_ID, 0, 0, viewerProvider);
         }
 
         @Override

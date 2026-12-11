@@ -136,6 +136,8 @@ final class XmppBackend implements GatewayBackend {
     private final XmppPosts posts = new XmppPosts(ids, new PostsHost());
     private final ExecutorService events = Executors.newSingleThreadExecutor();
     private static final long SYNC_WAKE_LOCK_MS = 5_000;
+    // At most this long awake for one post's upload.
+    private static final long POST_WAKE_LOCK_MS = 30L * 60 * 1000;
     private final PowerManager.WakeLock syncWakeLock = createSyncWakeLock(context);
     // Chats whose server archive is being fetched for a history answer; see whenHistoryReady.
     private final Set<Long> awaitingArchive = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -5204,22 +5206,32 @@ final class XmppBackend implements GatewayBackend {
                 total += upload.file.length();
             }
             PostMedia.Batch batch = PostMedia.begin(total);
+            // The screen going off does not stop a long video on its way.
+            PowerManager power = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            PowerManager.WakeLock awake = power == null ? null : power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "phogram:post");
+            if (awake != null) {
+                awake.acquire(POST_WAKE_LOCK_MS);
+            }
             try {
                 for (int i = 0; i < uploads.size() && uploaded; i++) {
                     Posts.Media media = post.media.get(i);
                     media.thumb = PostMedia.thumb(uploads.get(i).file, media.isVideo());
                     uploaded = PostMedia.upload(context, account, uploads.get(i).file, media, batch);
                 }
+                post.published = now();
+                post.updated = post.published;
+                uploaded = uploaded && posts.publish(post);
             } finally {
                 PostMedia.end(batch);
+                if (awake != null && awake.isHeld()) {
+                    awake.release();
+                }
             }
-            post.published = now();
-            post.updated = post.published;
-            if (!uploaded || !posts.publish(post)) {
+            if (!uploaded) {
                 for (Posts.Upload upload : uploads) {
                     upload.file.delete();
                 }
-                CogramGateway.showPostUnavailable();
+                CogramGateway.showPostNotSent();
                 reply.complete(null, roomError(CogramGateway.ERROR_POST_UNAVAILABLE));
                 return;
             }

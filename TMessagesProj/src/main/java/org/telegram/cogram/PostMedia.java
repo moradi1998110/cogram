@@ -41,6 +41,7 @@ import eu.siacs.conversations.http.HttpConnectionManager;
 import eu.siacs.conversations.xmpp.manager.HttpUploadManager;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
 import okhttp3.RequestBody;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -60,6 +61,9 @@ final class PostMedia {
     private static final int KEY_BYTES = 32;
     private static final int IV_BYTES = 12;
     private static final long UPLOAD_MINUTES = 10;
+    private static final int UPLOAD_TIMEOUT_SECONDS = 60;
+    private static final int UPLOAD_TRIES = 3;
+    private static final long RETRY_MS = 5_000;
     private static final String OCTET_STREAM = "application/octet-stream";
     static final int THUMB_SIDE = 64;
     private static final long STALL_MS = 30_000;
@@ -291,16 +295,7 @@ final class PostMedia {
                  OutputStream out = new CipherOutputStream(new FileOutputStream(encrypted), cipher)) {
                 copy(in, out, Posts.MAX_FILE_BYTES);
             }
-            // The server's upload slot, then the file sent to it, counting what is sent (see Batch).
-            HttpUploadManager uploads = account.getXmppConnection().getManager(HttpUploadManager.class);
-            HttpUploadManager.Slot slot = uploads.request(encrypted, OCTET_STREAM, encrypted.length()).get(UPLOAD_MINUTES, TimeUnit.MINUTES);
-            Request request = new Request.Builder().url(slot.put).put(counted(encrypted, batch)).headers(slot.headers).build();
-            try (Response response = HttpConnectionManager.okHttpClient(context).newCall(request).execute()) {
-                if (!response.isSuccessful()) {
-                    throw new IOException("HTTP " + response.code());
-                }
-            }
-            HttpUrl uploaded = slot.get;
+            HttpUrl uploaded = send(context, account, encrypted, batch);
             media.url = AesGcmURL.toAesGcmUrl(uploaded.newBuilder().fragment(hex(secret)).build());
             if (!Posts.isMediaUrl(media.url)) {
                 return false;
@@ -318,8 +313,46 @@ final class PostMedia {
         }
     }
 
+    /**
+     * Sends an encrypted file to an upload slot of the server, counting what is sent (see Batch). When the network
+     * fails on the way, it is sent again to a new slot, a few times, waiting longer each time; a server's refusal is
+     * not tried again.
+     */
+    private static HttpUrl send(Context context, Account account, File encrypted, Batch batch) throws Exception {
+        // A phone's network stalls for a while at times, which the default of 10 seconds takes for a failure.
+        OkHttpClient client = HttpConnectionManager.okHttpClient(context).newBuilder()
+                .connectTimeout(UPLOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .writeTimeout(UPLOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .readTimeout(UPLOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .build();
+        for (int attempt = 1; ; attempt++) {
+            AtomicLong written = new AtomicLong();
+            try {
+                // From the connection of now, which may have been made again since the last try.
+                HttpUploadManager uploads = account.getXmppConnection().getManager(HttpUploadManager.class);
+                HttpUploadManager.Slot slot = uploads.request(encrypted, OCTET_STREAM, encrypted.length()).get(UPLOAD_MINUTES, TimeUnit.MINUTES);
+                Request request = new Request.Builder().url(slot.put).put(counted(encrypted, batch, written)).headers(slot.headers).build();
+                try (Response response = client.newCall(request).execute()) {
+                    if (response.code() >= 500) {
+                        throw new IOException("HTTP " + response.code());
+                    } else if (!response.isSuccessful()) {
+                        throw new IllegalStateException("upload refused: HTTP " + response.code());
+                    }
+                }
+                return slot.get;
+            } catch (IOException | java.util.concurrent.TimeoutException | java.util.concurrent.ExecutionException e) {
+                batch.undo(written.get());
+                if (attempt >= UPLOAD_TRIES) {
+                    throw e;
+                }
+                FileLog.e("cogram: post media upload interrupted, trying again: " + e);
+                Thread.sleep(RETRY_MS * attempt);
+            }
+        }
+    }
+
     /** A file to send as a request's body, adding what is sent to the batch it is part of. */
-    private static RequestBody counted(File file, Batch batch) {
+    private static RequestBody counted(File file, Batch batch, AtomicLong written) {
         return new RequestBody() {
             @Override
             public MediaType contentType() {
@@ -333,10 +366,13 @@ final class PostMedia {
 
             @Override
             public void writeTo(okio.BufferedSink sink) throws IOException {
+                // Written again when the connection is retried: what was counted before is taken back first.
+                batch.undo(written.getAndSet(0));
                 byte[] buffer = new byte[64 * 1024];
                 try (InputStream in = new FileInputStream(file)) {
                     for (int read = in.read(buffer); read != -1; read = in.read(buffer)) {
                         sink.write(buffer, 0, read);
+                        written.addAndGet(read);
                         batch.sent(read);
                     }
                 }
@@ -362,6 +398,14 @@ final class PostMedia {
             // The bar moves in steps of a hundredth, so the screen is not redrawn for every piece sent.
             if (now - told >= total / 100) {
                 told = now;
+                tell();
+            }
+        }
+
+        /** Takes back what was counted of a file whose sending failed, to be sent again. */
+        private void undo(long bytes) {
+            if (bytes > 0) {
+                told = sent.addAndGet(-bytes);
                 tell();
             }
         }

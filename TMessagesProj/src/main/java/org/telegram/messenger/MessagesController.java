@@ -16356,6 +16356,13 @@ public class MessagesController extends BaseController implements NotificationCe
         return 0;
     }
 
+    /** Phogram: starts the pts of a channel answered outside loadMessages, unless it is known already. */
+    public void startChannelPts(long channelId, int pts) {
+        if (channelsPts.get(channelId) == 0 && getMessagesStorage().getChannelPtsSync(channelId) == 0) {
+            channelsPts.put(channelId, pts);
+        }
+    }
+
     private void processChannelsUpdatesQueue(long channelId, int state) {
         ArrayList<TLRPC.Updates> updatesQueue = updatesQueueChannels.get(channelId);
         if (updatesQueue == null) {
