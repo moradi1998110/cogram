@@ -61,6 +61,7 @@ import java.util.List;
 public class PostsActivity extends BaseFragment implements MainTabsActivity.TabFragmentDelegate, NotificationCenter.NotificationCenterDelegate {
 
     private static final int MENU_NEW_POST = 1;
+    private static final int MENU_SETTINGS = 3;
     private static final int PAGE = 40;
     private static final int TYPE_STORIES = 0;
     private static final int TYPE_COMPOSER = 1;
@@ -160,6 +161,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                 });
         searchItem.setSearchFieldHint(LocaleController.getString(R.string.PhogramSearchPosts));
         menu.addItem(MENU_NEW_POST, R.drawable.msg_add).setContentDescription(LocaleController.getString(R.string.PhogramNewPost));
+        menu.addItem(0, R.drawable.ic_ab_other).addSubItem(MENU_SETTINGS, R.drawable.msg_settings, LocaleController.getString(R.string.PhogramPostsSettings));
         actionBar.setActionBarMenuOnItemClick(new org.telegram.ui.ActionBar.ActionBar.ActionBarMenuOnItemClick() {
             @Override
             public void onItemClick(int id) {
@@ -167,6 +169,8 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                     finishFragment();
                 } else if (id == MENU_NEW_POST) {
                     openGallery();
+                } else if (id == MENU_SETTINGS) {
+                    presentFragment(new PostsSettingsActivity());
                 }
             }
         });

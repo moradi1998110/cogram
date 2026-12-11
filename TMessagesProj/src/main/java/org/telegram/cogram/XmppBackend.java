@@ -130,7 +130,7 @@ final class XmppBackend implements GatewayBackend {
     private static final String PREFERENCE_POLL_ROOM = "poll_room_";
 
     private final Context context = ApplicationLoader.applicationContext;
-    private final SharedPreferences preferences = context.getSharedPreferences("cogram_xmpp", Activity.MODE_PRIVATE);
+    private final SharedPreferences preferences = context.getSharedPreferences(Posts.SETTINGS, Activity.MODE_PRIVATE);
     private final XmppIdMap ids = new XmppIdMap(context);
     private final XmppStories stories = new XmppStories(ids, new StoriesHost());
     private final XmppPosts posts = new XmppPosts(ids, new PostsHost());
@@ -4161,6 +4161,8 @@ final class XmppBackend implements GatewayBackend {
 
     private static final String PREFERENCE_POSTS_PTS = "posts_pts_";
     private static final String PREFERENCE_POSTS_PRIVATE = "posts_private";
+    // The contacts we stopped following, by address, whom following contacts at once leaves alone.
+    private static final String PREFERENCE_POSTS_UNFOLLOWED = "posts_unfollowed";
     // Our followers and those asking to follow our private account, as the server last said; fetched again whenever
     // Telegram asks for our channel's info.
     private volatile List<Long> followers = new ArrayList<>();
@@ -4213,9 +4215,28 @@ final class XmppBackend implements GatewayBackend {
             } else if (owner == selfId && request instanceof TLRPC.TL_channels_toggleJoinRequest) {
                 return setPrivate(channelId, ((TLRPC.TL_channels_toggleJoinRequest) request).enabled);
             } else if (owner == selfId && request instanceof TLRPC.TL_messages_getChatInviteImporters) {
-                return importers(((TLRPC.TL_messages_getChatInviteImporters) request).requested);
+                boolean requested = ((TLRPC.TL_messages_getChatInviteImporters) request).requested;
+                // As the server says now: the lists change while no screen shows them.
+                DeferredReply reply = new DeferredReply();
+                postsWork.execute(() -> {
+                    List<Long> people = posts.followers(requested);
+                    synchronized (XmppBackend.this) {
+                        if (people != null && requested) {
+                            followRequests = people;
+                        } else if (people != null) {
+                            followers = people;
+                        }
+                        reply.complete(importers(requested), null);
+                    }
+                });
+                return reply;
             } else if (owner == selfId && request instanceof TLRPC.TL_channels_getParticipants) {
                 return subscribers();
+            } else if (owner == 0 && request instanceof TLRPC.TL_channels_getParticipants) {
+                return following();
+            } else if (owner == selfId && request instanceof TLRPC.TL_channels_editBanned) {
+                TLRPC.InputPeer follower = ((TLRPC.TL_channels_editBanned) request).participant;
+                return removeFollower(channelId, follower == null ? 0 : follower.user_id);
             } else if (owner == selfId && request instanceof TLRPC.TL_messages_hideChatJoinRequest) {
                 TLRPC.TL_messages_hideChatJoinRequest hide = (TLRPC.TL_messages_hideChatJoinRequest) request;
                 return answerRequests(channelId, java.util.Collections.singletonList(hide.user_id.user_id), hide.approved);
@@ -4610,6 +4631,8 @@ final class XmppBackend implements GatewayBackend {
             channelId = channelId(((TLRPC.TL_messages_hideAllChatJoinRequests) request).peer);
         } else if (request instanceof TLRPC.TL_channels_deleteMessages) {
             channelId = channelId(((TLRPC.TL_channels_deleteMessages) request).channel);
+        } else if (request instanceof TLRPC.TL_channels_editBanned) {
+            channelId = channelId(((TLRPC.TL_channels_editBanned) request).channel);
         } else if (request instanceof TLRPC.TL_channels_getChannels) {
             for (TLRPC.InputChannel channel : ((TLRPC.TL_channels_getChannels) request).id) {
                 if (Posts.ownerOf(channelId(channel)) >= 0) {
@@ -4638,8 +4661,12 @@ final class XmppBackend implements GatewayBackend {
         String jid = ids.peerJid(owner);
         String name = user != null && user.first_name != null ? user.first_name
                 : jid == null ? "" : jid.substring(0, Math.max(0, jid.indexOf('@')));
-        TLRPC.TL_channel chat = Posts.chat(channelId, name, owner == selfId);
         Boolean requested = ids.follows().get(owner);
+        // A private account, as far as we know: ours made private, or one that answered our follow with a request.
+        if (owner == selfId ? posts.privateAccount : Boolean.TRUE.equals(requested)) {
+            name = name + " \uD83D\uDD12";
+        }
+        TLRPC.TL_channel chat = Posts.chat(channelId, name, owner == selfId);
         // Someone's channel is joined while we follow them: Telegram's Join and Leave follow and unfollow. Joining
         // asks first where we asked (a private account), as ours does once we made it private.
         chat.left = owner != selfId && !Boolean.FALSE.equals(requested);
@@ -4670,6 +4697,13 @@ final class XmppBackend implements GatewayBackend {
                     reply.complete(null, roomError("CHANNEL_PRIVATE"));
                     return;
                 }
+                String jid = ids.peerJid(owner);
+                if (jid != null) {
+                    Set<String> unfollowed = new HashSet<>(preferences.getStringSet(PREFERENCE_POSTS_UNFOLLOWED, Collections.emptySet()));
+                    if (join ? unfollowed.remove(jid) : unfollowed.add(jid)) {
+                        preferences.edit().putStringSet(PREFERENCE_POSTS_UNFOLLOWED, unfollowed).apply();
+                    }
+                }
                 if (join && Boolean.TRUE.equals(ids.follows().get(owner))) {
                     // A private account: Telegram says the request was sent, as for a channel that approves members.
                     reply.complete(null, roomError("INVITE_REQUEST_SENT"));
@@ -4686,6 +4720,11 @@ final class XmppBackend implements GatewayBackend {
         DeferredReply reply = new DeferredReply();
         postsWork.execute(() -> {
             boolean done = posts.setPrivate(enabled);
+            if (done && !enabled) {
+                // Public again: who asked to follow while it was private follows now.
+                posts.approveRequests(true);
+                followRequests = new ArrayList<>();
+            }
             synchronized (XmppBackend.this) {
                 if (!done) {
                     reply.complete(null, roomError(ERROR_SEND_FAILED));
@@ -4757,6 +4796,42 @@ final class XmppBackend implements GatewayBackend {
         }
         result.count = result.participants.size();
         return result;
+    }
+
+    /** The people we follow, as the members of the feed. */
+    private TLRPC.TL_channels_channelParticipants following() {
+        TLRPC.TL_channels_channelParticipants result = new TLRPC.TL_channels_channelParticipants();
+        for (Map.Entry<Long, Boolean> follow : ids.follows().entrySet()) {
+            TLRPC.User user = follow.getValue() ? null : user(follow.getKey());
+            if (user != null) {
+                TLRPC.TL_channelParticipant participant = new TLRPC.TL_channelParticipant();
+                participant.peer = peerUser(follow.getKey());
+                participant.date = now();
+                result.participants.add(participant);
+                result.users.add(user);
+            }
+        }
+        result.count = result.participants.size();
+        return result;
+    }
+
+    /** Stops someone following us, as Telegram removes a subscriber; answers once the server took it. */
+    private TLObject removeFollower(long channelId, long peer) {
+        DeferredReply reply = new DeferredReply();
+        postsWork.execute(() -> {
+            boolean done = peer != 0 && posts.removeFollower(peer);
+            synchronized (XmppBackend.this) {
+                if (!done) {
+                    reply.complete(null, roomError(ERROR_SEND_FAILED));
+                    return;
+                }
+                List<Long> left = new ArrayList<>(followers);
+                left.remove(peer);
+                followers = left;
+                reply.complete(channelUpdate(channelId), null);
+            }
+        });
+        return reply;
     }
 
     /** Approves or declines requests to follow our private account; answers once the server took them. */
@@ -4991,6 +5066,12 @@ final class XmppBackend implements GatewayBackend {
         readsWork.execute(() -> {
             try {
                 posts.syncFollowing();
+                if (preferences.getBoolean(Posts.AUTO_FOLLOW, true)) {
+                    posts.followContacts(new HashSet<>(preferences.getStringSet(PREFERENCE_POSTS_UNFOLLOWED, Collections.emptySet())));
+                }
+                if (posts.privateAccount) {
+                    posts.approveRequests(false);
+                }
                 posts.catchUp();
             } catch (RuntimeException e) {
                 FileLog.e("cogram: feed not synced", e);

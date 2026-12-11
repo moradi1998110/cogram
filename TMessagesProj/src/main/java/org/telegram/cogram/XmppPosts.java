@@ -10,6 +10,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import eu.siacs.conversations.entities.Account;
+import eu.siacs.conversations.entities.Contact;
 import eu.siacs.conversations.xml.Element;
 import eu.siacs.conversations.xmpp.Jid;
 import eu.siacs.conversations.xmpp.manager.DiscoManager;
@@ -644,6 +645,51 @@ final class XmppPosts {
             }
         }
         return people;
+    }
+
+    /** Stops someone following us; following again asks first while our account is private. */
+    boolean removeFollower(long peer) {
+        return setSubscription(peer, "none");
+    }
+
+    // Contacts: people who added each other (a mutual presence subscription, which the server confirmed) follow each
+    // other's posts at once, and their requests to follow a private account are approved.
+
+    // Asked once a run: someone with no posts yet answers no, and is asked again on the next start.
+    private final java.util.Set<Long> contactsAsked = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Follows our contacts we do not follow yet, but for those we stopped following (by address). */
+    void followContacts(java.util.Set<String> unfollowed) {
+        Account account = host.account();
+        if (account == null) {
+            return;
+        }
+        for (Contact contact : account.getRoster().getContacts()) {
+            String jid = contact.getAddress().asBareJid().toString();
+            if (!contact.mutualPresenceSubscription() || contact.isSelf() || unfollowed.contains(jid)) {
+                continue;
+            }
+            long peer = host.peerId(jid);
+            if (!ids.follows().containsKey(peer) && contactsAsked.add(peer)) {
+                follow(peer);
+            }
+        }
+    }
+
+    /** Approves the requests of our contacts to follow our private account, or of everyone (all). */
+    void approveRequests(boolean all) {
+        List<Long> pending = followers(true);
+        Account account = host.account();
+        if (pending == null || account == null) {
+            return;
+        }
+        for (long peer : pending) {
+            String jid = host.jid(peer);
+            Contact contact = jid == null ? null : account.getRoster().getContactFromContactList(Jid.ofOrInvalid(jid));
+            if (all || contact != null && contact.mutualPresenceSubscription()) {
+                answerRequest(peer, true);
+            }
+        }
     }
 
     /** Answers a request to follow our private account. Returns whether the server took it. */

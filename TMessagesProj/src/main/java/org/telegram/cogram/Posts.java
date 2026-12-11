@@ -56,6 +56,10 @@ final class Posts {
     static final int MAX_TEXT = 4096;
     static final int MAX_VIDEO_MS = 10 * 60 * 1000;
     static final long MAX_FILE_BYTES = 100L * 1024 * 1024;
+    /** The backend's settings file, where the Posts settings page keeps its own choices too. */
+    static final String SETTINGS = "cogram_xmpp";
+    /** Whether our contacts are followed at once (on unless turned off in the Posts settings). */
+    static final String AUTO_FOLLOW = "posts_auto_follow";
     private static final int MAX_ENTITIES = 100;
     private static final int MAX_URL = 2048;
     private static final int MAX_SIDE = 10000;
