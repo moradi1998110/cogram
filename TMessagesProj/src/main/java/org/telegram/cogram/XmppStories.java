@@ -63,6 +63,8 @@ final class XmppStories {
     private final Host host;
     // Loaded on first use, then kept up to date here; both are read on every sync.
     private volatile Set<String> parts;
+    // Files of our stories still uploading: hidden from their chat, and taken as the story's once they are out.
+    private final Set<String> uploading = ConcurrentHashMap.newKeySet();
     // The ids senders gave the files their markers announced.
     private volatile Set<String> fileRefs;
     /** Stories whose file just came or that their owner edited, which Telegram is told about on the next sync. */
@@ -99,7 +101,7 @@ final class XmppStories {
     /** Whether a message is part of a story, which the chat does not show. */
     boolean isStoryPart(Message message) {
         load();
-        return parts.contains(message.getUuid());
+        return parts.contains(message.getUuid()) || uploading.contains(message.getUuid());
     }
 
     /**
@@ -298,6 +300,13 @@ final class XmppStories {
         }
         // Only a file from the marker's own sender belongs to the story.
         long owner = host.ownerOf(message);
+        if (owner == host.selfId() && !isOut(message)) {
+            // Ours shows once its file is out, not while it uploads, so Telegram's progress stays until then and a
+            // failed upload is never taken for a posted story.
+            uploading.add(message.getUuid());
+            return;
+        }
+        uploading.remove(message.getUuid());
         XmppIdMap.StoryRow story = owner == 0 ? null : ids.putStoryFile(owner, ref, message.getUuid());
         if (story == null) {
             return;
@@ -307,6 +316,12 @@ final class XmppStories {
         if (message.getUuid().equals(story.file)) {
             arrived.add(story);
         }
+    }
+
+    /** Whether a message of ours reached the server: sent from here, or from our other device. */
+    private static boolean isOut(Message message) {
+        int status = message.getStatus();
+        return status == Message.STATUS_SEND || status == Message.STATUS_SEND_RECEIVED || status == Message.STATUS_SEND_DISPLAYED;
     }
 
     /**
@@ -396,8 +411,8 @@ final class XmppStories {
         note(messages);
         long self = host.selfId();
         ids.putStoryPeople(self, story, people);
-        // The story is in Telegram's answer, so the sync that follows does not announce it again.
-        arrived.removeIf(waiting -> waiting.owner == self && waiting.story.equals(story));
+        // The sync that follows announces it too: Telegram may not take it from the answer alone (it adds a new story
+        // there only for someone it counts as a contact), and one it already has is only updated.
         XmppIdMap.StoryRow row = ids.story(self, story);
         if (row == null) {
             return null;
