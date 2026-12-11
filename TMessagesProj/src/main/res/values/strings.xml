@@ -12000,4 +12000,5 @@
     <string name="PhogramBackgroundBatteryTitle">Keep Phogram connected</string>
     <string name="PhogramBackgroundBatteryText">Phogram gets messages and calls through its own connection, not through Google\'s push service. To keep getting them while the screen is off, let it **run without battery restrictions**.</string>
     <string name="PhogramBackgroundNotNow">Not now</string>
+    <string name="PhogramOtherCallActive">You\'re in another call, on the phone or in another app. End it first, then call again.</string>
 </resources>

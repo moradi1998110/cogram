@@ -1623,4 +1623,5 @@
     <string name="PhogramBackgroundBatteryTitle">إبقاء فوكرام متصلاً</string>
     <string name="PhogramBackgroundBatteryText">يستقبل فوكرام الرسائل والمكالمات عبر اتصاله الخاص، لا عبر خدمة الإشعارات من Google. لتصلك والشاشة مطفأة، اسمح له **بالعمل دون قيود البطارية**.</string>
     <string name="PhogramBackgroundNotNow">ليس الآن</string>
+    <string name="PhogramOtherCallActive">أنت في مكالمة أخرى، هاتفية أو في تطبيق آخر. أنهِها أولاً ثم اتصل مجدداً.</string>
 </resources>

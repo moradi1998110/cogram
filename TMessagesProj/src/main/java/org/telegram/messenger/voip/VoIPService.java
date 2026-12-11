@@ -527,6 +527,10 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 					stateListeners.get(i).onScreenOnChange(true);
 				}
 			} else if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+				if (CogramGateway.ENABLED && currentState == STATE_WAITING_INCOMING) {
+					// The power button silences a ringing call, as in other calling apps; the call still waits for an answer.
+					stopRinging();
+				}
 				for (int i = 0; i< stateListeners.size(); i++) {
 					stateListeners.get(i).onScreenOnChange(false);
 				}
@@ -5651,6 +5655,10 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 		}
 		isCallEnded = true;
 		if (groupCall != null && (!playedConnectedSound || onDestroyRunnable != null)) {
+			needPlayEndSound = false;
+		}
+		if (CogramGateway.phoneCallActive()) {
+			// Our call gave way to a phone call, which would hear our end tone.
 			needPlayEndSound = false;
 		}
 		AndroidUtilities.runOnUIThread(() -> dispatchStateChanged(STATE_ENDED));

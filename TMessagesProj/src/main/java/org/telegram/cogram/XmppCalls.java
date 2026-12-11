@@ -1,7 +1,13 @@
 package org.telegram.cogram;
 
+import android.content.Context;
+import android.media.AudioManager;
+import android.os.Build;
+
+import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.BuildVars;
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.Utilities;
 import org.telegram.messenger.voip.VideoCapturerDevice;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.tgnet.tl.TL_phone;
@@ -91,6 +97,39 @@ final class XmppCalls implements XmppConnectionService.OnJingleRtpConnectionUpda
     /** Whether the contact's client answers audio or video calls, which decides Telegram's call buttons. */
     static RtpCapability.Capability capability(Contact contact) {
         return RtpCapability.checkWithFallback(contact);
+    }
+
+    /**
+     * Whether a phone call or another app's call is going on, which the audio mode and the microphone tell
+     * without a permission. Only a call in progress counts: the system may set the ringtone mode for our own
+     * incoming call. The communication mode alone is not enough, since our last call keeps it for a moment
+     * after it ends, our live stream player sets it, and some apps leave it set after their calls; another
+     * app's call also records the microphone.
+     */
+    static boolean otherCallActive() {
+        AudioManager audio = (AudioManager) ApplicationLoader.applicationContext.getSystemService(Context.AUDIO_SERVICE);
+        int mode = audio == null ? AudioManager.MODE_NORMAL : audio.getMode();
+        if (mode == AudioManager.MODE_IN_CALL) {
+            return true;
+        }
+        if (mode != AudioManager.MODE_IN_COMMUNICATION) {
+            return false;
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return true;
+        }
+        try {
+            return !audio.getActiveRecordingConfigurations().isEmpty();
+        } catch (RuntimeException e) {
+            FileLog.e(e);
+            return false;
+        }
+    }
+
+    /** Whether a phone call is going on, during which our own call sounds would play into it. */
+    static boolean phoneCallActive() {
+        AudioManager audio = (AudioManager) ApplicationLoader.applicationContext.getSystemService(Context.AUDIO_SERVICE);
+        return audio != null && audio.getMode() == AudioManager.MODE_IN_CALL;
     }
 
     private JingleManager jingle() {
@@ -257,6 +296,19 @@ final class XmppCalls implements XmppConnectionService.OnJingleRtpConnectionUpda
         WeakReference<JingleRtpConnection> reference = jingle().findJingleRtpConnection(with, sessionId);
         JingleRtpConnection connection = reference == null ? null : reference.get();
         if (connection == null) {
+            return null;
+        }
+        if (otherCallActive()) {
+            // Ringing would cut into a phone call or another app's call. The caller hears busy, and the
+            // chat shows the call as missed so it is not lost.
+            Utilities.globalQueue.postRunnable(() -> {
+                try {
+                    connection.rejectCall();
+                } catch (IllegalStateException e) {
+                    FileLog.e(e);
+                }
+            });
+            peers.callEnded(sessionId, REASON_MISSED);
             return null;
         }
         boolean video = connection.getMedia().contains(Media.VIDEO);

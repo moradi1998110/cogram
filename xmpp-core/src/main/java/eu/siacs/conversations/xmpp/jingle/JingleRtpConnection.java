@@ -33,6 +33,7 @@ import eu.siacs.conversations.entities.Conversational;
 import eu.siacs.conversations.entities.Message;
 import eu.siacs.conversations.entities.RtpSessionStatus;
 import eu.siacs.conversations.services.CallIntegration;
+import eu.siacs.conversations.services.ExternalCallUi;
 import eu.siacs.conversations.services.XmppConnectionService;
 import eu.siacs.conversations.ui.RtpSessionActivity;
 import eu.siacs.conversations.xml.Element;
@@ -851,7 +852,9 @@ public class JingleRtpConnection extends AbstractJingleConnection
 
             // TODO if senders.sending(isInitiator())
 
-            this.webRTCWrapper.addTrack(Media.VIDEO);
+            // The other side asked for this video. An app showing calls itself opens our camera only
+            // when its user turns it on, so the other side never gets our picture unasked.
+            this.webRTCWrapper.addTrack(Media.VIDEO, !ExternalCallUi.isEnabled());
 
             // TODO add additional transceivers for recv only cases
 
