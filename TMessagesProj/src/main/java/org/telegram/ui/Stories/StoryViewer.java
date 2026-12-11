@@ -2237,6 +2237,8 @@ public class StoryViewer implements NotificationCenter.NotificationCenterDelegat
 
     public boolean isPaused() {
         return (
+            // Phogram: in the background (screen off), so a story updated meanwhile never starts playing there.
+            paused ||
             isPopupVisible ||
             isTranslating ||
             isBulletinVisible ||
@@ -3029,6 +3031,8 @@ public class StoryViewer implements NotificationCenter.NotificationCenterDelegat
 
     public void onResume() {
         paused = false;
+        // Phogram: lifts the pause isPaused() kept while in the background.
+        updatePlayingMode();
         if (!ArticleViewer.getInstance().isVisible()) {
             PeerStoriesView peerView = getCurrentPeerView();
             if (peerView != null) {

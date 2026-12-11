@@ -3,6 +3,7 @@ package org.telegram.cogram;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
 
 import java.time.Instant;
@@ -53,11 +54,21 @@ final class Posts {
     static final int MAX_MEDIA = 10;
     static final int MAX_COMMENT = 2048;
     static final int MAX_TEXT = 4096;
-    static final int MAX_VIDEO_MS = 3 * 60 * 1000;
+    static final int MAX_VIDEO_MS = 10 * 60 * 1000;
     static final long MAX_FILE_BYTES = 100L * 1024 * 1024;
+    /** The backend's settings file, where the Posts settings page keeps its own choices too. */
+    static final String SETTINGS = "cogram_xmpp";
+    /** Whether our contacts are followed at once (on unless turned off in the Posts settings). */
+    static final String AUTO_FOLLOW = "posts_auto_follow";
     private static final int MAX_ENTITIES = 100;
     private static final int MAX_URL = 2048;
     private static final int MAX_SIDE = 10000;
+    // A picture's or video's preview: a small JPEG, shown blurred while the file comes.
+    static final int MAX_THUMB_BYTES = 4096;
+    // The kind Telegram is given the preview as, apart from the sizes of the file itself.
+    static final String THUMB_TYPE = "c";
+    // The feed's first page asked with this hash is fetched from the server now (pulled down), not from what is kept.
+    static final long REFRESH = 0x50686f67L;
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9_-]{8,64}");
     // An aesgcm link's key: a 12 or 16 byte nonce and a 32 byte key, in hex.
     private static final Pattern AESGCM_KEY = Pattern.compile("[0-9a-fA-F]{88}|[0-9a-fA-F]{96}");
@@ -74,6 +85,8 @@ final class Posts {
         int width;
         int height;
         int durationMs;
+        // A small JPEG of it, or null.
+        byte[] thumb;
 
         boolean isVideo() {
             return mime.startsWith("video/");
@@ -134,6 +147,14 @@ final class Posts {
         chat.title = org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.PhogramComments);
         chat.megagroup = true;
         chat.photo = new TLRPC.TL_chatPhotoEmpty();
+        // Anyone may write a comment, which is text; Telegram takes a group without these rights as closed to them.
+        TLRPC.TL_chatBannedRights rights = new TLRPC.TL_chatBannedRights();
+        rights.send_media = rights.send_stickers = rights.send_gifs = rights.send_games = rights.send_inline = true;
+        rights.send_polls = rights.send_photos = rights.send_videos = rights.send_roundvideos = rights.send_audios = true;
+        rights.send_voices = rights.send_docs = rights.change_info = rights.invite_users = rights.pin_messages = true;
+        rights.manage_topics = true;
+        chat.default_banned_rights = rights;
+        chat.flags |= TLObject.FLAG_18;
         return chat;
     }
 
@@ -232,7 +253,21 @@ final class Posts {
             }
             post.media.add(media);
         }
-        return post.media.isEmpty() ? null : post;
+        return post.media.isEmpty() && post.text.trim().isEmpty() ? null : post;
+    }
+
+    /** A preview from its text: a small JPEG, or null for anything else, which leaves the post without it. */
+    private static byte[] thumb(String base64) {
+        if (base64 == null || base64.isEmpty() || base64.length() > MAX_THUMB_BYTES * 4 / 3 + 4) {
+            return null;
+        }
+        try {
+            byte[] bytes = android.util.Base64.decode(base64, android.util.Base64.NO_WRAP);
+            boolean jpeg = bytes.length > 3 && bytes[0] == (byte) 0xFF && bytes[1] == (byte) 0xD8 && bytes[2] == (byte) 0xFF;
+            return jpeg && bytes.length <= MAX_THUMB_BYTES ? bytes : null;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     private static Media media(Element link, Element size) {
@@ -246,6 +281,7 @@ final class Posts {
         media.width = number(size.getAttribute("w"));
         media.height = number(size.getAttribute("h"));
         media.durationMs = media.isVideo() ? number(size.getAttribute("d")) : 0;
+        media.thumb = thumb(size.getAttribute("t"));
         if (media.width < 1 || media.width > MAX_SIDE || media.height < 1 || media.height > MAX_SIDE
                 || media.durationMs < 0 || media.durationMs > MAX_VIDEO_MS) {
             return null;
@@ -277,6 +313,9 @@ final class Posts {
             if (media.isVideo()) {
                 size.setAttribute("d", media.durationMs);
             }
+            if (media.thumb != null) {
+                size.setAttribute("t", android.util.Base64.encodeToString(media.thumb, android.util.Base64.NO_WRAP));
+            }
         }
         for (TLRPC.MessageEntity entity : post.entities) {
             String type = Stories.entityType(entity);
@@ -307,7 +346,8 @@ final class Posts {
             JSONArray media = new JSONArray();
             for (Media item : post.media) {
                 media.put(new JSONObject().put("url", item.url).put("m", item.mime).put("s", item.size)
-                        .put("w", item.width).put("h", item.height).put("d", item.durationMs));
+                        .put("w", item.width).put("h", item.height).put("d", item.durationMs)
+                        .put("t", item.thumb == null ? "" : android.util.Base64.encodeToString(item.thumb, android.util.Base64.NO_WRAP)));
             }
             json.put("m", media);
             JSONArray entities = new JSONArray();
@@ -345,6 +385,7 @@ final class Posts {
                 one.width = item.optInt("w", 0);
                 one.height = item.optInt("h", 0);
                 one.durationMs = item.optInt("d", 0);
+                one.thumb = thumb(item.optString("t", ""));
                 post.media.add(one);
             }
             JSONArray entities = json.optJSONArray("e");
@@ -364,7 +405,7 @@ final class Posts {
 
     /** Whether a post keeps every limit {@link #parse} sets. */
     private static boolean isValid(Post post) {
-        if (!isId(post.id) || post.published <= 0 || post.text.length() > MAX_TEXT || post.media.isEmpty()
+        if (!isId(post.id) || post.published <= 0 || post.text.length() > MAX_TEXT || post.media.isEmpty() && post.text.trim().isEmpty()
                 || post.media.size() > MAX_MEDIA) {
             return false;
         }

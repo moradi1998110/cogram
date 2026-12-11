@@ -68,10 +68,10 @@ public interface GatewayBackend {
     }
 
     /**
-     * Publishes a post of ours with these files and caption; returns null, deleting the files, when this backend has
-     * no posts or the post is not one it publishes.
+     * Publishes a post of ours with these files and caption, or text alone (no files, sent with randomId); returns
+     * null, deleting the files, when this backend has no posts or the post is not one it publishes.
      */
-    default TLObject publishPost(List<Posts.Upload> uploads, String caption, List<TLRPC.MessageEntity> entities) {
+    default TLObject publishPost(List<Posts.Upload> uploads, String caption, List<TLRPC.MessageEntity> entities, long randomId) {
         for (Posts.Upload upload : uploads) {
             upload.file.delete();
         }

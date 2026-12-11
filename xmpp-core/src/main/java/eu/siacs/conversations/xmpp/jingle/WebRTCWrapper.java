@@ -296,7 +296,7 @@ public class WebRTCWrapper {
         }
 
         if (media.contains(Media.VIDEO)) {
-            addVideoTrack(peerConnection);
+            addVideoTrack(peerConnection, true);
         }
 
         if (media.contains(Media.AUDIO)) {
@@ -308,10 +308,12 @@ public class WebRTCWrapper {
         this.peerConnection = peerConnection;
     }
 
-    private VideoSourceWrapper initializeVideoSourceWrapper() {
+    private VideoSourceWrapper initializeVideoSourceWrapper(final boolean capture) {
         final VideoSourceWrapper existingVideoSourceWrapper = this.videoSourceWrapper;
         if (existingVideoSourceWrapper != null) {
-            existingVideoSourceWrapper.startCapture();
+            if (capture) {
+                existingVideoSourceWrapper.startCapture();
+            }
             return existingVideoSourceWrapper;
         }
         final VideoSourceWrapper videoSourceWrapper =
@@ -321,14 +323,24 @@ public class WebRTCWrapper {
         }
         videoSourceWrapper.initialize(
                 requirePeerConnectionFactory(), requireContext(), eglBase.getEglBaseContext());
-        videoSourceWrapper.startCapture();
+        if (capture) {
+            videoSourceWrapper.startCapture();
+        }
         this.videoSourceWrapper = videoSourceWrapper;
         return videoSourceWrapper;
     }
 
     public synchronized boolean addTrack(final Media media) {
+        return addTrack(media, true);
+    }
+
+    /**
+     * Adds a track. Without capture, a video track starts disabled and the camera stays closed until
+     * {@link #setVideoEnabled(boolean)} turns it on.
+     */
+    public synchronized boolean addTrack(final Media media, final boolean capture) {
         if (media == Media.VIDEO) {
-            return addVideoTrack(requirePeerConnection());
+            return addVideoTrack(requirePeerConnection(), capture);
         } else if (media == Media.AUDIO) {
             return addAudioTrack(requirePeerConnection());
         }
@@ -351,7 +363,7 @@ public class WebRTCWrapper {
         return true;
     }
 
-    private boolean addVideoTrack(final PeerConnection peerConnection) {
+    private boolean addVideoTrack(final PeerConnection peerConnection, final boolean capture) {
         final TrackWrapper<VideoTrack> existing = this.localVideoTrack;
         if (existing != null) {
             final RtpTransceiver transceiver =
@@ -361,12 +373,16 @@ public class WebRTCWrapper {
                 return false;
             }
             transceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV);
-            this.videoSourceWrapper.startCapture();
+            if (capture) {
+                this.videoSourceWrapper.startCapture();
+            } else {
+                existing.track.setEnabled(false);
+            }
             return true;
         }
         final VideoSourceWrapper videoSourceWrapper;
         try {
-            videoSourceWrapper = initializeVideoSourceWrapper();
+            videoSourceWrapper = initializeVideoSourceWrapper(capture);
         } catch (final IllegalStateException e) {
             Log.d(Config.LOGTAG, "could not add video track", e);
             return false;
@@ -376,6 +392,7 @@ public class WebRTCWrapper {
                         .createVideoTrack(
                                 TrackWrapper.id(VideoTrack.class),
                                 videoSourceWrapper.getVideoSource());
+        videoTrack.setEnabled(capture);
         this.localVideoTrack = TrackWrapper.addTrack(peerConnection, videoTrack);
         return true;
     }

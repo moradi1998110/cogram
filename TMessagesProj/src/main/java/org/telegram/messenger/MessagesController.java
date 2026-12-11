@@ -16356,6 +16356,13 @@ public class MessagesController extends BaseController implements NotificationCe
         return 0;
     }
 
+    /** Phogram: starts the pts of a channel answered outside loadMessages, unless it is known already. */
+    public void startChannelPts(long channelId, int pts) {
+        if (channelsPts.get(channelId) == 0 && getMessagesStorage().getChannelPtsSync(channelId) == 0) {
+            channelsPts.put(channelId, pts);
+        }
+    }
+
     private void processChannelsUpdatesQueue(long channelId, int state) {
         ArrayList<TLRPC.Updates> updatesQueue = updatesQueueChannels.get(channelId);
         if (updatesQueue == null) {
@@ -22502,6 +22509,10 @@ public class MessagesController extends BaseController implements NotificationCe
         }
         for (int a = 0, N = allDialogs.size(); a < N; a++) {
             TLRPC.Dialog d = allDialogs.get(a);
+            // Phogram's posts and their comments live in the Posts tab, in no list of chats.
+            if (org.telegram.cogram.CogramGateway.isPostsDialog(d.id)) {
+                continue;
+            }
             if (d instanceof TLRPC.TL_dialog) {
                 ArrayList<MessageObject> messageObjects = dialogMessage.get(d.id);
                 if (messageObjects != null) {

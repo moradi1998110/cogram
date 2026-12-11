@@ -10,6 +10,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import eu.siacs.conversations.entities.Account;
+import eu.siacs.conversations.entities.Contact;
 import eu.siacs.conversations.xml.Element;
 import eu.siacs.conversations.xmpp.Jid;
 import eu.siacs.conversations.xmpp.manager.DiscoManager;
@@ -63,6 +64,11 @@ final class XmppPosts {
     /** Posts the server pushed, new or changed, and those it said were deleted, until the next sync takes them. */
     final ConcurrentLinkedQueue<XmppIdMap.PostRow> arrived = new ConcurrentLinkedQueue<>();
     final ConcurrentLinkedQueue<XmppIdMap.PostRow> deleted = new ConcurrentLinkedQueue<>();
+    // Comments new here, and the ids of those deleted, since the backend last told Telegram.
+    final ConcurrentLinkedQueue<XmppIdMap.CommentRow> commentsArrived = new ConcurrentLinkedQueue<>();
+    final ConcurrentLinkedQueue<Integer> commentsGone = new ConcurrentLinkedQueue<>();
+    // Where each person's older posts go on from on the server; "" once all are read.
+    private final Map<Long, String> older = new java.util.concurrent.ConcurrentHashMap<>();
 
     XmppPosts(XmppIdMap ids, Host host) {
         this.ids = ids;
@@ -92,13 +98,23 @@ final class XmppPosts {
         String node = items.getAttribute("node");
         boolean self = from.equals(account.getJid().asBareJid());
         boolean changed;
-        if (Posts.NODE.equals(node)) {
+        if (node != null && node.startsWith(Posts.COMMENTS_PREFIX)) {
+            // Only from the server's own PubSub service, where comments are.
+            if (!from.equals(pubsubService())) {
+                FileLog.d("cogram: comments event ignored: not from the pubsub service");
+                return;
+            }
+            changed = readComments(node.substring(Posts.COMMENTS_PREFIX.length()), items);
+            FileLog.d("cogram: comments event, " + items.getChildren().size() + " items, taken: " + changed);
+        } else if (Posts.NODE.equals(node)) {
             long owner = host.peerId(from.toString());
             Boolean requested = ids.follows().get(owner);
             if (!self && (requested == null || requested)) {
+                FileLog.d("cogram: posts event ignored: not followed");
                 return;
             }
             changed = readItems(self ? host.selfId() : owner, items, PUBSUB_EVENT);
+            FileLog.d("cogram: posts event, " + items.getChildren().size() + " items, taken: " + changed);
         } else if (FOLLOWING_NODE.equals(node) && self) {
             changed = readFollowing(items, PUBSUB_EVENT, false);
         } else {
@@ -230,7 +246,27 @@ final class XmppPosts {
         }
         Element page = answer.findChild("set", RSM);
         String first = page == null ? null : Posts.content(page, "first", RSM);
-        return items.getChildren().size() < PAGE || first == null || first.length() > 256 ? null : first;
+        String next = items.getChildren().size() < PAGE || first == null || first.length() > 256 ? null : first;
+        // A newest page sets where older ones start only the first time; an older page moves it on.
+        if (before == null) {
+            older.putIfAbsent(owner, next == null ? "" : next);
+        } else {
+            older.put(owner, next == null ? "" : next);
+        }
+        return next;
+    }
+
+    /**
+     * Fetches a page of someone's posts older than those read so far, as the feed or their channel is scrolled
+     * down. Returns false once all their posts are read (no request then).
+     */
+    boolean fetchOlder(long owner) {
+        String cursor = older.get(owner);
+        if ("".equals(cursor)) {
+            return false;
+        }
+        fetch(owner, cursor);
+        return true;
     }
 
     /**
@@ -450,6 +486,69 @@ final class XmppPosts {
         return true;
     }
 
+    /**
+     * Subscribes us to a post's comments, or no longer, so the server sends each comment written or deleted as an
+     * event (see onEvent). Returns whether the server took it.
+     */
+    boolean watchComments(String post, boolean watch) {
+        Jid service = pubsubService();
+        String self = self();
+        if (service == null || self == null || !Posts.isId(post)) {
+            return false;
+        }
+        Iq request = new Iq(Iq.Type.SET);
+        request.setTo(service);
+        Element change = request.addChild("pubsub", PUBSUB).addChild(watch ? "subscribe" : "unsubscribe");
+        change.setAttribute("node", Posts.COMMENTS_PREFIX + post);
+        change.setAttribute("jid", self);
+        return send(request) != null;
+    }
+
+    /**
+     * Takes comments the server sent: those written, only with the writer the server names, and those deleted, of a
+     * post kept here. Returns whether any changed.
+     */
+    private boolean readComments(String post, Element items) {
+        XmppIdMap.PostRow row = Posts.isId(post) ? ids.postByItem(post) : null;
+        if (row == null) {
+            return false;
+        }
+        boolean changed = false;
+        int now = host.now();
+        int read = 0;
+        for (Element child : items.getChildren()) {
+            if (++read > PAGE * 2) {
+                break;
+            }
+            String id = child.getAttribute("id");
+            if ("item".equals(child.getName())) {
+                Jid publisher = Jid.ofOrInvalid(child.getAttribute("publisher"));
+                Posts.Comment comment = Posts.parseComment(id, child.findChild("entry", Posts.ATOM), now);
+                if (comment == null || publisher instanceof Jid.Invalid || ids.comment(row.owner, post, comment.id) != null) {
+                    if (publisher instanceof Jid.Invalid) {
+                        // The server names no writer (ejabberd: mod_pubsub's item_publisher), so none is trusted.
+                        FileLog.d("cogram: comment without its publisher left out");
+                    }
+                    continue;
+                }
+                XmppIdMap.CommentRow kept = ids.putComment(row.owner, post, comment.id,
+                        host.peerId(publisher.asBareJid().toString()), comment.published, comment.text);
+                if (kept != null) {
+                    commentsArrived.add(kept);
+                    changed = true;
+                }
+            } else if ("retract".equals(child.getName()) && id != null) {
+                XmppIdMap.CommentRow gone = ids.comment(row.owner, post, id);
+                if (gone != null) {
+                    ids.deleteComment(gone.id);
+                    commentsGone.add(gone.id);
+                    changed = true;
+                }
+            }
+        }
+        return changed;
+    }
+
     /** Writes a comment of ours on a post. Returns it as kept here, or null when the server did not take it. */
     XmppIdMap.CommentRow comment(long owner, String post, String text) {
         Jid service = pubsubService();
@@ -546,6 +645,51 @@ final class XmppPosts {
             }
         }
         return people;
+    }
+
+    /** Stops someone following us; following again asks first while our account is private. */
+    boolean removeFollower(long peer) {
+        return setSubscription(peer, "none");
+    }
+
+    // Contacts: people who added each other (a mutual presence subscription, which the server confirmed) follow each
+    // other's posts at once, and their requests to follow a private account are approved.
+
+    // Asked once a run: someone with no posts yet answers no, and is asked again on the next start.
+    private final java.util.Set<Long> contactsAsked = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Follows our contacts we do not follow yet, but for those we stopped following (by address). */
+    void followContacts(java.util.Set<String> unfollowed) {
+        Account account = host.account();
+        if (account == null) {
+            return;
+        }
+        for (Contact contact : account.getRoster().getContacts()) {
+            String jid = contact.getAddress().asBareJid().toString();
+            if (!contact.mutualPresenceSubscription() || contact.isSelf() || unfollowed.contains(jid)) {
+                continue;
+            }
+            long peer = host.peerId(jid);
+            if (!ids.follows().containsKey(peer) && contactsAsked.add(peer)) {
+                follow(peer);
+            }
+        }
+    }
+
+    /** Approves the requests of our contacts to follow our private account, or of everyone (all). */
+    void approveRequests(boolean all) {
+        List<Long> pending = followers(true);
+        Account account = host.account();
+        if (pending == null || account == null) {
+            return;
+        }
+        for (long peer : pending) {
+            String jid = host.jid(peer);
+            Contact contact = jid == null ? null : account.getRoster().getContactFromContactList(Jid.ofOrInvalid(jid));
+            if (all || contact != null && contact.mutualPresenceSubscription()) {
+                answerRequest(peer, true);
+            }
+        }
     }
 
     /** Answers a request to follow our private account. Returns whether the server took it. */
