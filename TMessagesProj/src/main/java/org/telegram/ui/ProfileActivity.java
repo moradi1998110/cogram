@@ -2663,7 +2663,10 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 } else if (id == report) {
                     ReportBottomSheet.openChat(ProfileActivity.this, getDialogId());
                 } else if (id == edit_channel) {
-                    if (isTopic) {
+                    if (org.telegram.cogram.CogramGateway.isPostsChannel(chatId)) {
+                        // Phogram: our posts channel has its own settings, not Telegram's channel editing.
+                        presentFragment(new org.telegram.cogram.PostsSettingsActivity());
+                    } else if (isTopic) {
                         presentFragment(TopicCreateFragment.create(chatId, topicId));
                     } else {
                         Bundle args = new Bundle();
