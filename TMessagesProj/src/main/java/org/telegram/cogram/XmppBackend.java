@@ -14,10 +14,13 @@ import android.text.TextUtils;
 
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.BuildVars;
+import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.Utilities;
 import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
+import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.NativeByteBuffer;
 import org.telegram.tgnet.SerializedData;
 import org.telegram.tgnet.TLObject;
@@ -112,7 +115,8 @@ final class XmppBackend implements GatewayBackend {
     private static final long POST_MEDIA = 1L << 61;
     // Where the previews of posts' pictures and videos are kept, apart from every file of Telegram's own.
     private static final long POST_THUMB_VOLUME = -0x50686f67L;
-    private static final long DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000L;
+    // A download that has not moved on for this long is given up; a large one may take far longer in all.
+    private static final long DOWNLOAD_STALL_MS = 2 * 60 * 1000L;
     private static final long DOWNLOAD_POLL_MS = 250;
     private static final long SESSION_TIMEOUT_MS = 20000;
     private static final String ERROR_SEND_FAILED = "COGRAM_SEND_FAILED";
@@ -1657,7 +1661,11 @@ final class XmppBackend implements GatewayBackend {
         if (message.getStatus() != Message.STATUS_RECEIVED) {
             return "";
         }
-        return message.isFileOrImage() && !isDownloading(message) ? "fetched" : "fetching";
+        if (message.isFileOrImage() && !isDownloading(message)) {
+            return "fetched";
+        }
+        // The engine learns a file's size when it checks it, and Telegram then shows the size on the file.
+        return "fetching " + message.getFileParams().getSize();
     }
 
     /** Returns an edit or reactions update when the message changed since Telegram last got it. */
@@ -3471,26 +3479,7 @@ final class XmppBackend implements GatewayBackend {
             return null;
         }
         File file = FileBackend.getAvatarFile(context, avatar);
-        if (!file.exists()) {
-            return null;
-        }
-        try (RandomAccessFile input = new RandomAccessFile(file, "r")) {
-            int length = (int) Math.max(0, Math.min(limit, input.length() - offset));
-            byte[] bytes = new byte[length];
-            input.seek(offset);
-            input.readFully(bytes);
-            NativeByteBuffer buffer = new NativeByteBuffer(length);
-            buffer.buffer.put(bytes);
-            buffer.buffer.position(0);
-            TLRPC.TL_upload_file result = new TLRPC.TL_upload_file();
-            result.type = new TLRPC.TL_storage_fileUnknown();
-            result.mtime = (int) (file.lastModified() / 1000);
-            result.bytes = buffer;
-            return result;
-        } catch (Exception e) {
-            FileLog.e(e);
-            return null;
-        }
+        return file.exists() ? filePart(file, offset, limit) : null;
     }
 
     private synchronized Message findMessage(String uuid) {
@@ -3506,12 +3495,17 @@ final class XmppBackend implements GatewayBackend {
         return null;
     }
 
+    /** The chat files being fetched for Telegram, by media id; guarded by itself. */
+    private final Map<Long, MediaFetch> fetches = new HashMap<>();
+    // Follows the fetches, so no request holds a thread while its file downloads.
+    private final java.util.concurrent.ScheduledExecutorService fetchWatch = Executors.newSingleThreadScheduledExecutor();
+
     /**
-     * Serves part of a file in a chat, fetching it first when the engine has not, which can take a
-     * while. It is not synchronized, so the rest of the gateway keeps working meanwhile.
+     * Serves part of a file in a chat. A file the engine does not have yet is fetched first, and the
+     * answer follows once it is on the phone, while the gateway goes on serving other files.
      */
     @Override
-    public TLRPC.TL_upload_file mediaFile(long mediaId, long offset, int limit) {
+    public TLObject mediaFile(long mediaId, long offset, int limit) {
         // A post's picture or video is no message of the engine's: it is fetched from its link (see PostMedia).
         XmppIdMap.PostPart post = ids.postPart((int) (mediaId & 0xffffffffL));
         if (post != null) {
@@ -3531,45 +3525,202 @@ final class XmppBackend implements GatewayBackend {
             return null;
         }
         // An older file, such as a story's that its chat does not show, may be only in the engine's database.
-        String uuid = ids.messageUuid((int) (mediaId & 0xffffffffL));
-        Message message = uuid == null ? null : messageWithUuid(uuid);
+        int messageId = (int) (mediaId & 0xffffffffL);
+        XmppConnectionService engine = service;
+        Message message = engine == null ? null : engineMessage(messageId);
         if (message == null) {
             return null;
         }
-        File file = service.getFileBackend().getFile(message);
-        long deadline = System.currentTimeMillis() + DOWNLOAD_TIMEOUT_MS;
-        boolean requested = false;
-        boolean started = false;
-        while (!file.exists() || isDownloading(message)) {
-            Transferable transferable = message.getTransferable();
-            if (!requested && !isDownloading(message)) {
-                // A file above the size the engine takes on its own waits, offered, for the user to ask for it, and
-                // the engine counts that offer as a download in progress; opening it here is that ask. After a
-                // restart the offer is a placeholder that cannot start, and a new download takes its place.
-                if (!isOffered(transferable) || !transferable.start()) {
-                    service.getHttpConnectionManager().createNewDownloadConnection(message, true);
-                }
-                requested = true;
-                FileLog.d("cogram: fetching media " + mediaId + (isOffered(transferable) ? ", offered" : ""));
-            }
-            started |= isDownloading(message);
-            if (System.currentTimeMillis() > deadline || requested && transferable != null
-                    && (transferable.getStatus() == Transferable.STATUS_FAILED || transferable.getStatus() == Transferable.STATUS_CANCELLED
-                    // Back to an offer once it had started: the download failed (the engine says so this way too).
-                    || started && isOffered(transferable))) {
-                FileLog.d("cogram: fetching media " + mediaId + " failed, status "
-                        + (transferable == null ? "none" : Integer.toHexString(transferable.getStatus())));
-                return null;
-            }
-            try {
-                Thread.sleep(DOWNLOAD_POLL_MS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return null;
-            }
-            file = service.getFileBackend().getFile(message);
+        File file = engine.getFileBackend().getFile(message);
+        if (file.exists() && !isDownloading(message)) {
+            return filePart(file, offset, limit);
         }
-        return filePart(file, offset, limit);
+        synchronized (fetches) {
+            MediaFetch fetch = fetches.get(mediaId);
+            if (fetch == null) {
+                fetch = new MediaFetch(engine, mediaId, message);
+                fetches.put(mediaId, fetch);
+                fetchWatch.execute(fetch);
+            }
+            return fetch.add(offset, limit);
+        }
+    }
+
+    /** A part of a file Telegram asked for while the file is being fetched. */
+    private static final class PendingPart {
+        final long offset;
+        final int limit;
+        final DeferredReply reply = new DeferredReply();
+
+        PendingPart(long offset, int limit) {
+            this.offset = offset;
+            this.limit = limit;
+        }
+    }
+
+    /**
+     * A chat file the engine fetches because Telegram asked for it. Telegram asks for several parts at
+     * once, which all wait for this one download, and it shows the engine's progress meanwhile.
+     * It runs on fetchWatch alone, so only its parts need guarding.
+     */
+    private final class MediaFetch implements Runnable {
+        private final XmppConnectionService engine;
+        private final long mediaId;
+        private final Message message;
+        // Guarded by fetches.
+        private final List<PendingPart> parts = new ArrayList<>();
+        private boolean requested;
+        private boolean mayStartAgain;
+        private boolean started;
+        private int lastStatus;
+        private int lastProgress = -1;
+        private long deadline;
+        private String loadName;
+
+        MediaFetch(XmppConnectionService engine, long mediaId, Message message) {
+            this.engine = engine;
+            this.mediaId = mediaId;
+            this.message = message;
+        }
+
+        DeferredReply add(long offset, int limit) {
+            PendingPart part = new PendingPart(offset, limit);
+            parts.add(part);
+            return part.reply;
+        }
+
+        @Override
+        public void run() {
+            try {
+                step();
+            } catch (RuntimeException e) {
+                FileLog.e(e);
+                finish(null);
+            }
+        }
+
+        private void step() {
+            File file = engine.getFileBackend().getFile(message);
+            if (file.exists() && !isDownloading(message)) {
+                finish(file);
+                return;
+            }
+            Transferable transferable = message.getTransferable();
+            if (!requested) {
+                request(transferable);
+            } else if (isDownloading(message)) {
+                started = true;
+            } else if (transferable == null || transferable.getStatus() == Transferable.STATUS_FAILED
+                    || transferable.getStatus() == Transferable.STATUS_CANCELLED) {
+                // The engine lets go of a download that failed.
+                fail(transferable);
+                return;
+            } else if (mayStartAgain && transferable.getStatus() == Transferable.STATUS_OFFER) {
+                // A file of unknown size is checked first, and the engine leaves one above the size it takes on
+                // its own offered. The user asked for this one, so it comes now.
+                mayStartAgain = false;
+                started = false;
+                transferable.start();
+            } else if (started && isOffered(transferable)) {
+                // Back to an offer once it had started: the download failed (the engine says so this way too).
+                fail(transferable);
+                return;
+            }
+            if (moved(message.getTransferable())) {
+                deadline = System.currentTimeMillis() + DOWNLOAD_STALL_MS;
+            } else if (System.currentTimeMillis() > deadline) {
+                fail(message.getTransferable());
+                return;
+            }
+            fetchWatch.schedule(this, DOWNLOAD_POLL_MS, TimeUnit.MILLISECONDS);
+        }
+
+        private void request(Transferable transferable) {
+            // A file above the size the engine takes on its own waits, offered, for the user to ask for it; opening it
+            // here is that ask. After a restart the offer is a placeholder that cannot start, and a new download takes
+            // its place.
+            boolean plainOffer = transferable != null && transferable.getStatus() == Transferable.STATUS_OFFER;
+            boolean offerStarted = isOffered(transferable) && transferable.start();
+            if (!offerStarted) {
+                engine.getHttpConnectionManager().createNewDownloadConnection(message, true);
+            }
+            // An offer whose size is known downloads at once; any other download may stop at checking the size.
+            mayStartAgain = !(offerStarted && plainOffer);
+            requested = true;
+            FileLog.d("cogram: fetching media " + mediaId + (offerStarted ? ", offered" : ""));
+        }
+
+        /** Whether the download moved on since the last look; a download that did shows its progress. */
+        private boolean moved(Transferable transferable) {
+            int status = transferable == null ? Transferable.STATUS_UNKNOWN : transferable.getStatus();
+            int progress = transferable == null ? 0 : transferable.getProgress();
+            if (status == lastStatus && progress == lastProgress) {
+                return false;
+            }
+            lastStatus = status;
+            lastProgress = progress;
+            if (status == Transferable.STATUS_DOWNLOADING) {
+                showProgress(transferable.getFileSize(), progress);
+            }
+            return true;
+        }
+
+        /**
+         * Telegram learns of a file's progress as its parts arrive, and these parts only come once the whole
+         * file is here, so the engine's progress is posted as Telegram posts its own.
+         */
+        private void showProgress(Long size, int percent) {
+            if (size == null || size <= 0) {
+                return;
+            }
+            if (loadName == null) {
+                loadName = telegramName();
+            }
+            if (loadName.isEmpty()) {
+                return;
+            }
+            long loaded = size * Math.min(100, Math.max(0, percent)) / 100;
+            NotificationCenter.getInstance(UserConfig.selectedAccount).postNotificationNameOnUIThread(
+                    NotificationCenter.fileLoadProgressChanged, loadName, loaded, (long) size);
+        }
+
+        /** The name Telegram knows the file by, which it shows a download's progress under. */
+        private String telegramName() {
+            TLRPC.MessageMedia media;
+            synchronized (XmppBackend.this) {
+                if (service == null) {
+                    return "";
+                }
+                media = media(message, (int) (mediaId & 0xffffffffL), (int) (message.getTimeSent() / 1000));
+            }
+            return media.document == null ? "" : FileLoader.getAttachFileName(media.document);
+        }
+
+        private void fail(Transferable transferable) {
+            FileLog.d("cogram: fetching media " + mediaId + " failed, status "
+                    + (transferable == null ? "none" : Integer.toHexString(transferable.getStatus())));
+            finish(null);
+        }
+
+        /** Answers every part waiting, from the file, or with an error when it could not be fetched. */
+        private void finish(File file) {
+            List<PendingPart> waiting;
+            synchronized (fetches) {
+                fetches.remove(mediaId);
+                waiting = new ArrayList<>(parts);
+            }
+            for (PendingPart part : waiting) {
+                TLRPC.TL_upload_file answer = file == null ? null : filePart(file, part.offset, part.limit);
+                if (answer != null) {
+                    part.reply.complete(answer, null);
+                } else {
+                    TLRPC.TL_error error = new TLRPC.TL_error();
+                    error.code = 400;
+                    error.text = CogramGateway.ERROR_UNSUPPORTED;
+                    part.reply.complete(null, error);
+                }
+            }
+        }
     }
 
     /** Part of a file on this device, as Telegram's loaders ask for it. */
