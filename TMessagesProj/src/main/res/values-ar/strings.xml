@@ -1580,6 +1580,8 @@
     <string name="PhogramWhatsOnYourMind">بماذا تفكر؟</string>
     <string name="PhogramViewProfile">عرض الملف الشخصي</string>
     <string name="PhogramUnfollow">إلغاء المتابعة</string>
+    <string name="PhogramClips">مقاطع</string>
+    <string name="PhogramOpenVideo">فتح في المشغّل</string>
     <string name="PhogramPostsSettings">إعدادات المنشورات</string>
     <string name="PhogramPrivateAccount">حساب خاص</string>
     <string name="PhogramPrivateAccountInfo">عندما يكون حسابك خاصاً، لا يرى منشوراتك إلا من توافق عليهم. جهات الاتصال المتبادلة تُقبل تلقائياً، ومتابِعوك الحاليون يبقون.</string>

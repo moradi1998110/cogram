@@ -11957,6 +11957,8 @@
     <string name="PhogramWhatsOnYourMind">What\'s on your mind?</string>
     <string name="PhogramViewProfile">View profile</string>
     <string name="PhogramUnfollow">Unfollow</string>
+    <string name="PhogramClips">Clips</string>
+    <string name="PhogramOpenVideo">Open in the player</string>
     <string name="PhogramPostsSettings">Posts settings</string>
     <string name="PhogramPrivateAccount">Private account</string>
     <string name="PhogramPrivateAccountInfo">When your account is private, only people you approve see your posts. Your mutual contacts are approved by themselves, and your followers stay.</string>

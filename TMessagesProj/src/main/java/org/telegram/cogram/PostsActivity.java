@@ -62,6 +62,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
 
     private static final int MENU_NEW_POST = 1;
     private static final int MENU_SETTINGS = 3;
+    private static final int MENU_CLIPS = 4;
     private static final int PAGE = 40;
     private static final int TYPE_STORIES = 0;
     private static final int TYPE_COMPOSER = 1;
@@ -160,6 +161,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                     }
                 });
         searchItem.setSearchFieldHint(LocaleController.getString(R.string.PhogramSearchPosts));
+        menu.addItem(MENU_CLIPS, R.drawable.msg_video).setContentDescription(LocaleController.getString(R.string.PhogramClips));
         menu.addItem(MENU_NEW_POST, R.drawable.msg_add).setContentDescription(LocaleController.getString(R.string.PhogramNewPost));
         menu.addItem(0, R.drawable.ic_ab_other).addSubItem(MENU_SETTINGS, R.drawable.msg_settings, LocaleController.getString(R.string.PhogramPostsSettings));
         actionBar.setActionBarMenuOnItemClick(new org.telegram.ui.ActionBar.ActionBar.ActionBarMenuOnItemClick() {
@@ -169,6 +171,8 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                     finishFragment();
                 } else if (id == MENU_NEW_POST) {
                     openGallery();
+                } else if (id == MENU_CLIPS) {
+                    openClips(null);
                 } else if (id == MENU_SETTINGS) {
                     presentFragment(new PostsSettingsActivity());
                 }
@@ -316,12 +320,12 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
 
     // The feed plays one video at a time, with sound: the most visible post whose only media is a video. Where each
     // video stopped is kept, so it goes on from there when it comes back, in the feed or opened in full.
-    private static final String PREFERENCE_MUTED = "posts_feed_muted";
+    static final String PREFERENCE_MUTED = "posts_feed_muted";
     private static final float VISIBLE_TO_PLAY = 0.6f;
     private VideoPlayer player;
     private PostCell playingCell;
     private MessageObject playing;
-    private final HashMap<Integer, Long> positions = new HashMap<>();
+    final HashMap<Integer, Long> positions = new HashMap<>();
 
     /** Plays the video most in view, if any is enough in view, and stops the one that no longer is. */
     private void checkPlayer() {
@@ -419,7 +423,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     }
 
     /** Sound is on unless turned off here, or the phone is silent. */
-    private boolean isMuted() {
+    static boolean isMuted() {
         android.media.AudioManager audio = (android.media.AudioManager) ApplicationLoader.applicationContext.getSystemService(Context.AUDIO_SERVICE);
         boolean silent = audio != null && audio.getRingerMode() != android.media.AudioManager.RINGER_MODE_NORMAL;
         return silent || MessagesController.getGlobalMainSettings().getBoolean(PREFERENCE_MUTED, false);
@@ -912,8 +916,12 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             if (getParentActivity() == null || index >= media.size()) {
                 return;
             }
-            // A video goes on in full from where the feed played it.
+            // A single video opens among the feed's other videos, swiped up and down; an album in Telegram's viewer.
             MessageObject opened = media.get(index);
+            if (media.size() == 1 && opened.isVideo() && opened.messageOwner.grouped_id == 0) {
+                openClips(opened);
+                return;
+            }
             if (opened == playing && player != null && opened.getDuration() > 0) {
                 opened.forceSeekTo = Math.min(1f, player.getCurrentPosition() / 1000f / (float) opened.getDuration());
             }
@@ -924,7 +932,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
 
         @Override
         public void openComments(MessageObject post) {
-            PostsActivity.this.openComments(post);
+            PostsActivity.this.openComments(post, PostsActivity.this);
         }
 
         @Override
@@ -950,7 +958,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             long author = first.getFromChatId();
             ItemOptions options = ItemOptions.makeOptions(PostsActivity.this, anchor);
             if (author == getUserConfig().getClientUserId()) {
-                options.add(R.drawable.msg_delete, LocaleController.getString(R.string.Delete), true, () -> deletePost(post));
+                options.add(R.drawable.msg_delete, LocaleController.getString(R.string.Delete), true, () -> deletePost(post, null));
             } else {
                 options.add(R.drawable.msg_openprofile, LocaleController.getString(R.string.PhogramViewProfile), () -> openProfile(author));
                 options.add(R.drawable.msg_leave, LocaleController.getString(R.string.PhogramUnfollow), true, () -> unfollow(author));
@@ -959,8 +967,25 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         }
     };
 
+    /** Opens the feed's videos from this one, or from the newest (null). */
+    private void openClips(MessageObject from) {
+        ArrayList<MessageObject> clips = new ArrayList<>();
+        for (List<MessageObject> post : posts) {
+            if (ClipsActivity.isClip(post)) {
+                clips.add(post.get(0));
+            }
+        }
+        if (clips.isEmpty()) {
+            return;
+        }
+        if (from != null && from == playing && player != null) {
+            positions.put(from.getId(), player.getCurrentPosition());
+        }
+        presentFragment(new ClipsActivity(this, clips, Math.max(0, clips.indexOf(from))));
+    }
+
     /** Opens a post's comments: Telegram's page of a channel post's comments, for the thread the gateway answers. */
-    private void openComments(MessageObject post) {
+    void openComments(MessageObject post, BaseFragment from) {
         TLRPC.TL_messages_getDiscussionMessage request = new TLRPC.TL_messages_getDiscussionMessage();
         request.peer = getMessagesController().getInputPeer(-Posts.FEED_ID);
         request.msg_id = post.getId();
@@ -985,11 +1010,11 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             ChatActivity comments = new ChatActivity(args);
             comments.setThreadMessages(thread, getMessagesController().getChat(Posts.FEED_ID), post.getId(),
                     discussion.read_inbox_max_id, discussion.read_outbox_max_id, null);
-            presentFragment(comments);
+            from.presentFragment(comments);
         }));
     }
 
-    private void deletePost(List<MessageObject> post) {
+    void deletePost(List<MessageObject> post, Runnable deleted) {
         if (getParentActivity() == null) {
             return;
         }
@@ -1003,6 +1028,9 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             }
             getMessagesController().deleteMessages(ids, null, null, -Posts.FEED_ID, 0, true, ChatActivity.MODE_DEFAULT);
             removePosts(ids);
+            if (deleted != null) {
+                deleted.run();
+            }
         });
         builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         AlertDialog dialog = builder.create();
@@ -1014,7 +1042,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     }
 
     /** Stops following someone, as leaving their posts channel does (see XmppBackend#follow). */
-    private void unfollow(long userId) {
+    void unfollow(long userId) {
         TLRPC.User user = getMessagesController().getUser(userId);
         TLRPC.User self = getUserConfig().getCurrentUser();
         if (user == null || self == null) {
