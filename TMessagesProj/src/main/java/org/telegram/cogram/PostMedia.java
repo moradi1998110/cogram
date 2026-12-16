@@ -21,6 +21,9 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
@@ -290,6 +293,9 @@ final class PostMedia {
             if (account == null || !directory.isDirectory() && !directory.mkdirs()) {
                 return false;
             }
+            if (media.isVideo()) {
+                faststart(file);
+            }
             AEADBlockCipher cipher = GCMBlockCipher.newInstance(AESEngine.newInstance());
             cipher.init(true, new AEADParameters(new KeyParameter(Arrays.copyOfRange(secret, IV_BYTES, secret.length)),
                     TAG_BYTES * 8, Arrays.copyOfRange(secret, 0, IV_BYTES)));
@@ -475,6 +481,10 @@ final class PostMedia {
             if (!response.isSuccessful() || body == null) {
                 throw new IOException("HTTP " + response.code());
             }
+            // Whether the server could serve a part of a file, which would let a video play from its end too.
+            if (RANGES_TOLD.compareAndSet(false, true)) {
+                FileLog.d("cogram: post media server ranges: " + response.header("Accept-Ranges"));
+            }
             OutputStream sink = new FileOutputStream(out);
             if (encrypted) {
                 byte[] secret = hex(url.substring(hash + 1));
@@ -496,6 +506,141 @@ final class PostMedia {
             }; OutputStream o = sink) {
                 copy(in, o, Posts.MAX_FILE_BYTES + TAG_BYTES);
             }
+        }
+    }
+
+    // A video's index (the MP4 "moov" box) tells where its frames are; players read it first. Cameras and Telegram's
+    // compression write it last, which a download from the start reaches only at the end, so the video would wait
+    // for its whole file. It goes first instead, as qt-faststart does, with the frames' offsets moved by its size.
+    private static final int MOOV = 0x6d6f6f76;
+    private static final int MDAT = 0x6d646174;
+    private static final int STCO = 0x7374636f;
+    private static final int CO64 = 0x636f3634;
+    private static final int[] CONTAINERS = {0x7472616b /* trak */, 0x6d646961 /* mdia */, 0x6d696e66 /* minf */, 0x7374626c /* stbl */};
+    private static final long MAX_MOOV_BYTES = 16L * 1024 * 1024;
+    private static final java.util.concurrent.atomic.AtomicBoolean RANGES_TOLD = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** Puts a video's index before its frames, in place; a file already so, or not understood, stays as it is. */
+    private static void faststart(File file) {
+        File moved = new File(file.getPath() + ".fast");
+        boolean done = false;
+        try (RandomAccessFile in = new RandomAccessFile(file, "r")) {
+            long length = in.length();
+            long moovAt = -1;
+            long moovSize = 0;
+            long mdatAt = -1;
+            for (long at = 0; at + 8 <= length; ) {
+                in.seek(at);
+                long size = in.readInt() & 0xffffffffL;
+                int type = in.readInt();
+                long header = 8;
+                if (size == 1) {
+                    size = in.readLong();
+                    header = 16;
+                } else if (size == 0) {
+                    size = length - at;
+                }
+                if (size < header || size > length - at) {
+                    return;
+                }
+                if (type == MOOV) {
+                    moovAt = at;
+                    moovSize = size;
+                } else if (type == MDAT && mdatAt < 0) {
+                    mdatAt = at;
+                }
+                at += size;
+            }
+            if (moovAt < mdatAt || mdatAt < 0 || moovSize > MAX_MOOV_BYTES) {
+                return;
+            }
+            byte[] moov = new byte[(int) moovSize];
+            in.seek(moovAt);
+            in.readFully(moov);
+            // An index this big has a 64-bit size, which no phone's video needs.
+            if (ByteBuffer.wrap(moov).getInt(0) == 1 || !shift(ByteBuffer.wrap(moov), 8, moov.length, moovSize, mdatAt, moovAt)) {
+                return;
+            }
+            try (FileOutputStream out = new FileOutputStream(moved)) {
+                FileChannel source = in.getChannel();
+                FileChannel target = out.getChannel();
+                transfer(source, 0, mdatAt, target);
+                target.write(ByteBuffer.wrap(moov));
+                transfer(source, mdatAt, moovAt - mdatAt, target);
+                transfer(source, moovAt + moovSize, length - moovAt - moovSize, target);
+            }
+            done = moved.length() == length;
+        } catch (IOException e) {
+            FileLog.e("cogram: post video index not moved", e);
+        } finally {
+            if (done && moved.renameTo(file)) {
+                FileLog.d("cogram: post video index moved to the front");
+            } else {
+                moved.delete();
+            }
+        }
+    }
+
+    /**
+     * Moves by {@code by} the frames' offsets in the boxes between {@code from} and {@code to} of an index, going
+     * into the boxes that hold them. Returns false for one it does not understand, or an offset outside the frames.
+     */
+    private static boolean shift(ByteBuffer index, int from, int to, long by, long low, long high) {
+        for (int at = from; at + 8 <= to; ) {
+            long size = index.getInt(at) & 0xffffffffL;
+            int type = index.getInt(at + 4);
+            if (size < 8 || size > to - at) {
+                return false;
+            }
+            int end = at + (int) size;
+            if (isContainer(type)) {
+                if (!shift(index, at + 8, end, by, low, high)) {
+                    return false;
+                }
+            } else if (type == STCO || type == CO64) {
+                int width = type == STCO ? 4 : 8;
+                long count = index.getInt(at + 12) & 0xffffffffL;
+                if (at + 16 + count * width > end) {
+                    return false;
+                }
+                for (int i = 0; i < count; i++) {
+                    int position = at + 16 + i * width;
+                    long offset = width == 4 ? index.getInt(position) & 0xffffffffL : index.getLong(position);
+                    if (offset < low || offset >= high) {
+                        return false;
+                    }
+                    offset += by;
+                    if (width == 4) {
+                        if (offset > 0xffffffffL) {
+                            return false;
+                        }
+                        index.putInt(position, (int) offset);
+                    } else {
+                        index.putLong(position, offset);
+                    }
+                }
+            }
+            at = end;
+        }
+        return true;
+    }
+
+    private static boolean isContainer(int type) {
+        for (int container : CONTAINERS) {
+            if (container == type) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void transfer(FileChannel source, long from, long count, FileChannel target) throws IOException {
+        for (long sent = 0; sent < count; ) {
+            long moved = source.transferTo(from + sent, count - sent, target);
+            if (moved <= 0) {
+                throw new IOException("video not copied");
+            }
+            sent += moved;
         }
     }
 
