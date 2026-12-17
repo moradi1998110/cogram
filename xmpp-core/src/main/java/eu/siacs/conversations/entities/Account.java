@@ -14,6 +14,7 @@ import de.gultsch.common.MiniUri;
 import eu.siacs.conversations.Config;
 import eu.siacs.conversations.R;
 import eu.siacs.conversations.crypto.PgpDecryptionService;
+import eu.siacs.conversations.crypto.SecretBox;
 import eu.siacs.conversations.crypto.axolotl.AxolotlService;
 import eu.siacs.conversations.crypto.sasl.ChannelBinding;
 import eu.siacs.conversations.crypto.sasl.ChannelBindingMechanism;
@@ -91,6 +92,7 @@ public class Account extends AbstractEntity implements AvatarService.Avatar {
     private String fastMechanism;
     private String fastToken;
     private ServiceOutageStatus serviceOutageStatus;
+    private boolean storedUnsealed = false;
 
     public Account(final Jid jid, final String password) {
         this(
@@ -164,10 +166,12 @@ public class Account extends AbstractEntity implements AvatarService.Avatar {
                             + cursor.getString(cursor.getColumnIndexOrThrow(SERVER)));
             throw new AssertionError(e);
         }
-        return new Account(
+        final String password = cursor.getString(cursor.getColumnIndexOrThrow(PASSWORD));
+        final String fastToken = cursor.getString(cursor.getColumnIndexOrThrow(FAST_TOKEN));
+        final Account account = new Account(
                 cursor.getString(cursor.getColumnIndexOrThrow(UUID)),
                 jid,
-                cursor.getString(cursor.getColumnIndexOrThrow(PASSWORD)),
+                SecretBox.open(password),
                 cursor.getInt(cursor.getColumnIndexOrThrow(OPTIONS)),
                 cursor.getString(cursor.getColumnIndexOrThrow(ROSTERVERSION)),
                 Keys.parse(cursor.getString(cursor.getColumnIndexOrThrow(KEYS))),
@@ -181,7 +185,16 @@ public class Account extends AbstractEntity implements AvatarService.Avatar {
                 cursor.getString(cursor.getColumnIndexOrThrow(PINNED_MECHANISM)),
                 cursor.getString(cursor.getColumnIndexOrThrow(PINNED_CHANNEL_BINDING)),
                 cursor.getString(cursor.getColumnIndexOrThrow(FAST_MECHANISM)),
-                cursor.getString(cursor.getColumnIndexOrThrow(FAST_TOKEN)));
+                SecretBox.open(fastToken));
+        account.storedUnsealed =
+                !Strings.isNullOrEmpty(password) && !SecretBox.isSealed(password)
+                        || !Strings.isNullOrEmpty(fastToken) && !SecretBox.isSealed(fastToken);
+        return account;
+    }
+
+    /** Whether its secrets were read as plain text, as they were stored before SecretBox. */
+    public boolean isStoredUnsealed() {
+        return storedUnsealed;
     }
 
     // TODO remove this method and call HttpUploadManager directly i
@@ -279,7 +292,8 @@ public class Account extends AbstractEntity implements AvatarService.Avatar {
     }
 
     public String getPassword() {
-        return password;
+        // Opened again when the keystore failed while the account was read.
+        return SecretBox.open(password);
     }
 
     public void setPassword(final String password) {
@@ -463,7 +477,7 @@ public class Account extends AbstractEntity implements AvatarService.Avatar {
         values.put(UUID, uuid);
         values.put(USERNAME, jid.getLocal());
         values.put(SERVER, jid.getDomain().toString());
-        values.put(PASSWORD, password);
+        values.put(PASSWORD, SecretBox.seal(password));
         values.put(OPTIONS, options);
         values.put(KEYS, Services.GSON.toJson(this.keys));
         values.put(ROSTERVERSION, rosterVersion);
@@ -477,7 +491,7 @@ public class Account extends AbstractEntity implements AvatarService.Avatar {
         values.put(PINNED_MECHANISM, pinnedMechanism);
         values.put(PINNED_CHANNEL_BINDING, pinnedChannelBinding);
         values.put(FAST_MECHANISM, this.fastMechanism);
-        values.put(FAST_TOKEN, this.fastToken);
+        values.put(FAST_TOKEN, SecretBox.seal(this.fastToken));
         return values;
     }
 

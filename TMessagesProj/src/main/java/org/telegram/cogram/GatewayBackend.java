@@ -261,6 +261,55 @@ public interface GatewayBackend {
     default void allowUnencrypted(long dialogId) {
     }
 
+    /** A device messages to someone are encrypted for, by its key's fingerprint. */
+    final class DeviceKey {
+        /** The user compared the fingerprint. */
+        static final int VERIFIED = 0;
+        /** Encrypted for without that, as a first device is. */
+        static final int TRUSTED = 1;
+        static final int REFUSED = 2;
+
+        static final int SCAN_VERIFIED = 0;
+        /** The code's devices are verified, and we encrypt for others that it does not name. */
+        static final int SCAN_OTHERS_LEFT = 1;
+        /** None of the devices we encrypt for is in the code, as when someone stands between. */
+        static final int SCAN_NO_MATCH = 2;
+        static final int SCAN_WRONG_PERSON = 3;
+        static final int SCAN_NOT_CODE = 4;
+        /** Kept for the first encrypted message, as no device of theirs is known yet. */
+        static final int SCAN_SAVED = 5;
+
+        final String fingerprint;
+        final boolean verified;
+        final boolean trusted;
+        final boolean thisDevice;
+
+        DeviceKey(String fingerprint, boolean verified, boolean trusted, boolean thisDevice) {
+            this.fingerprint = fingerprint;
+            this.verified = verified;
+            this.trusted = trusted;
+            this.thisDevice = thisDevice;
+        }
+    }
+
+    /** The devices in use of a contact, or of our account with this one first. */
+    default List<DeviceKey> deviceKeys(long userId) {
+        return java.util.Collections.emptyList();
+    }
+
+    default void trustDevice(String fingerprint, int trust) {
+    }
+
+    /** What our QR code says: our address and the fingerprints of our devices; null when not known. */
+    default String ownDevicesCode() {
+        return null;
+    }
+
+    /** Verifies someone's devices by the QR code their phone shows, and returns what came of it. */
+    default int verifyDevices(long userId, String code) {
+        return DeviceKey.SCAN_NOT_CODE;
+    }
+
     /** Whether a room keeps its members' addresses hidden, so its readers cannot be known. */
     default boolean roomReadersUnknown(long channelId) {
         return false;

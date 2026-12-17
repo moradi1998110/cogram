@@ -607,6 +607,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
     private final static int enable_no_forwards = 46;
     private final static int disable_no_forwards = 47;
     private final static int send_money = 48;
+    private final static int verify_devices = 1001;
 
     private Rect rect = new Rect();
 
@@ -2791,6 +2792,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     MediaActivity fragment = new MediaActivity(args, null);
                     fragment.setChatInfo(chatInfo);
                     presentFragment(fragment);
+                } else if (id == verify_devices) {
+                    presentFragment(org.telegram.cogram.DeviceKeysActivity.of(userId));
                 } else if (id == start_secret_chat) {
                     AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), resourcesProvider);
                     builder.setTitle(LocaleController.getString(R.string.AreYouSureSecretChatTitle));
@@ -12233,6 +12236,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     otherItem.addSubItem(block_contact, !userBlocked ? R.drawable.msg_block : R.drawable.msg_block, !userBlocked ? LocaleController.getString(R.string.BlockContact) : LocaleController.getString(R.string.Unblock));
                     otherItem.addSubItem(edit_contact, R.drawable.msg_edit, LocaleController.getString(R.string.EditContact));
                     otherItem.addSubItem(delete_contact, R.drawable.msg_delete, LocaleController.getString(R.string.DeleteContact));
+                }
+                if (CogramGateway.ENABLED && !UserObject.isDeleted(user) && !isBot && !CogramGateway.isAssistantDialog(userId)) {
+                    otherItem.addSubItem(verify_devices, R.drawable.msg_secret, LocaleController.getString(R.string.PhogramVerifyDevices));
                 }
                 if (!UserObject.isDeleted(user) && !isBot && currentEncryptedChat == null && !userBlocked && userId != 333000 && userId != 777000 && userId != 42777) {
                     if (!BuildVars.IS_BILLING_UNAVAILABLE && !user.self && !user.bot && !MessagesController.isSupportUser(user) && !getMessagesController().premiumPurchaseBlocked()) {

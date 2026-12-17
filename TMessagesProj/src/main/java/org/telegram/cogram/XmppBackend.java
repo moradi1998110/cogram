@@ -52,8 +52,11 @@ import com.google.common.util.concurrent.FutureCallback;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.MoreExecutors;
+import de.gultsch.common.MiniUri;
 import eu.siacs.conversations.Conversations;
 import eu.siacs.conversations.crypto.axolotl.AxolotlService;
+import eu.siacs.conversations.crypto.axolotl.FingerprintStatus;
+import eu.siacs.conversations.crypto.axolotl.XmppAxolotlSession;
 import eu.siacs.conversations.entities.Account;
 import eu.siacs.conversations.entities.Contact;
 import eu.siacs.conversations.entities.Conversation;
@@ -518,7 +521,9 @@ final class XmppBackend implements GatewayBackend {
         }
         long time = System.currentTimeMillis();
         TLRPC.TL_messageActionCustomAction action = new TLRPC.TL_messageActionCustomAction();
-        action.message = LocaleController.formatString(R.string.PhogramNewDevice, UserObject.getUserName(user));
+        // With a verified contact the engine sends nothing to the new device yet.
+        boolean held = conversation.getAccount().getAxolotlService().hasVerifiedKeys(owner.toString());
+        action.message = LocaleController.formatString(held ? R.string.PhogramNewDeviceHeld : R.string.PhogramNewDevice, UserObject.getUserName(user));
         TLRPC.TL_messageService tl = new TLRPC.TL_messageService();
         tl.id = ids.messageId("new-device:" + java.util.UUID.randomUUID(), time);
         tl.date = (int) (time / 1000);
@@ -743,7 +748,10 @@ final class XmppBackend implements GatewayBackend {
                 AxolotlService.SessionReadiness readiness = axolotl.prepareSessions(conversation, SESSION_TIMEOUT_MS);
                 String consent = unencryptedKey(conversation.getAccount(), conversation.getAddress());
                 if (readiness == AxolotlService.SessionReadiness.FAILED) {
-                    failed.accept(ERROR_SEND_FAILED);
+                    // The engine sends to no new device of a contact with a verified one before it is verified too.
+                    boolean unverified = !isRoom(conversation) && conversation.getAccount().isOnlineAndConnected()
+                            && axolotl.hasVerifiedKeys(conversation.getAddress().asBareJid().toString());
+                    failed.accept(unverified ? CogramGateway.ERROR_DEVICE_UNVERIFIED : ERROR_SEND_FAILED);
                     return;
                 }
                 if (readiness == AxolotlService.SessionReadiness.NO_OMEMO) {
@@ -799,6 +807,97 @@ final class XmppBackend implements GatewayBackend {
         if (account != null && contact != null) {
             preferences.edit().putBoolean(unencryptedKey(account, contact), true).apply();
         }
+    }
+
+    @Override
+    public List<DeviceKey> deviceKeys(long userId) {
+        Account account = currentAccount();
+        Jid address = userId == selfId || account == null ? null : addressOf(userId);
+        if (account == null || userId != selfId && address == null) {
+            return Collections.emptyList();
+        }
+        AxolotlService axolotl = account.getAxolotlService();
+        ArrayList<DeviceKey> devices = new ArrayList<>();
+        if (address == null) {
+            devices.add(new DeviceKey(axolotl.getOwnFingerprint(), true, true, true));
+        }
+        for (XmppAxolotlSession session : address == null ? axolotl.findOwnSessions()
+                : axolotl.findSessionsForContact(account.getRoster().getContact(address.asBareJid()))) {
+            FingerprintStatus status = session.getFingerprint() == null ? null : session.getTrust();
+            if (status != null && status.isActive()) {
+                devices.add(new DeviceKey(session.getFingerprint(), status.isVerified(), status.isTrusted(), false));
+            }
+        }
+        return devices;
+    }
+
+    @Override
+    public void trustDevice(String fingerprint, int trust) {
+        Account account = currentAccount();
+        FingerprintStatus status = account == null ? null : account.getAxolotlService().getFingerprintTrust(fingerprint);
+        if (status != null) {
+            account.getAxolotlService().setFingerprintTrust(fingerprint, trust == DeviceKey.VERIFIED ? status.toVerified()
+                    : trust == DeviceKey.REFUSED ? status.toUntrusted() : FingerprintStatus.createActiveTrusted());
+        }
+    }
+
+    @Override
+    public String ownDevicesCode() {
+        Account account = currentAccount();
+        return account == null ? null : account.getShareableUri().asUri().toString();
+    }
+
+    @Override
+    public int verifyDevices(long userId, String code) {
+        Account account = currentAccount();
+        MiniUri uri = MiniUri.getOrNull(code == null ? null : code.trim());
+        if (account == null || !(uri instanceof MiniUri.Xmpp)) {
+            return DeviceKey.SCAN_NOT_CODE;
+        }
+        Jid person = ((MiniUri.Xmpp) uri).asJid();
+        Set<String> scanned = new HashSet<>();
+        for (String fingerprint : ((MiniUri.Xmpp) uri).getOmemoFingerprints()) {
+            String key = fingerprint.toLowerCase(Locale.ROOT);
+            if (key.matches("[0-9a-f]{64}")) {
+                scanned.add(key);
+            }
+        }
+        if (person == null || scanned.isEmpty()) {
+            return DeviceKey.SCAN_NOT_CODE;
+        }
+        Jid address = userId == selfId ? account.getJid() : addressOf(userId);
+        if (address == null || !person.asBareJid().equals(address.asBareJid())) {
+            return DeviceKey.SCAN_WRONG_PERSON;
+        }
+        boolean known = false;
+        boolean matched = false;
+        boolean othersLeft = false;
+        for (DeviceKey device : deviceKeys(userId)) {
+            known |= !device.thisDevice;
+            // The engine writes the kind of key before the fingerprint, which codes leave out.
+            String key = device.fingerprint.substring(2);
+            if (device.thisDevice) {
+                scanned.remove(key);
+            } else if (scanned.contains(key)) {
+                matched = true;
+            } else {
+                othersLeft |= device.trusted && !device.verified;
+            }
+        }
+        if (scanned.isEmpty()) {
+            return DeviceKey.SCAN_NOT_CODE;
+        }
+        // Those not met yet are kept as verified too, for when they are.
+        if (userId == selfId) {
+            service.verifyFingerprints(account, scanned);
+        } else {
+            service.verifyFingerprints(account.getRoster().getContact(address.asBareJid()), scanned);
+        }
+        return !known ? DeviceKey.SCAN_SAVED : !matched ? DeviceKey.SCAN_NO_MATCH : othersLeft ? DeviceKey.SCAN_OTHERS_LEFT : DeviceKey.SCAN_VERIFIED;
+    }
+
+    private synchronized Account currentAccount() {
+        return service == null ? null : account();
     }
 
     // Timed files, seen once or for some seconds; see TimedMedia.

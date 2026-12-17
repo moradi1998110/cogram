@@ -40,6 +40,8 @@ public final class CogramGateway {
     static final String ERROR_NO_ENCRYPTION = "COGRAM_NO_ENCRYPTION";
     // The same, for a contact who had keys before, which their server may now be hiding.
     static final String ERROR_ENCRYPTION_GONE = "COGRAM_ENCRYPTION_GONE";
+    /** The contact's verified devices are gone, and the one they have now was not verified. */
+    static final String ERROR_DEVICE_UNVERIFIED = "COGRAM_DEVICE_UNVERIFIED";
     private static final String ERROR_SCHEDULE_TEXT_ONLY = "COGRAM_SCHEDULE_TEXT_ONLY";
     // A file to be seen once, for a contact not on Phogram on every device, or without encryption.
     static final String ERROR_TIMED_MEDIA_UNAVAILABLE = "COGRAM_TIMED_MEDIA_UNAVAILABLE";
@@ -238,7 +240,8 @@ public final class CogramGateway {
             return true;
         }
         boolean keysGone = ERROR_ENCRYPTION_GONE.equals(error.text);
-        if (!keysGone && !ERROR_NO_ENCRYPTION.equals(error.text)) {
+        boolean unverified = ERROR_DEVICE_UNVERIFIED.equals(error.text);
+        if (!keysGone && !unverified && !ERROR_NO_ENCRYPTION.equals(error.text)) {
             return false;
         }
         TLRPC.InputPeer peer = request instanceof TLRPC.TL_messages_sendMessage ? ((TLRPC.TL_messages_sendMessage) request).peer
@@ -249,7 +252,11 @@ public final class CogramGateway {
                 : request instanceof TLRPC.TL_messages_appendTodoList ? ((TLRPC.TL_messages_appendTodoList) request).peer
                 : null;
         long dialogId = org.telegram.messenger.DialogObject.getPeerDialogId(peer);
-        if (dialogId != 0) {
+        if (unverified) {
+            if (dialogId > 0) {
+                DeviceKeysActivity.askToVerify(account, dialogId);
+            }
+        } else if (dialogId != 0) {
             UnencryptedSendDialog.show(account, dialogId, keysGone);
         }
         return true;
@@ -285,6 +292,28 @@ public final class CogramGateway {
         if (current != null) {
             current.allowUnencrypted(dialogId);
         }
+    }
+
+    List<GatewayBackend.DeviceKey> deviceKeys(long userId) {
+        GatewayBackend current = backend;
+        return current == null ? java.util.Collections.emptyList() : current.deviceKeys(userId);
+    }
+
+    void trustDevice(String fingerprint, int trust) {
+        GatewayBackend current = backend;
+        if (current != null) {
+            current.trustDevice(fingerprint, trust);
+        }
+    }
+
+    String ownDevicesCode() {
+        GatewayBackend current = backend;
+        return current == null ? null : current.ownDevicesCode();
+    }
+
+    int verifyDevices(long userId, String code) {
+        GatewayBackend current = backend;
+        return current == null ? GatewayBackend.DeviceKey.SCAN_NOT_CODE : current.verifyDevices(userId, code);
     }
 
     public static boolean isAssistantDialog(long dialogId) {

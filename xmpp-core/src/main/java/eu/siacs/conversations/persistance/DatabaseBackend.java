@@ -1807,7 +1807,13 @@ public class DatabaseBackend extends SQLiteOpenHelper {
 
     public List<Account> getAccounts() {
         SQLiteDatabase db = this.getReadableDatabase();
-        return getAccounts(db);
+        final List<Account> accounts = getAccounts(db);
+        for (final Account account : accounts) {
+            if (account.isStoredUnsealed()) {
+                updateAccount(account);
+            }
+        }
+        return accounts;
     }
 
     public Collection<Jid> getAccountAddresses() {
