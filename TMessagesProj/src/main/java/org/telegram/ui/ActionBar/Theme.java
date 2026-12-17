@@ -150,6 +150,10 @@ import java.util.concurrent.CountDownLatch;
 public class Theme {
 
     public static final String DEFAULT_BACKGROUND_SLUG = "d";
+    // Phogram's default wallpaper: clay and reed by day, the same tones seen only through the pattern's lines by night
+    public static final int[] DEFAULT_WALLPAPER_COLORS = {0xffeddfb9, 0xffcda062, 0xffd8cf97, 0xffddb37d};
+    private static final int[] DEFAULT_WALLPAPER_COLORS_NIGHT = {0xffd3a15a, 0xff7a5a2c, 0xffa9a155, 0xffb9793f};
+    private static final float DEFAULT_WALLPAPER_INTENSITY_NIGHT = -0.5f;
     public static final String THEME_BACKGROUND_SLUG = "t";
     public static final String COLOR_BACKGROUND_SLUG = "c";
 
@@ -1025,7 +1029,7 @@ public class Theme {
 
         public File getPathToWallpaper() {
             if (id < 100) {
-                return !TextUtils.isEmpty(patternSlug) ? new File(ApplicationLoader.getFilesDirFixed(), String.format(Locale.US, "%s_%d_%s_v5.jpg", parentTheme.getKey(), id, patternSlug)) : null;
+                return !TextUtils.isEmpty(patternSlug) ? new File(ApplicationLoader.getFilesDirFixed(), String.format(Locale.US, "%s_%d_%s_v6.jpg", parentTheme.getKey(), id, patternSlug)) : null;
             } else {
                 return !TextUtils.isEmpty(patternSlug) ? new File(ApplicationLoader.getFilesDirFixed(), String.format(Locale.US, "%s_%d_%s_v8_debug.jpg", parentTheme.getKey(), id, patternSlug)) : null;
             }
@@ -1574,7 +1578,7 @@ public class Theme {
 
         public int getPreviewOutColor() {
             if (firstAccentIsDefault && currentAccentId == DEFALT_THEME_ACCENT_ID) {
-                return 0xfff0fee0;
+                return 0xfffdf2dc;
             }
             return previewOutColor;
         }
@@ -1785,6 +1789,13 @@ public class Theme {
                         themeAccent.backgroundGradientOverrideColor2 = 0xff7874a7;
                         themeAccent.backgroundGradientOverrideColor3 = 0xff333258;
                     }
+                }
+                if (isHome(themeAccent) && (name.equals("Dark Blue") || name.equals("Night"))) {
+                    themeAccent.patternIntensity = DEFAULT_WALLPAPER_INTENSITY_NIGHT;
+                    themeAccent.backgroundOverrideColor = DEFAULT_WALLPAPER_COLORS_NIGHT[0];
+                    themeAccent.backgroundGradientOverrideColor1 = DEFAULT_WALLPAPER_COLORS_NIGHT[1];
+                    themeAccent.backgroundGradientOverrideColor2 = DEFAULT_WALLPAPER_COLORS_NIGHT[2];
+                    themeAccent.backgroundGradientOverrideColor3 = DEFAULT_WALLPAPER_COLORS_NIGHT[3];
                 }
                 themeAccentsMap.put(themeAccent.id, themeAccent);
                 themeAccents.add(themeAccent);
@@ -3905,7 +3916,7 @@ public class Theme {
         themeInfo.sortIndex = 1;
         themeInfo.setAccentColorOptions(
                 new int[]    { 0xFF5890C5,                     0xFF239853,                    0xFFCE5E82,                    0xFF7F63C3,                    0xFF2491AD,                    0xFF299C2F,                    0xFF8854B4,                    0xFF328ACF,                    0xFF43ACC7,                    0xFF52AC44,                    0xFFCD5F93,                    0xFFD28036,                    0xFF8366CC,                    0xFFCE4E57,                    0xFFD3AE40,                    0xFF7B88AB },
-                new int[]    { 0xFFB8E18D,                     0xFFFAFBCC,                    0xFFFFF9DC,                    0xFFC14F6E,                    0xFFD1BD1B,                    0xFFFFFAC9,                    0xFFFCF6D8,                    0x00000000,                    0x00000000,                    0x00000000,                    0x00000000,                    0x00000000,                    0x00000000,                    0x00000000,                    0x00000000,                    0x00000000 },
+                new int[]    { 0xFFE0A85A,                     0xFFFAFBCC,                    0xFFFFF9DC,                    0xFFC14F6E,                    0xFFD1BD1B,                    0xFFFFFAC9,                    0xFFFCF6D8,                    0x00000000,                    0x00000000,                    0x00000000,                    0x00000000,                    0x00000000,                    0x00000000,                    0x00000000,                    0x00000000,                    0x00000000 },
                 new int[]    { 0x00000000,                     0xFFF2FBC9,                    0xFFFBF4DF, 	                         0,	                             0,                    0xFFFDEDB4,                    0xFFFCF7B6,                    0x00000000,                    0x00000000,                    0x00000000,                    0x00000000,                    0x00000000,                    0x00000000,                    0x00000000,                    0x00000000,                    0x00000000 },
                 new int[]    { 0x00000000,                     0xFFdfe2a0,                    0xFFf1b290,                    0xFFd7c1e9,                    0xFFd7b89e,                    0xFFec9e73,                    0xFFcbb0e4,                    0xff9bbce7,                    0xff91c5ec,                    0xff9bc982,                    0xffe4a1c1,                    0xffe3ae7d,                    0xffb8aaea,                    0xffeb9c79,                    0xffd3bc74,                    0xffa0aace },
                 new int[]    { 0x00000000,                     0xFFbad89d,                    0xFFeccf94,                    0xFFe8bdd6,                    0xFFe6dec2,                    0xFFe8d085,                    0xFFebc8e9,                    0xffc0d9f3,                    0xffbfdfec,                    0xffe0dd93,                    0xffe9bed6,                    0xffecd5a2,                    0xffc5c9ee,                    0xfff0bd99,                    0xffe9df9e,                    0xffcacedd },
@@ -9620,7 +9631,7 @@ public class Theme {
     }
 
     public static Drawable createDefaultWallpaper(int w, int h) {
-        MotionBackgroundDrawable motionBackgroundDrawable = new MotionBackgroundDrawable(0xffdbddbb, 0xff6ba587, 0xffd5d88d, 0xff88b884, w != 0);
+        MotionBackgroundDrawable motionBackgroundDrawable = new MotionBackgroundDrawable(DEFAULT_WALLPAPER_COLORS[0], DEFAULT_WALLPAPER_COLORS[1], DEFAULT_WALLPAPER_COLORS[2], DEFAULT_WALLPAPER_COLORS[3], w != 0);
         if (w <= 0 || h <= 0) {
             w = Math.min(AndroidUtilities.displaySize.x, AndroidUtilities.displaySize.y);
             h = Math.max(AndroidUtilities.displaySize.x, AndroidUtilities.displaySize.y);
