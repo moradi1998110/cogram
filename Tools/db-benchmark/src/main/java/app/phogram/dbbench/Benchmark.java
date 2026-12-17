@@ -6,7 +6,9 @@ import android.os.Build;
 
 import org.telegram.cogram.DataKeyCheck;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileReader;
 import java.io.IOException;
 import java.security.SecureRandom;
 import java.util.Locale;
@@ -69,6 +71,25 @@ final class Benchmark {
         }
     }
 
+    /** The type of the mount that holds the directory. */
+    private static String fileSystem(File directory) throws Exception {
+        String path = directory.getCanonicalPath() + '/';
+        String type = "unknown";
+        int longest = 0;
+        try (BufferedReader mounts = new BufferedReader(new FileReader("/proc/self/mounts"))) {
+            for (String mount = mounts.readLine(); mount != null; mount = mounts.readLine()) {
+                String[] fields = mount.split(" ");
+                if (fields.length < 3) continue;
+                String point = fields[1].endsWith("/") ? fields[1] : fields[1] + '/';
+                if (point.length() >= longest && path.startsWith(point)) {
+                    longest = point.length();
+                    type = fields[2];
+                }
+            }
+        }
+        return type;
+    }
+
     private boolean checkDataKey() throws Exception {
         String lasting = DataKeyCheck.lasting(context);
         line("lasting key: %s", lasting);
@@ -115,10 +136,13 @@ final class Benchmark {
                     after.median() / before.median());
         }
         line("");
-        line("receive today: %s", Measurement.describeReceiving(system, new File(directory, "receive1.db"), false));
-        line("receive encrypted: %s", Measurement.describeReceiving(encrypted, new File(directory, "receive2.db"), false));
-        line("receive tuned: %s", Measurement.describeReceiving(cached, new File(directory, "receive3.db"), false));
-        line("receive tuned, write-ahead: %s", Measurement.describeReceiving(cached, new File(directory, "receive4.db"), true));
+        line("file system: %s", fileSystem(directory));
+        line("receive today: %s", Measurement.describeReceiving(system, new File(directory, "receive1.db"), false, null));
+        line("receive encrypted: %s", Measurement.describeReceiving(encrypted, new File(directory, "receive2.db"), false, null));
+        line("receive tuned: %s", Measurement.describeReceiving(cached, new File(directory, "receive3.db"), false, null));
+        line("receive tuned, write-ahead: %s", Measurement.describeReceiving(cached, new File(directory, "receive4.db"), true, null));
+        line("receive tuned, write-ahead, each on the disk: %s",
+                Measurement.describeReceiving(cached, new File(directory, "receive5.db"), true, "FULL"));
         line("");
         double added = tuned.timings.get(Measurement.OPEN).median() - today.timings.get(Measurement.OPEN).median();
         line("limit %s: +%.1f ms of %.0f, %s", Measurement.OPEN, added, MAX_OPEN_MILLIS, added < MAX_OPEN_MILLIS ? "within" : "OVER");

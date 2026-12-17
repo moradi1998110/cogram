@@ -84,15 +84,25 @@ final class Measurement {
         }
     }
 
-    /** How long a received message takes to store, and the settings that decide how often that waits for the disk. */
-    static String describeReceiving(Db.Opener opener, File file, boolean wal) throws Exception {
+    /**
+     * How long a received message takes to store, and what decides how often that waits for the disk. Where the file
+     * system writes several pages as one (F2FS) and SQLite is built to use it, no journal file appears at all.
+     *
+     * @param synchronous SQLite's level, or null to keep the library's own
+     */
+    static String describeReceiving(Db.Opener opener, File file, boolean wal, String synchronous) throws Exception {
         int count = 2000;
         try (Db db = openLikeEngine(wal ? (path, ignored) -> opener.open(path, true) : opener, file)) {
+            if (synchronous != null) db.exec("PRAGMA synchronous=" + synchronous);
             Schema.createMessages(db);
             Schema.addMessages(db, count);
+            // The many messages at once may have left one, whatever a single message does.
+            File journal = new File(file.getPath() + "-journal");
+            journal.delete();
             Timing timing = Timing.of(200, i -> db.transaction(() -> Schema.addMessage(db, count + i)));
-            return String.format(Locale.US, "%.2f (%.2f), journal %s, synchronous %s", timing.median(), timing.high(),
-                    db.scalar("PRAGMA journal_mode"), db.scalar("PRAGMA synchronous"));
+            return String.format(Locale.US, "%.2f (%.2f), journal %s, synchronous %s, journal file %s", timing.median(), timing.high(),
+                    db.scalar("PRAGMA journal_mode"), db.scalar("PRAGMA synchronous"),
+                    journal.exists() ? "used" : "none");
         }
     }
 
