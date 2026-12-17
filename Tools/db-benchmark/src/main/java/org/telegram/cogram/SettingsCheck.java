@@ -84,6 +84,16 @@ public final class SettingsCheck {
         try (SettingsDatabase database = new SettingsDatabase(context)) {
             check("settings_clear_kept", open(database).getAll().equals(Collections.singletonMap("text", "new")));
             check("settings_names_apart", "stays".equals(open(database, "another").getString("text", null)));
+            // A value written while the old one could not be read yet stays when that is taken over later.
+            database.write("late", false, Collections.singletonMap("text", "newer"));
+            Map<String, Object> older = new LinkedHashMap<>();
+            older.put("text", "older");
+            older.put("other", "only there");
+            database.importOld("late", older);
+            Map<String, Object> merged = new LinkedHashMap<>();
+            merged.put("text", "newer");
+            merged.put("other", "only there");
+            check("settings_import_keeps_newer", database.read("late").equals(merged) && database.isImported("late"));
         }
     }
 

@@ -71,7 +71,7 @@ final class SettingsDatabase extends EncryptedOpenHelper {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
-            write(db, name, clear, changes);
+            write(db, name, clear, changes, "INSERT OR REPLACE");
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
@@ -84,12 +84,15 @@ final class SettingsDatabase extends EncryptedOpenHelper {
         }
     }
 
-    /** Takes over the values a group had elsewhere. They are on the disk when this returns, and may go from there. */
+    /**
+     * Takes over the values a group had elsewhere, except where it already has a value, which is newer. They are on the
+     * disk when this returns, and may go from there.
+     */
     void importOld(String name, Map<String, ?> values) {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
-            write(db, name, true, values);
+            write(db, name, false, values, "INSERT OR IGNORE");
             db.execSQL("INSERT INTO imported (name) VALUES (?)", new Object[]{name});
             db.setTransactionSuccessful();
         } finally {
@@ -97,11 +100,11 @@ final class SettingsDatabase extends EncryptedOpenHelper {
         }
     }
 
-    private static void write(SQLiteDatabase db, String name, boolean clear, Map<String, ?> changes) {
+    private static void write(SQLiteDatabase db, String name, boolean clear, Map<String, ?> changes, String insert) {
         if (clear) {
             db.execSQL("DELETE FROM settings WHERE name = ?", new Object[]{name});
         }
-        try (SQLiteStatement put = db.compileStatement("INSERT OR REPLACE INTO settings (name, key, type, value) VALUES (?, ?, ?, ?)");
+        try (SQLiteStatement put = db.compileStatement(insert + " INTO settings (name, key, type, value) VALUES (?, ?, ?, ?)");
              SQLiteStatement remove = db.compileStatement("DELETE FROM settings WHERE name = ? AND key = ?")) {
             for (Map.Entry<String, ?> change : changes.entrySet()) {
                 SQLiteStatement statement = change.getValue() == null ? remove : put;
