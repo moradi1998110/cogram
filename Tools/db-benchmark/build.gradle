@@ -27,11 +27,7 @@ android {
         }
     }
 
-    // The app's own key, checked here against what can go wrong with it.
-    sourceSets.main.java {
-        srcDir '../../TMessagesProj/src/main/java'
-        include 'app/phogram/dbbench/**', 'org/telegram/cogram/DataKey.java', 'org/telegram/cogram/DataKeyCheck.java'
-    }
+    sourceSets.main.java.srcDir layout.buildDirectory.dir('app-sources')
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -44,3 +40,13 @@ dependencies {
     // The interfaces SQLCipher's classes implement; it declares them for running only, not for compiling.
     implementation 'androidx.sqlite:sqlite:2.7.0'
 }
+
+// The app's own key, compiled here to check it against what can go wrong with it.
+def appSources = tasks.register('copyAppSources', Copy) {
+    from('../../TMessagesProj/src/main/java') {
+        include 'org/telegram/cogram/DataKey.java'
+    }
+    includeEmptyDirs = false
+    into layout.buildDirectory.dir('app-sources')
+}
+tasks.named('preBuild') { dependsOn appSources }
