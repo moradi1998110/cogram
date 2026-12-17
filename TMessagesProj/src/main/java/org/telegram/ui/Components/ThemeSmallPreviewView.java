@@ -543,7 +543,7 @@ public class ThemeSmallPreviewView extends FrameLayout implements NotificationCe
                     drawable = bitmapDrawable;
                 }
             } else if (!(chatThemeItem.chatTheme != null && chatThemeItem.chatTheme.isAnyStub())) {
-                drawable = new MotionBackgroundDrawable(0xffdbddbb, 0xff6ba587, 0xffd5d88d, 0xff88b884, true);
+                drawable = new MotionBackgroundDrawable(Theme.DEFAULT_WALLPAPER_COLORS[0], Theme.DEFAULT_WALLPAPER_COLORS[1], Theme.DEFAULT_WALLPAPER_COLORS[2], Theme.DEFAULT_WALLPAPER_COLORS[3], true);
             }
         }
 
