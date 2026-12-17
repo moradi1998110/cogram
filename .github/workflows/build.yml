@@ -88,8 +88,10 @@ jobs:
           key: ccache-${{ env.NDK_VERSION }}-${{ github.run_id }}
           restore-keys: ccache-${{ env.NDK_VERSION }}-
 
-      # Release tags must be signed with Phogram's key so they install over earlier releases.
+      # Production builds must be signed with Phogram's key so they install over earlier releases. Test builds are
+      # debuggable and never see the key.
       - name: Load the signing key
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/prod')
         env:
           KEYSTORE_BASE64: ${{ secrets.PHOGRAM_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.PHOGRAM_KEYSTORE_PASSWORD }}
@@ -129,7 +131,8 @@ jobs:
       # Two kinds of build:
       #  - production (tags v*, which go to the organization's phones, and prod* to try one first): the release
       #    build type, not debuggable, without Telegram's debug flags and with the logging calls removed;
-      #  - test (build*): the debug build with its logs, for the emulator check and diagnosis, kept on GitHub.
+      #  - test (build*): the debug build with its logs, for the emulator check and diagnosis, kept on GitHub. It is
+      #    an app of its own (app.phogram.test, another key), installed beside the release and not over it.
       # A release (v*) also gets a version code above every earlier one, as Android installs only higher codes over
       # an installed app, its version name, and the address of update.json on the organization's GitLab. Other
       # builds have no update address, so they never look for updates.
@@ -161,12 +164,9 @@ jobs:
               fi
               ;;
             refs/tags/build*)
-              # A test build installs over the releases (same key, a higher code), keeping the app's data, and takes
-              # the next release as an update.
+              # A higher code each time, so a test build installs over an earlier one. No update address: a release
+              # is another app and cannot update it. To try a change over a release's data, use a prod-v* tag.
               EXTRA="-PAPP_VERSION_CODE=$((8000 + GITHUB_RUN_NUMBER))"
-              if [ -n "$GITLAB_API_URL" ] && [ -n "$GITLAB_RELEASES_PROJECT" ]; then
-                EXTRA="$EXTRA -PPHOGRAM_UPDATE_URL=${GITLAB_API_URL%/}/projects/$GITLAB_RELEASES_PROJECT/packages/generic/phogram/latest/update.json"
-              fi
               ;;
             refs/tags/prod*)
               TASK=":TMessagesProj_App:assembleAfatRelease"

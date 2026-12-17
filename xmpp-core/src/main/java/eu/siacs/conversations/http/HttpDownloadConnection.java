@@ -36,6 +36,7 @@ import okhttp3.Request;
 import okhttp3.Response;
 import org.bouncycastle.crypto.engines.AESEngine;
 import org.bouncycastle.crypto.io.CipherOutputStream;
+import org.bouncycastle.crypto.io.InvalidCipherTextIOException;
 import org.bouncycastle.crypto.modes.GCMBlockCipher;
 import org.bouncycastle.crypto.params.AEADParameters;
 import org.bouncycastle.crypto.params.KeyParameter;
@@ -191,6 +192,20 @@ public class HttpDownloadConnection implements Transferable {
                 final CipherOutputStream outputStream =
                         new CipherOutputStream(new FileOutputStream(outputFile), cipher)) {
             ByteStreams.copy(is, outputStream);
+        } catch (final InvalidCipherTextIOException e) {
+            // the authentication tag did not match; neither what was decrypted nor the download is usable
+            if (file.delete()) {
+                Log.d(Config.LOGTAG, "deleted encrypted file with invalid authentication tag");
+            }
+            if (outputFile.delete()) {
+                Log.d(Config.LOGTAG, "deleted partially decrypted file");
+            }
+            throw e;
+        } catch (final Exception e) {
+            if (outputFile.delete()) {
+                Log.d(Config.LOGTAG, "deleted partially decrypted file");
+            }
+            throw e;
         }
 
         if (file.delete()) {
@@ -253,7 +268,7 @@ public class HttpDownloadConnection implements Transferable {
         } else if (e instanceof FileWriterException) {
             mXmppConnectionService.showErrorToastInUi(
                     R.string.download_failed_could_not_write_file);
-        } else if (e instanceof InvalidFileException) {
+        } else if (e instanceof InvalidFileException || e instanceof InvalidCipherTextIOException) {
             mXmppConnectionService.showErrorToastInUi(R.string.download_failed_invalid_file);
         } else {
             mXmppConnectionService.showErrorToastInUi(R.string.download_failed_file_not_found);

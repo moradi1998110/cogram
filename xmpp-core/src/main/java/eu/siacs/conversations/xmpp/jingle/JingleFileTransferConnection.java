@@ -310,7 +310,13 @@ public class JingleFileTransferConnection extends AbstractJingleConnection
         final GenericTransportInfo transportInfo = contentMap.requireOnlyTransportInfo();
         if (transport instanceof WebRTCDataChannelTransport webRTCDataChannelTransport
                 && transportInfo instanceof WebRTCDataChannelTransportInfo) {
-            webRTCDataChannelTransport.setResponderDescription(SessionDescription.of(contentMap));
+            final SessionDescription sessionDescription;
+            try {
+                sessionDescription = SessionDescription.of(contentMap);
+            } catch (final RuntimeException e) {
+                return false;
+            }
+            webRTCDataChannelTransport.setResponderDescription(sessionDescription);
             return true;
         } else if (transport instanceof SocksByteStreamsTransport socksBytestreamsTransport
                 && transportInfo
@@ -322,6 +328,9 @@ public class JingleFileTransferConnection extends AbstractJingleConnection
                 && transportInfo instanceof IbbTransportInfo ibbTransportInfo) {
             final var peerBlockSize = ibbTransportInfo.getBlockSize();
             if (peerBlockSize != null) {
+                if (peerBlockSize < InbandBytestreamsTransport.MINIMUM_BLOCK_SIZE) {
+                    return false;
+                }
                 inbandBytestreamsTransport.setPeerBlockSize(peerBlockSize);
             }
             return true;
@@ -353,18 +362,27 @@ public class JingleFileTransferConnection extends AbstractJingleConnection
             return;
         }
         final XmppAxolotlMessage.XmppAxolotlKeyTransportMessage keyTransportMessage;
-        final var contents = jingle.getJingleContents();
-        final var rawContent = contents.get(Iterables.getOnlyElement(contentMap.contents.keySet()));
-        final var security =
-                rawContent == null ? null : rawContent.getSecurity(jinglePacket.getFrom());
-        if (security != null) {
-            Log.d(Config.LOGTAG, "found security element!");
-            keyTransportMessage =
-                    id.account
-                            .getAxolotlService()
-                            .processReceivingKeyTransportMessage(security, false);
-        } else {
-            keyTransportMessage = null;
+        try {
+            final var contents = jingle.getJingleContents();
+            final var rawContent =
+                    contents.get(Iterables.getOnlyElement(contentMap.contents.keySet()));
+            final var security =
+                    rawContent == null ? null : rawContent.getSecurity(jinglePacket.getFrom());
+            if (security != null) {
+
+                keyTransportMessage =
+                        id.account
+                                .getAxolotlService()
+                                .processReceivingKeyTransportMessage(security, false);
+
+            } else {
+                keyTransportMessage = null;
+            }
+        } catch (final RuntimeException e) {
+            Log.d(Config.LOGTAG, "could not process key transport message", e);
+            respondOk(jinglePacket);
+            sendSessionTerminate(Reason.of(e), e.getMessage());
+            return;
         }
         receiveSessionInitiate(jinglePacket, contentMap, file, keyTransportMessage);
     }
@@ -454,7 +472,13 @@ public class JingleFileTransferConnection extends AbstractJingleConnection
         this.transport = transport;
         this.transport.setTransportCallback(this);
         if (this.transport instanceof WebRTCDataChannelTransport webRTCDataChannelTransport) {
-            final var sessionDescription = SessionDescription.of(contentMap);
+            final SessionDescription sessionDescription;
+            try {
+                sessionDescription = SessionDescription.of(contentMap);
+            } catch (final RuntimeException e) {
+                sendSessionTerminate(Reason.of(e), e.getMessage());
+                return;
+            }
             webRTCDataChannelTransport.setInitiatorDescription(sessionDescription);
         }
         final var transportInfoFuture = transport.asTransportInfo();
@@ -507,7 +531,9 @@ public class JingleFileTransferConnection extends AbstractJingleConnection
         if (transportInfo instanceof IbbTransportInfo ibbTransportInfo) {
             final String streamId = ibbTransportInfo.getTransportId();
             final Long blockSize = ibbTransportInfo.getBlockSize();
-            if (streamId == null || blockSize == null) {
+            if (streamId == null
+                    || blockSize == null
+                    || blockSize < InbandBytestreamsTransport.MINIMUM_BLOCK_SIZE) {
                 throw new IllegalStateException("ibb transport is missing sid and/or block-size");
             }
             return new InbandBytestreamsTransport(

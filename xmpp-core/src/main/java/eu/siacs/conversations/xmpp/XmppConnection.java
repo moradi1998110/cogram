@@ -1398,10 +1398,17 @@ public class XmppConnection implements Runnable {
                             + packet.getFrom());
             return;
         }
+        final boolean wasBound = this.isBound;
         try {
             callback.accept(packet);
         } catch (final StateChangingError error) {
             throw new StateChangingException(error.state);
+        } catch (final RuntimeException e) {
+            // a failure while signing in must not go unnoticed
+            if (!wasBound) {
+                throw e;
+            }
+            skipStanza("iq", e);
         }
     }
 
@@ -1468,7 +1475,11 @@ public class XmppConnection implements Runnable {
                             + "Not processing message. Thread was interrupted");
             return;
         }
-        this.messageListener.accept(packet);
+        try {
+            this.messageListener.accept(packet);
+        } catch (final RuntimeException e) {
+            skipStanza("message", e);
+        }
     }
 
     private void processPresence(final Tag.Start currentTag) throws IOException {
@@ -1490,7 +1501,25 @@ public class XmppConnection implements Runnable {
                             + ": Not processing presence. Thread was interrupted");
             return;
         }
-        this.presenceListener.accept(packet);
+        try {
+            this.presenceListener.accept(packet);
+        } catch (final RuntimeException e) {
+            skipStanza("presence", e);
+        }
+    }
+
+    // Phogram: one stanza that can not be processed is skipped instead of ending the app. It was already
+    // counted as received, so the server does not send it again. Only the kind of failure and where it
+    // happened are logged: the exception's message could quote what the stanza contained.
+    private static void skipStanza(final String kind, final RuntimeException e) {
+        final var trace = e.getStackTrace();
+        Log.e(
+                Config.LOGTAG,
+                "skipped "
+                        + kind
+                        + " that could not be processed: "
+                        + e.getClass().getName()
+                        + (trace.length == 0 ? "" : " at " + trace[0]));
     }
 
     private void sendStartTLS() throws IOException {

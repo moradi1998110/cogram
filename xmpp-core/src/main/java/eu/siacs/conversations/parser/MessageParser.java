@@ -144,6 +144,18 @@ public class MessageParser extends AbstractParser
         return null;
     }
 
+    // Phogram: an encrypted message is only corrected by an encrypted one. A correction in plain text could come
+    // from the server, so it is shown as a message of its own and the original stays as it is.
+    private static boolean dropsEncryption(final Message original, final Message correction) {
+        return isOmemo(original.getEncryption()) && !isOmemo(correction.getEncryption());
+    }
+
+    private static boolean isOmemo(final int encryption) {
+        return encryption == Message.ENCRYPTION_AXOLOTL
+                || encryption == Message.ENCRYPTION_AXOLOTL_FAILED
+                || encryption == Message.ENCRYPTION_AXOLOTL_NOT_FOR_THIS_DEVICE;
+    }
+
     private boolean handleErrorMessage(
             final Account account,
             final im.conversations.android.xmpp.model.stanza.Message packet) {
@@ -347,7 +359,7 @@ public class MessageParser extends AbstractParser
             }
         }
 
-        if (original.hasExtension(MucUser.class)) {
+        if (original.hasSingleExtension(MucUser.class)) {
             if (getManager(MultiUserChatManager.class).handleStatusMessage(original)) {
                 return;
             }
@@ -565,7 +577,9 @@ public class MessageParser extends AbstractParser
                                 replacementId,
                                 occupantIdFilter,
                                 message.getStatus() == Message.STATUS_RECEIVED);
-                if (replacedMessage != null && replacedMessage.acceptMessageCorrection()) {
+                if (replacedMessage != null
+                        && replacedMessage.acceptMessageCorrection()
+                        && !dropsEncryption(replacedMessage, message)) {
                     synchronized (replacedMessage) {
                         if (!replacedMessage.putEdited(message)) {
                             Log.d(
@@ -607,7 +621,7 @@ public class MessageParser extends AbstractParser
                     mXmppConnectionService.getNotificationService().updateNotification();
                     return;
                 } else {
-                    Log.d(Config.LOGTAG, "replaced message not found");
+                    Log.d(Config.LOGTAG, "replaced message not found or not replaceable");
                 }
             }
 
@@ -838,7 +852,7 @@ public class MessageParser extends AbstractParser
 
         final var nick = packet.getExtension(Nick.class);
         if (nick != null && Jid.Invalid.isValid(from)) {
-            if (getManager(MultiUserChatManager.class).isMuc(from)) {
+            if (getManager(MultiUserChatManager.class).isOpenMultiUserChat(from)) {
                 return;
             }
             final Contact contact = account.getRoster().getContact(from);

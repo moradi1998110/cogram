@@ -136,6 +136,8 @@ jobs:
 
       - name: Start the app on an emulator
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          SMOKE_PACKAGE: ${{ (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/psmoke')) && 'app.phogram' || 'app.phogram.test' }}
         with:
           api-level: 33
           target: google_apis

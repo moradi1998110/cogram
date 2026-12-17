@@ -2,7 +2,8 @@
 # Starts the app on the emulator, signs in through Telegram's login pages, sends a message and
 # collects what happened. It never fails on a crash, because the logs are what the run is for.
 # Buttons are found by their text in the UI dump, and the chat taps assume the 320x640 screen.
-PACKAGE=app.phogram
+# Test builds have an application id of their own (TMessagesProj_App/build.gradle); the workflow gives it.
+PACKAGE=${SMOKE_PACKAGE:-app.phogram}
 OUT=smoke
 INTRO_SECONDS=30
 PAGE_SECONDS=4
