@@ -522,8 +522,11 @@ for copy in 0 1; do as_app mv "no_backup/kept-$copy" "no_backup/data-key-$copy" 
 tap_view 'text="Try again"' || tap_view 'text="TRY AGAIN"' || true
 sleep "$START_SECONDS"
 dump_screen 14-data-opened
-if grep -q "be opened" "$OUT/14-data-opened.xml"; then echo "DATA FAILED: still locked"; else echo "Data: opens again: ok"; fi \
+if ! grep -q "be opened" "$OUT/14-data-locked.xml" || grep -q "be opened" "$OUT/14-data-opened.xml"; then echo "DATA FAILED: does not open again"; else echo "Data: opens again: ok"; fi \
   | tee -a "$OUT/steps.txt"
+if adb logcat -d -b crash | grep -q "Process: $PACKAGE:report"; then
+  echo "DATA FAILED: a screen of the move or the lock crashed" | tee -a "$OUT/steps.txt"
+fi
 as_app ls -l databases no_backup > "$OUT/data-files.txt" 2>&1 || true
 adb logcat -d -s DataVault EncryptedOpenHelper DataKey > "$OUT/data-log.txt" || true
 

@@ -26,11 +26,14 @@ import org.telegram.ui.LaunchActivity;
  */
 public class DataLockedActivity extends Activity {
 
+    private ReportText texts;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         // It found the data locked; a new one, when the person tries again, looks anew.
         DataVault.stopApp(this);
+        texts = new ReportText(this);
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
         int padding = (int) (24 * getResources().getDisplayMetrics().density);
@@ -50,7 +53,7 @@ public class DataLockedActivity extends Activity {
 
     private TextView createText(int text, int size) {
         TextView view = new TextView(this);
-        view.setText(text);
+        view.setText(texts.get(text));
         view.setTextSize(TypedValue.COMPLEX_UNIT_SP, size);
         view.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -61,7 +64,7 @@ public class DataLockedActivity extends Activity {
 
     private Button createButton(int text, Runnable action) {
         Button button = new Button(this);
-        button.setText(text);
+        button.setText(texts.get(text));
         button.setOnClickListener(view -> action.run());
         return button;
     }
@@ -74,10 +77,10 @@ public class DataLockedActivity extends Activity {
 
     private void askToErase() {
         new AlertDialog.Builder(this)
-                .setTitle(R.string.PhogramDataLockedErase)
-                .setMessage(R.string.PhogramDataLockedEraseText)
-                .setPositiveButton(R.string.PhogramDataLockedEraseConfirm, (dialog, which) -> erase())
-                .setNegativeButton(R.string.Cancel, null)
+                .setTitle(texts.get(R.string.PhogramDataLockedErase))
+                .setMessage(texts.get(R.string.PhogramDataLockedEraseText))
+                .setPositiveButton(texts.get(R.string.PhogramDataLockedEraseConfirm), (dialog, which) -> erase())
+                .setNegativeButton(texts.get(R.string.Cancel), null)
                 .show();
     }
 
@@ -85,7 +88,7 @@ public class DataLockedActivity extends Activity {
     private void erase() {
         ActivityManager manager = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
         if (!manager.clearApplicationUserData()) {
-            Toast.makeText(this, R.string.PhogramDataLockedEraseFailed, Toast.LENGTH_LONG).show();
+            Toast.makeText(this, texts.get(R.string.PhogramDataLockedEraseFailed), Toast.LENGTH_LONG).show();
         }
     }
 }

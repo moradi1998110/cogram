@@ -28,7 +28,7 @@ public class DataMoveActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         int padding = (int) (24 * getResources().getDisplayMetrics().density);
         TextView text = new TextView(this);
-        text.setText(R.string.PhogramDataMoving);
+        text.setText(new ReportText(this).get(R.string.PhogramDataMoving));
         text.setTextSize(16);
         text.setGravity(Gravity.CENTER);
         text.setPadding(0, padding, 0, 0);

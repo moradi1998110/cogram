@@ -79,12 +79,17 @@ public final class DataVault {
 
     /** Opens the screen that must come before the app's, if there is one; the caller then finishes. */
     public static boolean redirect(Activity activity) {
-        Class<? extends Activity> screen = locked ? DataLockedActivity.class : isMoveDue(activity) ? DataMoveActivity.class : null;
-        if (screen == null) {
-            return false;
+        if (locked) {
+            activity.startActivity(new Intent(activity, DataLockedActivity.class));
+            return true;
         }
-        activity.startActivity(new Intent(activity, screen));
-        return true;
+        if (isMoveDue(activity)) {
+            // Before the screen opens: should even that fail each time, the app still opens after a few.
+            countAttempt(activity);
+            activity.startActivity(new Intent(activity, DataMoveActivity.class));
+            return true;
+        }
+        return false;
     }
 
     /** Whether to move the data now: the person just opened the app, and nothing runs that stopping it would cut. */
@@ -119,7 +124,6 @@ public final class DataVault {
 
     /** Moves the data and answers whether it did; the app's process is stopped first. Not for the main thread. */
     static boolean move(Context context) {
-        countAttempt(context);
         DataKey key = DataKey.of(context);
         try {
             if (!takeFromApp(context) || key.isInUse() || key.load() != DataKey.State.READY) {
