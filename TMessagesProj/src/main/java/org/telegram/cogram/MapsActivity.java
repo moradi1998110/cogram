@@ -75,6 +75,8 @@ import org.telegram.ui.Components.LineProgressView;
 import org.telegram.ui.Components.RadialProgressView;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.ScaleStateListAnimator;
+import org.telegram.ui.Components.blur3.capture.IBlur3Capture;
+import org.telegram.ui.Components.blur3.source.BlurredBackgroundSourceRenderNode;
 import org.telegram.ui.DialogsActivity;
 import org.telegram.ui.MainTabsActivity;
 
@@ -102,6 +104,8 @@ public class MapsActivity extends BaseFragment implements MainTabsActivity.TabFr
 
     private FrameLayout contentView;
     private FrameLayout mapContainer;
+    // What the tab bar's glass shows of the map; null where Android cannot blur.
+    private final TabGlass tabGlass = TabGlass.create();
     private View topScrim;
     private ImageView backButton;
     private LinearLayout emptyView;
@@ -256,13 +260,35 @@ public class MapsActivity extends BaseFragment implements MainTabsActivity.TabFr
         statusBarHeight = AndroidUtilities.statusBarHeight;
         navigationBarHeight = AndroidUtilities.navigationBarHeight;
 
-        contentView = new FrameLayout(context);
+        contentView = new FrameLayout(context) {
+            // The map, and the search's sheet when it is open over it.
+            private final IBlur3Capture capture = (canvas, position) -> {
+                final long time = android.os.SystemClock.uptimeMillis();
+                canvas.save();
+                canvas.clipRect(position);
+                for (int i = 0; i < getChildCount(); i++) {
+                    final View child = getChildAt(i);
+                    if (child.getVisibility() == View.VISIBLE && child.getAlpha() > 0) {
+                        drawChild(canvas, child, time);
+                    }
+                }
+                canvas.restore();
+            };
+
+            @Override
+            protected void dispatchDraw(@NonNull Canvas canvas) {
+                if (hasMainTabs && tabGlass != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    tabGlass.update(this, getMapPadding()[3], getThemedColor(Theme.key_windowBackgroundGray), capture);
+                }
+                super.dispatchDraw(canvas);
+            }
+        };
 
         // The page has no header: the map reaches the top of the screen, under the status bar.
         actionBar.setAddToContainer(false);
         loadRecentPlaces();
 
-        // The map fills the whole page; the tab bar floats above it.
+        // The map fills the whole page; the tab bar lies over its bottom.
         mapContainer = new FrameLayout(context);
         contentView.addView(mapContainer, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
 
@@ -2011,6 +2037,11 @@ public class MapsActivity extends BaseFragment implements MainTabsActivity.TabFr
         updateLayout();
         applyMapPadding();
         return WindowInsetsCompat.CONSUMED;
+    }
+
+    @Override
+    public BlurredBackgroundSourceRenderNode getGlassSource() {
+        return tabGlass != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? tabGlass.source() : null;
     }
 
     @Override

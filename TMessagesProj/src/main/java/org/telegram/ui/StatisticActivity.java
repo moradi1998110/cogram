@@ -123,6 +123,11 @@ import java.util.List;
 import java.util.Locale;
 
 public class StatisticActivity extends BaseFragment implements NotificationCenter.NotificationCenterDelegate {
+    // This page keeps Telegram's floating tabs; the main tab bar's own sizes are in DialogsActivity.
+    private static final int TABS_HEIGHT = 56;
+    private static final int TABS_MARGIN = 8;
+    private static final int TABS_HEIGHT_WITH_MARGINS = TABS_HEIGHT + TABS_MARGIN * 2;
+
     private final int ADDITIONAL_LIST_HEIGHT_DP = Build.VERSION.SDK_INT >= 31 ? 48 : 0;
 
     public static BaseFragment create(TLRPC.Chat chat) {
@@ -625,7 +630,7 @@ public class StatisticActivity extends BaseFragment implements NotificationCente
 
         tabs = tabViews.toArray(new GlassTabView[0]);
         tabsView = new MainTabsLayout(context, resourceProvider);
-        tabsView.setPadding(dp(DialogsActivity.MAIN_TABS_MARGIN + 4), dp(DialogsActivity.MAIN_TABS_MARGIN + 4), dp(DialogsActivity.MAIN_TABS_MARGIN + 4), dp(DialogsActivity.MAIN_TABS_MARGIN + 4));
+        tabsView.setPadding(dp(TABS_MARGIN + 4), dp(TABS_MARGIN + 4), dp(TABS_MARGIN + 4), dp(TABS_MARGIN + 4));
 
         for (int index = 0; index < tabs.length; index++) {
             final GlassTabView view = tabs[index];
@@ -780,7 +785,7 @@ public class StatisticActivity extends BaseFragment implements NotificationCente
         contentLayout.addView(viewPagerFixed, LayoutHelper.createFrameMatchParent());
         contentLayout.addView(actionBar);
         if (showTabs) {
-            contentLayout.addView(tabsView, LayoutHelper.createFrame(328 + DialogsActivity.MAIN_TABS_MARGIN * 2, DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+            contentLayout.addView(tabsView, LayoutHelper.createFrame(328 + TABS_MARGIN * 2, TABS_HEIGHT_WITH_MARGINS, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
             Bulletin.addDelegate(this, new Bulletin.Delegate() {
                 @Override
                 public int getBottomOffset(int tag) {
@@ -1046,8 +1051,8 @@ public class StatisticActivity extends BaseFragment implements NotificationCente
 
         if (tabViews != null) {
             BlurredBackgroundDrawable tabsViewBackground = iBlur3FactoryLiquidGlass.create(tabsView, BlurredBackgroundProviderImpl.mainTabs(resourceProvider));
-            tabsViewBackground.setRadius(dp(DialogsActivity.MAIN_TABS_HEIGHT / 2f));
-            tabsViewBackground.setPadding(dp(DialogsActivity.MAIN_TABS_MARGIN - 0.334f));
+            tabsViewBackground.setRadius(dp(TABS_HEIGHT / 2f));
+            tabsViewBackground.setPadding(dp(TABS_MARGIN - 0.334f));
             tabsView.setBackground(tabsViewBackground);
         }
 
@@ -3575,7 +3580,7 @@ public class StatisticActivity extends BaseFragment implements NotificationCente
         }
 
         final int pt = ActionBar.getCurrentActionBarHeight() + statusbar;
-        final int pb = (showTabs ? dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS) : 0) + navbar;
+        final int pb = (showTabs ? dp(TABS_HEIGHT_WITH_MARGINS) : 0) + navbar;
 
         if (recyclerListView != null) {
             recyclerListView.setPadding(0, pt, 0, pb);
@@ -3640,8 +3645,8 @@ public class StatisticActivity extends BaseFragment implements NotificationCente
         }
 
         final int additionalList = dp(48);
-        final int mainTabBottom = fragmentView.getMeasuredHeight() - AndroidUtilities.navigationBarHeight - dp(DialogsActivity.MAIN_TABS_MARGIN);
-        final int mainTabTop = mainTabBottom - dp(DialogsActivity.MAIN_TABS_HEIGHT);
+        final int mainTabBottom = fragmentView.getMeasuredHeight() - AndroidUtilities.navigationBarHeight - dp(TABS_MARGIN);
+        final int mainTabTop = mainTabBottom - dp(TABS_HEIGHT);
 
         iBlur3PositionActionBar.set(0, -additionalList, fragmentView.getMeasuredWidth(), actionBar.getMeasuredHeight() + additionalList);
         iBlur3PositionMainTabs.set(0, mainTabTop, fragmentView.getMeasuredWidth(), mainTabBottom);
