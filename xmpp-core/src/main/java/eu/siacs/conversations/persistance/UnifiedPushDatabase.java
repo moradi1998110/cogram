@@ -3,8 +3,6 @@ package eu.siacs.conversations.persistance;
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
-import android.database.sqlite.SQLiteDatabase;
-import android.database.sqlite.SQLiteOpenHelper;
 import android.util.Log;
 import androidx.annotation.Nullable;
 import com.google.common.base.Optional;
@@ -13,8 +11,9 @@ import eu.siacs.conversations.Config;
 import eu.siacs.conversations.services.UnifiedPushBroker;
 import java.time.Instant;
 import java.util.List;
+import net.zetetic.database.sqlcipher.SQLiteDatabase;
 
-public class UnifiedPushDatabase extends SQLiteOpenHelper {
+public class UnifiedPushDatabase extends EncryptedOpenHelper {
     private static final String DATABASE_NAME = "unified-push-distributor";
     private static final int DATABASE_VERSION = 1;
 
@@ -30,7 +29,7 @@ public class UnifiedPushDatabase extends SQLiteOpenHelper {
     }
 
     private UnifiedPushDatabase(@Nullable Context context) {
-        super(context, DATABASE_NAME, null, DATABASE_VERSION);
+        super(context, DATABASE_NAME, DATABASE_VERSION);
     }
 
     @Override

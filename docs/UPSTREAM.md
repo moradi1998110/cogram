@@ -6,6 +6,7 @@ Cogram is a personal, private project. It is not distributed.
 | --- | --- | --- |
 | Repository root | https://github.com/DrKLO/Telegram | `3de37c8cfb039452be7398909461da6288babf15` (13.1.1, build 7237) |
 | `vendor/conversations` | https://codeberg.org/iNPUTmice/Conversations | `c84cad198a9c346fa3ec4cc7a7bb4a92a20a9465` |
+| Encrypted databases (Gradle dependency) | https://github.com/sqlcipher/sqlcipher-android, BSD-style license | `v4.22.0` |
 
 The first commit of `main` imports Telegram unmodified, and the second imports Conversations unmodified. Later commits contain Cogram's own changes.
 

@@ -3,8 +3,6 @@ package org.telegram.cogram;
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
-import android.database.sqlite.SQLiteDatabase;
-import android.database.sqlite.SQLiteOpenHelper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -13,11 +11,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import eu.siacs.conversations.persistance.EncryptedOpenHelper;
+import net.zetetic.database.sqlcipher.SQLiteDatabase;
+
 /**
  * Keeps the numeric ids Telegram needs for XMPP addresses and message uuids. Message ids grow with
  * the time sent, because Telegram orders a chat by id and XMPP archives can deliver old messages late.
  */
-final class XmppIdMap extends SQLiteOpenHelper {
+final class XmppIdMap extends EncryptedOpenHelper {
 
     private static final String DATABASE = "cogram_ids.db";
     private static final long PEER_ID_OFFSET = 10000;
@@ -28,7 +29,7 @@ final class XmppIdMap extends SQLiteOpenHelper {
     private final Map<String, Integer> messageIds = new HashMap<>();
 
     XmppIdMap(Context context) {
-        super(context, DATABASE, null, 12);
+        super(context, DATABASE, 12);
     }
 
     /** Forgets every id, so the next account starts with fresh message ids and pts. */
@@ -36,7 +37,7 @@ final class XmppIdMap extends SQLiteOpenHelper {
         close();
         peerIds.clear();
         messageIds.clear();
-        context.deleteDatabase(DATABASE);
+        context.deleteDatabase(getDatabaseName());
     }
 
     @Override

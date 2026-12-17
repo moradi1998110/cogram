@@ -3,6 +3,8 @@ package app.phogram.dbbench;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 
+import org.telegram.cogram.DataMoveCheck;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -25,11 +27,8 @@ final class Migration {
     /** Each check's failure, or null where it passed. */
     final Map<String, String> checks = new LinkedHashMap<>();
     double exportMillis;
-    double rebuildMillis;
     /** Whether the copy kept the row numbers, which tie the full-text index to the messages. */
     boolean rowNumbersKept;
-    /** Whether searching the copy worked before its index was rebuilt. */
-    boolean searchKept;
 
     private Migration() {
     }
@@ -41,7 +40,7 @@ final class Migration {
             db.exec("DELETE FROM messages WHERE rowid % 7 = 3");
         }
         long start = System.nanoTime();
-        export(plain, encrypted, key);
+        DataMoveCheck.copy(plain, encrypted, key);
         result.exportMillis = Timing.millis(System.nanoTime() - start);
         try (Db before = SystemDb.open(plain, false); Db after = CipherDb.open(encrypted, false, key)) {
             result.compare(before, after);
@@ -54,22 +53,8 @@ final class Migration {
         return result;
     }
 
-    private static void export(File plain, File encrypted, String key) {
-        try (Db db = CipherDb.open(plain, false, null)) {
-            db.exec("ATTACH DATABASE ? AS encrypted KEY ?", encrypted.getPath(), key);
-            db.scalar("SELECT sqlcipher_export('encrypted')");
-            // sqlcipher_export leaves this one out.
-            db.exec("PRAGMA encrypted.user_version = " + db.scalar("PRAGMA main.user_version"));
-            db.exec("DETACH DATABASE encrypted");
-        }
-    }
-
     private void compare(Db before, Db after) {
         rowNumbersKept = difference(before, after, "SELECT rowid, uuid FROM messages ORDER BY uuid") == null;
-        searchKept = searchDifference(before, after) == null;
-        long start = System.nanoTime();
-        after.exec("INSERT INTO messages_index(messages_index) VALUES('rebuild')");
-        rebuildMillis = Timing.millis(System.nanoTime() - start);
 
         checks.put("schema", difference(before, after, "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name"));
         checks.put("user_version", difference(before, after, "PRAGMA user_version"));

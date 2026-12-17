@@ -41,10 +41,13 @@ dependencies {
     implementation 'androidx.sqlite:sqlite:2.7.0'
 }
 
-// The app's own key, compiled here to check it against what can go wrong with it.
+// The app's own key, move and database opening, compiled here to check them against what can go wrong.
 def appSources = tasks.register('copyAppSources', Copy) {
     from('../../TMessagesProj/src/main/java') {
-        include 'org/telegram/cogram/DataKey.java'
+        include 'org/telegram/cogram/DataKey.java', 'org/telegram/cogram/DataMove.java'
+    }
+    from('../../xmpp-core/src/main/java') {
+        include 'eu/siacs/conversations/persistance/EncryptedOpenHelper.java'
     }
     includeEmptyDirs = false
     into layout.buildDirectory.dir('app-sources')

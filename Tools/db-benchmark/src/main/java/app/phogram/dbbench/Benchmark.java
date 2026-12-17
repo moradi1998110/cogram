@@ -5,6 +5,7 @@ import android.content.Context;
 import android.os.Build;
 
 import org.telegram.cogram.DataKeyCheck;
+import org.telegram.cogram.DataMoveCheck;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -93,7 +94,8 @@ final class Benchmark {
     private boolean checkDataKey() throws Exception {
         String lasting = DataKeyCheck.lasting(context);
         line("lasting key: %s", lasting);
-        return listChecks(DataKeyCheck.run(context)) && !lasting.startsWith("FAILED");
+        boolean keyPassed = listChecks(DataKeyCheck.run(context)) && !lasting.startsWith("FAILED");
+        return listChecks(DataMoveCheck.run(context)) && keyPassed;
     }
 
     private boolean listChecks(Map<String, String> checks) {
@@ -137,12 +139,9 @@ final class Benchmark {
         }
         line("");
         line("file system: %s", fileSystem(directory));
-        line("receive today: %s", Measurement.describeReceiving(system, new File(directory, "receive1.db"), false, null));
-        line("receive encrypted: %s", Measurement.describeReceiving(encrypted, new File(directory, "receive2.db"), false, null));
-        line("receive tuned: %s", Measurement.describeReceiving(cached, new File(directory, "receive3.db"), false, null));
-        line("receive tuned, write-ahead: %s", Measurement.describeReceiving(cached, new File(directory, "receive4.db"), true, null));
-        line("receive tuned, write-ahead, each on the disk: %s",
-                Measurement.describeReceiving(cached, new File(directory, "receive5.db"), true, "FULL"));
+        line("receive today: %s", Measurement.describeReceiving(system, new File(directory, "receive1.db")));
+        line("receive encrypted: %s", Measurement.describeReceiving(encrypted, new File(directory, "receive2.db")));
+        line("receive tuned: %s", Measurement.describeReceiving(cached, new File(directory, "receive3.db")));
         line("");
         double added = tuned.timings.get(Measurement.OPEN).median() - today.timings.get(Measurement.OPEN).median();
         line("limit %s: +%.1f ms of %.0f, %s", Measurement.OPEN, added, MAX_OPEN_MILLIS, added < MAX_OPEN_MILLIS ? "within" : "OVER");
@@ -174,9 +173,9 @@ final class Benchmark {
         File target = new File(directory, "moved.db");
         Migration migration = Migration.run(source, target, key, CipherDb.rawKey(randomBytes()));
         line("");
-        line("migration %.0f ms, index rebuild %.0f ms, %d KB became %d KB", migration.exportMillis, migration.rebuildMillis,
+        line("move with its checks %.0f ms, %d KB became %d KB", migration.exportMillis,
                 source.length() >> 10, target.length() >> 10);
-        line("row numbers kept: %b, search worked before the rebuild: %b", migration.rowNumbersKept, migration.searchKept);
+        line("row numbers kept: %b", migration.rowNumbersKept);
         return listChecks(migration.checks);
     }
 

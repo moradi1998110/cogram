@@ -234,6 +234,12 @@
             android:process=":report"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
             android:exported="false" />
+        <activity
+            android:name="org.telegram.cogram.DataMoveActivity"
+            android:process=":report"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|uiMode|smallestScreenSize|screenLayout"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:exported="false" />
 
         <activity
             android:name="org.telegram.ui.LaunchActivity"

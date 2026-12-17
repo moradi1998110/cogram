@@ -2,8 +2,6 @@ package org.telegram.cogram.drawings;
 
 import android.content.ContentValues;
 import android.database.Cursor;
-import android.database.sqlite.SQLiteDatabase;
-import android.database.sqlite.SQLiteOpenHelper;
 
 import org.json.JSONObject;
 import org.telegram.messenger.ApplicationLoader;
@@ -17,12 +15,15 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 
+import eu.siacs.conversations.persistance.EncryptedOpenHelper;
+import net.zetetic.database.sqlcipher.SQLiteDatabase;
+
 /**
- * The drawings kept on this phone, in Android's own SQLite: layers (folders) and their drawings. Each drawing keeps
+ * The drawings kept on this phone: layers (folders) and their drawings. Each drawing keeps
  * its shape as GeoJSON and its bounding box, so the map asks only for what it shows; its length and area are kept
  * too, for lists that do not measure again.
  */
-public final class DrawingsStore extends SQLiteOpenHelper {
+public final class DrawingsStore extends EncryptedOpenHelper {
 
     public static final class Layer {
         public long id;
@@ -41,7 +42,7 @@ public final class DrawingsStore extends SQLiteOpenHelper {
     }
 
     private DrawingsStore() {
-        super(ApplicationLoader.applicationContext, "phogram_drawings.db", null, 2);
+        super(ApplicationLoader.applicationContext, "phogram_drawings.db", 2);
     }
 
     @Override

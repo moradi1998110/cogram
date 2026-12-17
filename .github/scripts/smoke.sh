@@ -484,6 +484,49 @@ else
 fi
 as_app ls -R files/Telegram cache > "$OUT/private-files.txt" 2>&1 || true
 
+# The app's databases move into encrypted ones when the launcher opens it, with a key an earlier start made; the plain
+# ones go at the second start after that. Opened above without the launcher's action, so nothing moved before.
+open_from_launcher() {
+  adb shell am force-stop "$PACKAGE"
+  adb shell am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
+    -n "$PACKAGE/org.telegram.messenger.DefaultIcon" > /dev/null
+}
+check_data() {
+  if as_app ls databases no_backup 2> /dev/null | tr -d '\r' | grep -qx "$2"; then found=yes; else found=no; fi
+  if [ "$found" = "$3" ]; then echo "Data: $1: ok"; else echo "DATA FAILED: $1"; fi | tee -a "$OUT/steps.txt"
+}
+check_data "nothing moved yet" history-encrypted no
+open_from_launcher
+sleep 1
+adb exec-out screencap -p > "$OUT/13-data-moving.png" || true
+sleep "$START_SECONDS"
+dump_screen 13-data-moved
+check_data "encrypted" history-encrypted yes
+check_data "in use" data-key-used yes
+if [ "$(as_app head -c 15 databases/history-encrypted 2> /dev/null)" = "SQLite format 3" ]; then
+  echo "DATA FAILED: the encrypted database is plain" | tee -a "$OUT/steps.txt"
+fi
+open_from_launcher
+sleep "$START_SECONDS"
+check_data "plain one deleted after it opened twice" history no
+# Without its key the app shows the screen that says so, and deletes nothing; with it back, it opens again.
+for copy in 0 1; do as_app mv "no_backup/data-key-$copy" "no_backup/kept-$copy" || true; done
+open_from_launcher
+sleep "$START_SECONDS"
+dump_screen 14-data-locked
+if grep -q "be opened" "$OUT/14-data-locked.xml"; then echo "Data: locked screen: ok"; else echo "DATA FAILED: no locked screen"; fi \
+  | tee -a "$OUT/steps.txt"
+check_data "kept while locked" history-encrypted yes
+check_data "no new key while locked" data-key-0 no
+for copy in 0 1; do as_app mv "no_backup/kept-$copy" "no_backup/data-key-$copy" || true; done
+tap_view 'text="Try again"' || tap_view 'text="TRY AGAIN"' || true
+sleep "$START_SECONDS"
+dump_screen 14-data-opened
+if grep -q "be opened" "$OUT/14-data-opened.xml"; then echo "DATA FAILED: still locked"; else echo "Data: opens again: ok"; fi \
+  | tee -a "$OUT/steps.txt"
+as_app ls -l databases no_backup > "$OUT/data-files.txt" 2>&1 || true
+adb logcat -d -s DataVault EncryptedOpenHelper DataKey > "$OUT/data-log.txt" || true
+
 # How much the installed app takes, as Settings > Apps counts "App size": the APK, libraries unpacked from it
 # (none when they run from the APK) and the code Android prepared (oat). Read as root where the shell may not.
 CODE_DIR=$(adb shell pm path "$PACKAGE" | head -1 | tr -d '\r' | sed 's|^package:||; s|/base.apk$||')

@@ -10,6 +10,7 @@ import android.util.Log;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.Key;
 import java.security.KeyStore;
@@ -20,7 +21,9 @@ import java.util.Arrays;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
+import javax.crypto.Mac;
 import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * The key that the app's data on the phone is to be encrypted with: 32 random bytes, kept in two files, each encrypted
@@ -30,10 +33,8 @@ import javax.crypto.spec.GCMParameterSpec;
  * <p>Losing it loses the data. So it is never replaced once data depends on it ({@link #setInUse}), one copy is enough
  * to open it and to repair the other, and a key is fit for use only after a later start of the app opened it again
  * ({@link State#READY}).
- *
- * <p>No data uses it yet: the databases move to it in a later version, on the phones where it has proved to last.
  */
-public final class DataKey {
+final class DataKey {
 
     enum State {
         /** Opened from the files, so this phone's keystore does keep it. */
@@ -79,11 +80,6 @@ public final class DataKey {
         return instance;
     }
 
-    /** Has the key ready, away from the main thread. */
-    public static void prepare(Context context) {
-        new Thread(() -> of(context).load(), TAG).start();
-    }
-
     /** Opens the key, or makes it when there is none to lose. Takes some milliseconds in the keystore the first time. */
     synchronized State load() {
         if (key != null) {
@@ -126,6 +122,17 @@ public final class DataKey {
         return key == null ? null : key.clone();
     }
 
+    /** A key of its own for each purpose, which tells nothing about the others. {@link #load} must have opened this one. */
+    byte[] derive(String purpose) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(get(), "HmacSHA256"));
+            return mac.doFinal(purpose.getBytes(StandardCharsets.UTF_8));
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** Data depends on the key from now on: it is never made anew, and {@link #load} may answer LOCKED. */
     void setInUse() throws IOException {
         // The file alone says it; its content is never read.
@@ -134,11 +141,6 @@ public final class DataKey {
 
     boolean isInUse() {
         return new File(directory, name + "-used").exists();
-    }
-
-    /** Whether the app must not start, because its data cannot be opened. */
-    boolean isLocked() {
-        return isInUse() && load() == State.LOCKED;
     }
 
     /** For the report people send when something is wrong: which copies open. Changes nothing and tells no secret. */

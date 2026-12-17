@@ -404,16 +404,19 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             LeakDetector.getInstance().start();
         }
 
+        if (org.telegram.cogram.DataVault.redirect(this)) {
+            // onDestroy takes it back.
+            registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            super.onCreate(savedInstanceState);
+            finish();
+            return;
+        }
+
         instance = this;
         ApplicationLoader.postInitApplication();
         AndroidUtilities.checkDisplaySize(this, getResources().getConfiguration());
         currentAccount = UserConfig.selectedAccount;
         registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-        if (org.telegram.cogram.DataLockedActivity.showIfLocked(this)) {
-            super.onCreate(savedInstanceState);
-            finish();
-            return;
-        }
         if (!UserConfig.getInstance(currentAccount).isClientActivated()) {
             Intent intent = getIntent();
             boolean isProxy = false;

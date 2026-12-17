@@ -26,18 +26,11 @@ import org.telegram.ui.LaunchActivity;
  */
 public class DataLockedActivity extends Activity {
 
-    /** Opens it when the app must not start, and says so. */
-    public static boolean showIfLocked(Activity activity) {
-        if (!DataKey.of(activity).isLocked()) {
-            return false;
-        }
-        activity.startActivity(new Intent(activity, DataLockedActivity.class));
-        return true;
-    }
-
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // It found the data locked; a new one, when the person tries again, looks anew.
+        DataVault.stopApp(this);
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
         int padding = (int) (24 * getResources().getDisplayMetrics().density);

@@ -3,9 +3,6 @@ package eu.siacs.conversations.persistance;
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
-import android.database.DatabaseUtils;
-import android.database.sqlite.SQLiteDatabase;
-import android.database.sqlite.SQLiteOpenHelper;
 import android.os.Environment;
 import android.os.SystemClock;
 import android.util.Base64;
@@ -63,6 +60,8 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import net.zetetic.database.DatabaseUtils;
+import net.zetetic.database.sqlcipher.SQLiteDatabase;
 import org.jxmpp.jid.parts.Localpart;
 import org.jxmpp.stringprep.XmppStringprepException;
 import org.whispersystems.libsignal.IdentityKey;
@@ -73,10 +72,10 @@ import org.whispersystems.libsignal.state.PreKeyRecord;
 import org.whispersystems.libsignal.state.SessionRecord;
 import org.whispersystems.libsignal.state.SignedPreKeyRecord;
 
-public class DatabaseBackend extends SQLiteOpenHelper {
+public class DatabaseBackend extends EncryptedOpenHelper {
 
     private static final String DATABASE_NAME = "history";
-    private static final int DATABASE_VERSION = 55;
+    private static final int DATABASE_VERSION = 56;
 
     private static boolean requiresMessageIndexRebuild = false;
     private static DatabaseBackend instance = null;
@@ -295,6 +294,8 @@ public class DatabaseBackend extends SQLiteOpenHelper {
                     + Message.TABLENAME
                     + "("
                     + Message.CONVERSATION
+                    + ","
+                    + Message.TIME_SENT
                     + ")";
     private static final String CREATE_MESSAGE_DELETED_INDEX =
             "CREATE INDEX message_deleted_index ON "
@@ -321,13 +322,19 @@ public class DatabaseBackend extends SQLiteOpenHelper {
                     + Message.TABLENAME
                     + " BEGIN INSERT INTO messages_index(rowid,uuid,body)"
                     + " VALUES(NEW.rowid,NEW.uuid,NEW.body); END;";
-    private static final String CREATE_MESSAGE_UPDATE_TRIGGER =
-            "CREATE TRIGGER after_message_update UPDATE OF uuid,body ON "
+    // The index reads a row's old words from the messages themselves to take them out, so it must
+    // do that before the row changes.
+    private static final String CREATE_MESSAGE_BEFORE_UPDATE_TRIGGER =
+            "CREATE TRIGGER before_message_update BEFORE UPDATE OF uuid,body ON "
                     + Message.TABLENAME
-                    + " BEGIN UPDATE messages_index SET body=NEW.body,uuid=NEW.uuid WHERE"
-                    + " rowid=OLD.rowid; END;";
+                    + " BEGIN DELETE FROM messages_index WHERE rowid=OLD.rowid; END;";
+    private static final String CREATE_MESSAGE_UPDATE_TRIGGER =
+            "CREATE TRIGGER after_message_update AFTER UPDATE OF uuid,body ON "
+                    + Message.TABLENAME
+                    + " BEGIN INSERT INTO messages_index(rowid,uuid,body)"
+                    + " VALUES(NEW.rowid,NEW.uuid,NEW.body); END;";
     private static final String CREATE_MESSAGE_DELETE_TRIGGER =
-            "CREATE TRIGGER after_message_delete AFTER DELETE ON "
+            "CREATE TRIGGER before_message_delete BEFORE DELETE ON "
                     + Message.TABLENAME
                     + " BEGIN DELETE FROM messages_index WHERE rowid=OLD.rowid; END;";
     private static final String COPY_PREEXISTING_ENTRIES =
@@ -336,7 +343,7 @@ public class DatabaseBackend extends SQLiteOpenHelper {
     private final Context context;
 
     private DatabaseBackend(Context context) {
-        super(context, DATABASE_NAME, null, DATABASE_VERSION);
+        super(context, DATABASE_NAME, DATABASE_VERSION);
         this.context = context.getApplicationContext();
     }
 
@@ -368,6 +375,7 @@ public class DatabaseBackend extends SQLiteOpenHelper {
 
     @Override
     public void onConfigure(SQLiteDatabase db) {
+        super.onConfigure(db);
         db.execSQL("PRAGMA foreign_keys=ON");
         db.rawQuery("PRAGMA secure_delete=ON", null).close();
     }
@@ -516,6 +524,7 @@ public class DatabaseBackend extends SQLiteOpenHelper {
         db.execSQL(CREATE_RESOLVER_RESULTS_TABLE);
         db.execSQL(CREATE_MESSAGE_INDEX_TABLE);
         db.execSQL(CREATE_MESSAGE_INSERT_TRIGGER);
+        db.execSQL(CREATE_MESSAGE_BEFORE_UPDATE_TRIGGER);
         db.execSQL(CREATE_MESSAGE_UPDATE_TRIGGER);
         db.execSQL(CREATE_MESSAGE_DELETE_TRIGGER);
         db.execSQL(CREATE_CAPS_CACHE_TABLE);
@@ -1103,6 +1112,18 @@ public class DatabaseBackend extends SQLiteOpenHelper {
                             + " ADD COLUMN "
                             + Message.SHARED_STORAGE
                             + " BOOLEAN NOT NULL DEFAULT 1");
+        }
+        if (oldVersion < 56 && newVersion >= 56) {
+            db.execSQL("DROP INDEX IF EXISTS message_conversation_index");
+            db.execSQL(CREATE_MESSAGE_CONVERSATION_INDEX);
+            db.execSQL("DROP TRIGGER IF EXISTS before_message_update");
+            db.execSQL("DROP TRIGGER IF EXISTS after_message_update");
+            db.execSQL("DROP TRIGGER IF EXISTS before_message_delete");
+            db.execSQL("DROP TRIGGER IF EXISTS after_message_delete");
+            db.execSQL(CREATE_MESSAGE_BEFORE_UPDATE_TRIGGER);
+            db.execSQL(CREATE_MESSAGE_UPDATE_TRIGGER);
+            db.execSQL(CREATE_MESSAGE_DELETE_TRIGGER);
+            requiresMessageIndexRebuild = true;
         }
     }
 

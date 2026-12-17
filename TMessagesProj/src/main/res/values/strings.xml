@@ -11966,6 +11966,7 @@
     <string name="PhogramScanNotCode">This isn\'t a Phogram verification code.</string>
     <string name="PhogramDeviceUnverifiedTitle">New device</string>
     <string name="PhogramDeviceUnverifiedText">**%1$s** now uses a device you haven\'t verified, so your message wasn\'t sent. Verify it, then tap the failed message to send it again.</string>
+    <string name="PhogramDataMoving">Encrypting your data on this phone…\n\nThis happens once and takes a few seconds. Keep Phogram open.</string>
     <string name="PhogramDataLockedTitle">Your data can\'t be opened</string>
     <string name="PhogramDataLockedText">Your messages are encrypted on this phone, and the phone didn\'t give the key to open them. Nothing has been deleted.\n\nTry again first. If it still fails, restart the phone and open Phogram again.</string>
     <string name="PhogramDataLockedRetry">Try again</string>

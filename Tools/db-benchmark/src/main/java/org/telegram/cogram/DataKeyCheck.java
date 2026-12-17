@@ -90,6 +90,9 @@ public final class DataKeyCheck {
             check("keystore_lost_" + copy + "_same", Arrays.equals(key, later.get()));
         }
         check("copies_repaired", start().describe().equals("in use, copy 1 opens, copy 2 opens"));
+        second.load();
+        check("derived_differ", !Arrays.equals(second.derive("a"), second.derive("b")));
+        check("derived_same", Arrays.equals(second.derive("a"), start(DataKey.State.READY).derive("a")));
         check("no_readable_key", !contains(read(second.file(0)), key) && !contains(read(second.file(1)), key));
     }
 
@@ -113,11 +116,11 @@ public final class DataKeyCheck {
         }
         DataKey third = start();
         expect("lost_in_use", DataKey.State.LOCKED, third.load());
-        check("lost_in_use_locked", third.isLocked() && third.get() == null);
+        check("lost_in_use_closed", third.get() == null);
         check("lost_in_use_untouched", third.file(0).length() == 0 && third.file(1).length() == 0);
         // As after a fault that passes: the same process opens the key once a copy is readable again.
         write(third.file(1), stored[1]);
-        check("recovered", !third.isLocked() && Arrays.equals(key, third.get()));
+        check("recovered", third.load() == DataKey.State.READY && Arrays.equals(key, third.get()));
         check("recovered_repaired", start().describe().equals("in use, copy 1 opens, copy 2 opens"));
 
         for (int copy = 0; copy < DataKey.COPIES; copy++) {
@@ -141,6 +144,12 @@ public final class DataKeyCheck {
 
     private DataKey start() {
         return new DataKey(directory, "check");
+    }
+
+    private DataKey start(DataKey.State expected) {
+        DataKey key = start();
+        expect("start_" + checks.size(), expected, key.load());
+        return key;
     }
 
     private void expect(String name, DataKey.State expected, DataKey.State actual) {

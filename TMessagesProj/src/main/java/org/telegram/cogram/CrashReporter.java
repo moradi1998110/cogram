@@ -30,7 +30,7 @@ import java.util.Locale;
  */
 public final class CrashReporter {
 
-    private static final String REPORT_PROCESS_SUFFIX = ":report";
+    static final String REPORT_PROCESS_SUFFIX = ":report";
     private static final String CRASH_FILE = "cogram_crash.txt";
     private static final int MAX_CRASH_CHARS = 8000;
     private static final int MAX_EXIT_INFOS = 5;

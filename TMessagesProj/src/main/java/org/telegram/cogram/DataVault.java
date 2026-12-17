@@ -1,0 +1,252 @@
+package org.telegram.cogram;
+
+import android.app.Activity;
+import android.app.ActivityManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.os.Process;
+import android.os.SystemClock;
+import android.util.Log;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.channels.FileLock;
+import java.util.List;
+
+import eu.siacs.conversations.persistance.EncryptedOpenHelper;
+import eu.siacs.conversations.services.XmppConnectionService;
+
+/**
+ * Decides whether the app's own databases are opened plain or encrypted, and moves them from one to the other.
+ *
+ * <p>They move together, while the app does not run: {@link DataMoveActivity} works in the crash report's process, and a
+ * lock on a file, which Android releases when its process ends however it ends, keeps the app and the move apart. The
+ * copies count from the moment {@link DataKey#setInUse} is written, after all were checked. The plain ones are deleted
+ * once a later start of the app opened the encrypted ones.
+ */
+public final class DataVault {
+
+    private static final String TAG = "DataVault";
+    private static final String[] DATABASES = {"history", "cogram_ids.db", "phogram_drawings.db", "unified-push-distributor"};
+
+    private static final String PREFERENCES = "data_move";
+    private static final int MAX_ATTEMPTS = 3;
+    private static final long SPARE_BYTES = 64L << 20;
+    private static final int LOCK_PAUSE_MILLIS = 50;
+    private static final int TAKE_MILLIS = 10_000;
+    /** A move that takes longer hangs; stopping it leaves the app its plain data. */
+    private static final int MAX_MOVE_MILLIS = 10 * 60_000;
+
+    /** Held as long as this process runs, or moves the data. */
+    private static FileLock lock;
+    private static boolean locked;
+    /** Whether a key is there that an earlier start of the app made, and that opens. */
+    private static volatile boolean movable;
+
+    private DataVault() {
+    }
+
+    /**
+     * Prepares the databases for the app's process, waiting for a move that runs. Call it before anything opens one.
+     *
+     * @return false when the data cannot be opened; then nothing may start but {@link #redirect}
+     */
+    public static boolean open(Context context) {
+        waitForMove(context);
+        DataKey key = DataKey.of(context);
+        if (!key.isInUse()) {
+            // Away from the main thread; until it is done there is nothing to move.
+            new Thread(() -> movable = key.load() == DataKey.State.READY, TAG).start();
+            return true;
+        }
+        if (key.load() == DataKey.State.LOCKED) {
+            Log.e(TAG, "the data does not open: " + key.describe());
+            locked = true;
+            // Whatever Android starts in this process needs the data; it ends quietly instead of in a crash report.
+            Thread.setDefaultUncaughtExceptionHandler((thread, error) -> Process.killProcess(Process.myPid()));
+            EncryptedOpenHelper.setKeys(name -> {
+                throw new IllegalStateException("the data is locked");
+            });
+            return false;
+        }
+        EncryptedOpenHelper.setKeys(key::derive);
+        deletePlain(context, key);
+        return true;
+    }
+
+    /** Opens the screen that must come before the app's, if there is one; the caller then finishes. */
+    public static boolean redirect(Activity activity) {
+        Class<? extends Activity> screen = locked ? DataLockedActivity.class : isMoveDue(activity) ? DataMoveActivity.class : null;
+        if (screen == null) {
+            return false;
+        }
+        activity.startActivity(new Intent(activity, screen));
+        return true;
+    }
+
+    /** Whether to move the data now: the person just opened the app, and nothing runs that stopping it would cut. */
+    private static boolean isMoveDue(Activity activity) {
+        Intent intent = activity.getIntent();
+        return movable
+                && intent != null && Intent.ACTION_MAIN.equals(intent.getAction())
+                && attempts(activity) < MAX_ATTEMPTS
+                && hasSpace(activity)
+                && !isBusy(activity);
+    }
+
+    /** Calls, trips, live locations, music and the like all run in a service that shows a notification. */
+    private static boolean isBusy(Context context) {
+        ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        for (ActivityManager.RunningServiceInfo service : manager.getRunningServices(Integer.MAX_VALUE)) {
+            if (service.foreground && !service.service.getClassName().equals(XmppConnectionService.class.getName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasSpace(Context context) {
+        long size = 0;
+        for (String name : DATABASES) {
+            File plain = context.getDatabasePath(name);
+            size += plain.length() + new File(plain.getPath() + "-wal").length();
+        }
+        return context.getNoBackupFilesDir().getUsableSpace() > 2 * size + SPARE_BYTES;
+    }
+
+    /** Moves the data and answers whether it did; the app's process is stopped first. Not for the main thread. */
+    static boolean move(Context context) {
+        countAttempt(context);
+        DataKey key = DataKey.of(context);
+        try {
+            if (!takeFromApp(context) || key.isInUse() || key.load() != DataKey.State.READY) {
+                return false;
+            }
+            DataMove.copyAll(context.getDatabasePath(DATABASES[0]).getParentFile(), DATABASES, key);
+            key.setInUse();
+            return true;
+        } catch (IOException | RuntimeException e) {
+            Log.e(TAG, "the data was not moved", e);
+            return false;
+        } finally {
+            release();
+        }
+    }
+
+    /** Stops the app's process, for a new one to start with what is true now. */
+    static void stopApp(Context context) {
+        stop(context, context.getPackageName());
+    }
+
+    /** At most a few attempts for a version of the app, so that data that does not move is not in the way forever. */
+    private static int attempts(Context context) {
+        SharedPreferences preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
+        return preferences.getLong("installed", 0) == installed(context) ? preferences.getInt("attempts", 0) : 0;
+    }
+
+    private static void countAttempt(Context context) {
+        // On the disk before the work, as the work may be what ends the process.
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
+                .putInt("attempts", attempts(context) + 1).putLong("installed", installed(context)).commit();
+    }
+
+    /** When this version of the app came, which is another time after every update. */
+    private static long installed(Context context) {
+        try {
+            return context.getPackageManager().getPackageInfo(context.getPackageName(), 0).lastUpdateTime;
+        } catch (PackageManager.NameNotFoundException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Before anything else opens the databases. Does nothing but look for files once the plain ones are gone. */
+    private static void deletePlain(Context context, DataKey key) {
+        boolean left = false;
+        boolean open = true;
+        for (String name : DATABASES) {
+            File plain = context.getDatabasePath(name);
+            if (plain.exists()) {
+                left = true;
+                open &= DataMove.opens(new File(plain.getParentFile(), EncryptedOpenHelper.encryptedName(name)),
+                        EncryptedOpenHelper.password(key.derive(name)));
+            }
+        }
+        if (!left || !open) {
+            return;
+        }
+        SharedPreferences preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
+        if (!preferences.getBoolean("opened", false)) {
+            preferences.edit().putBoolean("opened", true).commit();
+            return;
+        }
+        for (String name : DATABASES) {
+            DataMove.delete(context.getDatabasePath(name));
+        }
+    }
+
+    private static void waitForMove(Context context) {
+        long end = SystemClock.elapsedRealtime() + MAX_MOVE_MILLIS;
+        try {
+            while (!take(context)) {
+                if (SystemClock.elapsedRealtime() > end) {
+                    stop(context, context.getPackageName() + CrashReporter.REPORT_PROCESS_SUFFIX);
+                }
+                SystemClock.sleep(LOCK_PAUSE_MILLIS);
+            }
+        } catch (IOException e) {
+            // Without the lock nothing moves either.
+            Log.e(TAG, "no lock", e);
+        }
+    }
+
+    private static boolean takeFromApp(Context context) throws IOException {
+        long end = SystemClock.elapsedRealtime() + TAKE_MILLIS;
+        // Android may start the app's process again at once, for its service; the next one then waits for the lock.
+        while (!take(context)) {
+            if (SystemClock.elapsedRealtime() > end) {
+                return false;
+            }
+            stopApp(context);
+            SystemClock.sleep(LOCK_PAUSE_MILLIS);
+        }
+        return true;
+    }
+
+    private static synchronized boolean take(Context context) throws IOException {
+        if (lock == null) {
+            RandomAccessFile file = new RandomAccessFile(new File(context.getNoBackupFilesDir(), "data-lock"), "rw");
+            lock = file.getChannel().tryLock();
+            if (lock == null) {
+                file.close();
+            }
+        }
+        return lock != null;
+    }
+
+    private static synchronized void release() {
+        if (lock != null) {
+            try {
+                lock.channel().close();
+            } catch (IOException e) {
+                Log.e(TAG, "the lock was not released", e);
+            }
+            lock = null;
+        }
+    }
+
+    private static void stop(Context context, String process) {
+        ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        List<ActivityManager.RunningAppProcessInfo> running = manager.getRunningAppProcesses();
+        if (running == null) {
+            return;
+        }
+        for (ActivityManager.RunningAppProcessInfo info : running) {
+            if (info.uid == Process.myUid() && info.processName.equals(process)) {
+                Process.killProcess(info.pid);
+            }
+        }
+    }
+}

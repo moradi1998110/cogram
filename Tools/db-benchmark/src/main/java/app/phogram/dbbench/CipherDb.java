@@ -35,10 +35,10 @@ final class CipherDb implements Db {
         return open(file, wal, key, null);
     }
 
-    /** With a larger cache, and keeping the journal's file between changes as Android does, not deleting it each time. */
+    /** As the app opens its own: a larger cache, write-ahead logging, and every change on the disk. */
     static Db openTuned(File file, boolean wal, String key) {
-        Db db = open(file, wal, key, LARGE_CACHE);
-        if (!wal) db.scalar("PRAGMA journal_mode=PERSIST");
+        Db db = open(file, true, key, LARGE_CACHE);
+        db.exec("PRAGMA synchronous=FULL");
         return db;
     }
 

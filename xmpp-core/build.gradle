@@ -25,6 +25,8 @@ dependencies {
     implementation 'androidx.exifinterface:exifinterface:1.4.2'
     implementation 'androidx.heifwriter:heifwriter:1.1.0'
     implementation 'androidx.preference:preference:1.2.1'
+    // The interfaces SQLCipher's classes implement, which it declares for running only.
+    api 'androidx.sqlite:sqlite:2.7.0'
     implementation 'androidx.work:work-runtime:2.11.2'
     implementation 'com.github.open-keychain.open-keychain:openpgp-api:v5.7.1'
     implementation 'com.google.android.material:material:1.14.0'
@@ -38,6 +40,8 @@ dependencies {
     implementation 'org.bouncycastle:bcmail-jdk18on:1.86'
     implementation 'org.conscrypt:conscrypt-android:2.7.0'
     implementation 'org.hsluv:hsluv:1.0.2'
+    // Encrypts the databases; the app's own use it too.
+    api 'net.zetetic:sqlcipher-android:4.22.0'
     api 'org.jxmpp:jxmpp-jid:1.1.0'
     implementation 'org.jxmpp:jxmpp-stringprep-libidn:1.1.0'
     implementation 'org.minidns:minidns-client:1.1.3'

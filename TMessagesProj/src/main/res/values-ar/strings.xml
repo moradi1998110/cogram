@@ -1586,6 +1586,7 @@
     <string name="PhogramScanNotCode">هذا ليس رمز تحقق من فوكرام.</string>
     <string name="PhogramDeviceUnverifiedTitle">جهاز جديد</string>
     <string name="PhogramDeviceUnverifiedText">يستخدم **%1$s** الآن جهازاً لم تتحقق منه، فلم تُرسل رسالتك. تحقق منه، ثم اضغط على الرسالة الفاشلة لإرسالها مجدداً.</string>
+    <string name="PhogramDataMoving">جارٍ تشفير بياناتك على هذا الهاتف…\n\nيحدث هذا مرة واحدة ويستغرق ثواني. أبقِ فوكرام مفتوحاً.</string>
     <string name="PhogramDataLockedTitle">تعذر فتح بياناتك</string>
     <string name="PhogramDataLockedText">رسائلك مشفرة على هذا الهاتف، ولم يُعطِ الهاتف المفتاح الذي يفتحها. لم يُحذف أي شيء.\n\nأعد المحاولة أولاً. إن استمرت المشكلة، فأعد تشغيل الهاتف وافتح فوكرام مجدداً.</string>
     <string name="PhogramDataLockedRetry">إعادة المحاولة</string>
