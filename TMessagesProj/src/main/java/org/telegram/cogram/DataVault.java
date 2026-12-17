@@ -15,6 +15,10 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.channels.FileLock;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import eu.siacs.conversations.persistance.EncryptedOpenHelper;
 import eu.siacs.conversations.services.XmppConnectionService;
@@ -36,6 +40,7 @@ public final class DataVault {
     private static final int MAX_ATTEMPTS = 3;
     private static final long SPARE_BYTES = 64L << 20;
     private static final int LOCK_PAUSE_MILLIS = 50;
+    private static final int KEY_MILLIS = 500;
     private static final int TAKE_MILLIS = 10_000;
     /** A move that takes longer hangs; stopping it leaves the app its plain data. */
     private static final int MAX_MOVE_MILLIS = 10 * 60_000;
@@ -43,8 +48,8 @@ public final class DataVault {
     /** Held as long as this process runs, or moves the data. */
     private static FileLock lock;
     private static boolean locked;
-    /** Whether a key is there that an earlier start of the app made, and that opens. */
-    private static volatile boolean movable;
+    /** Answers whether the key that an earlier start of the app made opens; null when there is none to move the data with. */
+    private static FutureTask<Boolean> movable;
 
     private DataVault() {
     }
@@ -58,8 +63,10 @@ public final class DataVault {
         waitForMove(context);
         DataKey key = DataKey.of(context);
         if (!key.isInUse()) {
-            // Away from the main thread; until it is done there is nothing to move.
-            new Thread(() -> movable = key.load() == DataKey.State.READY, TAG).start();
+            boolean made = key.isMade();
+            FutureTask<Boolean> load = new FutureTask<>(() -> key.load() == DataKey.State.READY);
+            new Thread(load, TAG).start();
+            movable = made ? load : null;
             return true;
         }
         if (key.load() == DataKey.State.LOCKED) {
@@ -95,11 +102,24 @@ public final class DataVault {
     /** Whether to move the data now: the person just opened the app, and nothing runs that stopping it would cut. */
     private static boolean isMoveDue(Activity activity) {
         Intent intent = activity.getIntent();
-        return movable
+        return movable != null
                 && intent != null && Intent.ACTION_MAIN.equals(intent.getAction())
                 && attempts(activity) < MAX_ATTEMPTS
                 && hasSpace(activity)
-                && !isBusy(activity);
+                && !isBusy(activity)
+                && isKeyReady();
+    }
+
+    /** Waits a moment for the keystore, which is slow at its first use; otherwise the data moves at a later start. */
+    private static boolean isKeyReady() {
+        try {
+            return movable.get(KEY_MILLIS, TimeUnit.MILLISECONDS);
+        } catch (ExecutionException | TimeoutException e) {
+            Log.w(TAG, "the key is not ready: " + e.getClass().getSimpleName());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return false;
     }
 
     /** Calls, trips, live locations, music and the like all run in a service that shows a notification. */

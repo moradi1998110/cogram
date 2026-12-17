@@ -143,6 +143,16 @@ final class DataKey {
         return new File(directory, name + "-used").exists();
     }
 
+    /** Whether an earlier {@link #load} left a key, which may or may not open. */
+    boolean isMade() {
+        for (int copy = 0; copy < COPIES; copy++) {
+            if (file(copy).exists()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** For the report people send when something is wrong: which copies open. Changes nothing and tells no secret. */
     String describe() {
         StringBuilder text = new StringBuilder(isInUse() ? "in use" : "not in use");
