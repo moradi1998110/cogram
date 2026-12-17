@@ -33,7 +33,6 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.graphics.ColorUtils;
 import androidx.core.graphics.Insets;
-import androidx.core.math.MathUtils;
 import androidx.core.view.WindowInsetsCompat;
 
 import org.telegram.messenger.AndroidUtilities;
@@ -43,7 +42,6 @@ import org.telegram.messenger.ContactsController;
 import org.telegram.messenger.DialogObject;
 import org.telegram.messenger.Emoji;
 import org.telegram.messenger.FileLoader;
-import org.telegram.messenger.LiteMode;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
@@ -73,7 +71,6 @@ import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.Premium.LimitReachedBottomSheet;
 import org.telegram.ui.Components.blur3.BlurredBackgroundDrawableViewFactory;
-import org.telegram.ui.Components.blur3.BlurredBackgroundWithFadeDrawable;
 import org.telegram.ui.Components.blur3.RenderNodeWithHash;
 import org.telegram.ui.Components.blur3.capture.IBlur3Hash;
 import org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawable;
@@ -96,16 +93,16 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     public static final int TABS_COUNT = 4;
     private static final int POSITION_CHATS = 0;
     private static final int POSITION_CONTACTS = 1;
-    private static final int POSITION_CALLS_OR_SETTINGS = 2;
+    private static final int POSITION_CALLS_OR_SETTINGS = CogramGateway.ENABLED ? 3 : 2;
     private static final int POSITION_PROFILE = 3;
-    // Phogram shows all five tabs: Maps holds the third place, then Posts (in the Calls tab's place), then the assistant.
-    private static final int POSITION_POSTS = 3;
+    // Phogram shows all five tabs: Posts (in the Calls tab's place) holds the middle, then Maps, then the assistant.
+    private static final int POSITION_POSTS = 2;
     private static final int POSITION_ASSISTANT = 4;
 
     private static final int INDEX_CHATS = 0;
     private static final int INDEX_CONTACTS = 1;
-    private static final int INDEX_SETTINGS = 2;
-    private static final int INDEX_CALLS = 3;
+    private static final int INDEX_SETTINGS = CogramGateway.ENABLED ? 3 : 2;
+    private static final int INDEX_CALLS = CogramGateway.ENABLED ? 2 : 3;
     private static final int INDEX_PROFILE = 4;
 
     private static int indexToPosition(int index) {
@@ -114,6 +111,8 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         }
         return index > 2 ? index - 1 : index;
     }
+
+    private static final int TABS_PADDING = 2;
 
     private static final int ANIMATOR_ID_TABS_VISIBLE = 0;
     private final BoolAnimator animatorTabsVisible = new BoolAnimator(ANIMATOR_ID_TABS_VISIBLE,
@@ -127,7 +126,6 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     private FrameLayout tabsViewWrapper;
     private MainTabsLayout tabsView;
     private BlurredBackgroundDrawable tabsViewBackground;
-    private View fadeView;
 
     public MainTabsActivity() {
         super();
@@ -221,7 +219,6 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
                 super.onLayout(changed, left, top, right, bottom);
                 checkUi_tabsPosition();
-                checkUi_fadeView();
             }
 
             @Override
@@ -236,7 +233,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
                 super.dispatchDraw(canvas);
                 blur3_invalidateBlur();
-                blur3_updateFadeColors();
+                iBlur3SourceColor.setColor(color);
             }
         };
     }
@@ -269,7 +266,6 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 //
 //        viewPager.setLayoutParams(lp);
 //        viewPager.setTabletLayout(tabletLayout);
-//        checkUi_fadeView();
     }
 
     @Override
@@ -318,8 +314,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
         tabsView = new MainTabsLayout(context, resourceProvider);
         tabsView.setClipChildren(false);
-        tabsView.setPadding(dp(DialogsActivity.MAIN_TABS_MARGIN + 4), dp(DialogsActivity.MAIN_TABS_MARGIN + 4), dp(DialogsActivity.MAIN_TABS_MARGIN + 4), dp(DialogsActivity.MAIN_TABS_MARGIN + 4));
-        tabsView.setMaxWidth(dp((CogramGateway.ENABLED ? 400 : 328) + DialogsActivity.MAIN_TABS_MARGIN * 2));
+        tabsView.setPadding(0, dp(TABS_PADDING), 0, dp(TABS_PADDING));
 
         tabs = new GlassTabView[5];
         tabs[INDEX_CHATS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CHATS, R.string.MainTabsChats);
@@ -331,7 +326,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             ? GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.LOCATION, R.string.PhogramMapsTab)
             : GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.SETTINGS, R.string.Settings);
         tabs[INDEX_CALLS] = CogramGateway.ENABLED
-            ? GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.GALLERY, R.string.PhogramPostsTab)
+            ? GlassTabView.createCenterTab(context, resourceProvider, GlassTabView.TabAnimation.GALLERY, R.string.PhogramPostsTab, R.drawable.msg_add, R.string.PhogramNewPost)
             : GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CALLS, R.string.MainTabsCalls);
         // Phogram's assistant holds the Profile slot; the profile and the accounts open from the chats page's
         // options menu, right under the day and night switch.
@@ -345,6 +340,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         }
         if (!CogramGateway.ENABLED) {
             tabs[INDEX_CALLS].setOnLongClickListener(this::openCallsSelector);
+        } else {
+            // Held, the middle button only takes part in sliding along the tabs; a tap makes a new post.
+            tabs[INDEX_CALLS].setOnLongClickListener(v -> true);
         }
 
         tabsView.addTabToIgnoreClick(tabs[INDEX_CHATS]);
@@ -364,7 +362,11 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
                 if (viewPager.getCurrentPosition() == position) {
                     final BaseFragment fragment = getCurrentVisibleFragment();
                     if (fragment instanceof MainTabsActivity.TabFragmentDelegate) {
-                        ((MainTabsActivity.TabFragmentDelegate) fragment).onParentScrollToTop();
+                        if (tabsView.isClickByGesture()) {
+                            ((MainTabsActivity.TabFragmentDelegate) fragment).onParentScrollToTop();
+                        } else {
+                            ((MainTabsActivity.TabFragmentDelegate) fragment).onParentTabReselected();
+                        }
                     }
                     return;
                 }
@@ -376,6 +378,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             tabsView.addView(tabs[index]);
             tabsView.setViewVisible(view, true, false);
         }
+        tabsView.setFlat(true);
         checkUi_callTabVisible(getUserConfig().showCallsTab, false);
 
         selectTab(viewPager.getCurrentPosition(), false);
@@ -386,27 +389,14 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
         BlurredBackgroundDrawableViewFactory iBlur3FactoryGlass = new BlurredBackgroundDrawableViewFactory(iBlur3SourceTabGlass != null ? iBlur3SourceTabGlass : iBlur3SourceColor);
         iBlur3FactoryGlass.setSourceRootView(viewPositionWatcher, contentView);
-        iBlur3FactoryGlass.setLiquidGlassEffectAllowed(LiteMode.isEnabled(LiteMode.FLAG_LIQUID_GLASS));
+        // No liquid effect: it bends what is under the glass along its edges, which here are the screen's own.
 
         tabsViewBackground = iBlur3FactoryGlass.create(tabsView, BlurredBackgroundProviderImpl.mainTabs(resourceProvider));
-        tabsViewBackground.setRadius(dp(DialogsActivity.MAIN_TABS_HEIGHT / 2f));
-        tabsViewBackground.setPadding(dp(DialogsActivity.MAIN_TABS_MARGIN - 0.334f));
         tabsView.setBackground(tabsViewBackground);
-
-        BlurredBackgroundDrawableViewFactory iBlur3FactoryFade = new BlurredBackgroundDrawableViewFactory(iBlur3SourceColor);
-        iBlur3FactoryFade.setSourceRootView(viewPositionWatcher, contentView);
-
-        fadeView = new View(context);
-        BlurredBackgroundWithFadeDrawable fadeDrawable = new BlurredBackgroundWithFadeDrawable(iBlur3FactoryFade.create(fadeView, null));
-        fadeDrawable.setFadeHeight(dp(60), true);
-        fadeView.setBackground(fadeDrawable);
-
-        contentView.addView(fadeView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 0, Gravity.BOTTOM));
 
         tabsViewWrapper = new FrameLayout(context);
         tabsViewWrapper.setOnClickListener(v -> {});
-        tabsViewWrapper.addView(tabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
-        tabsViewWrapper.setClipToPadding(false);
+        tabsViewWrapper.addView(tabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS, Gravity.BOTTOM));
         contentView.addView(tabsViewWrapper, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM));
 
         updateLayoutWrapper = new UpdateLayoutWrapper(context);
@@ -801,7 +791,6 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             }
         }
 
-        checkUi_fadeView();
         blur3_invalidateBlur();
         contentView.invalidate();
     }
@@ -933,6 +922,11 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
         }
 
+        /** The page's own tab was tapped while the page is shown. */
+        default void onParentTabReselected() {
+            onParentScrollToTop();
+        }
+
         default BlurredBackgroundSourceRenderNode getGlassSource() {
             return null;
         }
@@ -981,12 +975,14 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
         ViewGroup.MarginLayoutParams lp;
         {
-            final int height = navigationBarHeight + updateLayoutHeight + dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS);
-            lp = (ViewGroup.MarginLayoutParams) fadeView.getLayoutParams();
+            // The bar's glass reaches under the system's navigation bar. The update bar, when shown, covers that part.
+            final int height = navigationBarHeight + dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS);
+            lp = (ViewGroup.MarginLayoutParams) tabsView.getLayoutParams();
             if (lp.height != height) {
                 lp.height = height;
-                fadeView.setLayoutParams(lp);
+                tabsView.setLayoutParams(lp);
             }
+            tabsView.setPadding(systemInsets.left, dp(TABS_PADDING), systemInsets.right, dp(TABS_PADDING) + navigationBarHeight);
         }
         {
             int bottomMargin = isUpdateLayoutVisible ? (navigationBarHeight + updateLayoutHeight) : 0;
@@ -1002,13 +998,10 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             }
         }
 
-        tabsViewWrapper.setPadding(systemInsets.left, 0, systemInsets.right, navigationBarHeight);
-
         final WindowInsetsCompat consumed = isUpdateLayoutVisible ?
             insets.inset(0, 0, 0, navigationBarHeight) : insets;
 
         checkUi_tabsPosition();
-        checkUi_fadeView();
 
         return super.onApplyWindowInsets(v, consumed);
     }
@@ -1105,27 +1098,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     public void onFactorChanged(int id, float factor, float fraction, FactorAnimator callee) {
         if (id == ANIMATOR_ID_TABS_VISIBLE) {
             checkUi_tabsPosition();
-            checkUi_fadeView();
         }
-    }
-
-    private void checkUi_fadeView() {
-        if (viewPager == null || fadeView == null) {
-            return;
-        }
-
-        final float animatedPosition = viewPager.getPositionAnimated();
-        // Phogram's assistant page keeps the tab bar's fade, as the other tab pages do; Telegram's profile drops it.
-        final float isProfile = CogramGateway.ENABLED ? 0f : 1f - MathUtils.clamp(Math.abs(POSITION_PROFILE - animatedPosition), 0, 1);
-        final float hide = 1f - AndroidUtilities.getNavigationBarThirdButtonsFactor(0, 1f, navigationBarHeight);
-        float alpha = (1f - isProfile * hide) * animatorTabsVisible.getFloatValue();
-        if (tabletLayout) {
-            alpha = 0.0f;
-        }
-
-        fadeView.setAlpha(alpha);
-        fadeView.setTranslationY(isProfile * dp(48));
-        fadeView.setVisibility(alpha > 0 ? View.VISIBLE : View.GONE);
     }
 
     private void checkUi_tabsPosition() {
@@ -1267,22 +1240,12 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         iBlur3SourceTabGlass.updateDisplayListIfNeeded();
     }
 
-    private void blur3_updateFadeColors() {
-        iBlur3SourceColor.setColor(getEstBackgroundColor());
-        if (fadeView != null) {
-            fadeView.invalidate();
-        }
-    }
-
     private void blur3_updateColors() {
-        blur3_updateFadeColors();
+        iBlur3SourceColor.setColor(getEstBackgroundColor());
         if (tabsViewBackground != null) {
             tabsViewBackground.updateColors();
         }
         blur3_invalidateBlur();
-        if (fadeView != null) {
-            fadeView.invalidate();
-        }
         if (tabsView != null) {
             tabsView.invalidate();
         }

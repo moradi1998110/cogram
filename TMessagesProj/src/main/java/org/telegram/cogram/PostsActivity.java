@@ -11,6 +11,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import androidx.core.view.ViewCompat;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -43,6 +44,9 @@ import org.telegram.ui.Components.LineProgressView;
 import org.telegram.ui.Components.RadialProgressView;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.VideoPlayer;
+import org.telegram.ui.Components.blur3.ViewGroupPartRenderer;
+import org.telegram.ui.Components.blur3.capture.IBlur3Capture;
+import org.telegram.ui.Components.blur3.source.BlurredBackgroundSourceRenderNode;
 import org.telegram.ui.DialogsActivity;
 import org.telegram.ui.MainTabsActivity;
 import org.telegram.ui.PhotoViewer;
@@ -70,6 +74,10 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     private static final int MENU_SEARCH = 2;
 
     private boolean hasMainTabs;
+    // What the tab bar's glass shows of the feed; null where Android cannot blur.
+    private final TabGlass tabGlass = TabGlass.create();
+    private IBlur3Capture tabGlassCapture;
+    private int navigationBarHeight;
     private DialogStoriesCell storiesCell;
     private RecyclerListView listView;
     private LinearLayoutManager layoutManager;
@@ -175,7 +183,16 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             }
         });
 
-        LinearLayout content = new LinearLayout(context);
+        // A tap on the title scrolls up, as the tab's own button makes a new post.
+        actionBar.setTitleActionRunnable(this::onParentScrollToTop);
+
+        LinearLayout content = new LinearLayout(context) {
+            @Override
+            protected void dispatchDraw(android.graphics.Canvas canvas) {
+                updateTabGlass();
+                super.dispatchDraw(canvas);
+            }
+        };
         content.setOrientation(LinearLayout.VERTICAL);
         content.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray));
         actionBar.setAddToContainer(false);
@@ -213,9 +230,13 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                 }
                 updateStoriesPosition();
                 checkPlayer();
+                if (tabGlass != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                    tabGlass.onScrolled(dx, dy);
+                    updateTabGlass();
+                }
             }
         });
-        int bottom = hasMainTabs ? DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS : 0;
+        tabGlassCapture = new ViewGroupPartRenderer(listView, content, listView::drawChild);
         FrameLayout feed = new FrameLayout(context) {
             private float startY;
             private boolean pulled;
@@ -245,7 +266,14 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             }
         };
         // Under the tabs too, as the chats are, where it fades out behind them.
-        listView.setPadding(0, 0, 0, bottom);
+        listView.setPadding(0, 0, 0, coveredByTabs());
+        if (hasMainTabs) {
+            ViewCompat.setOnApplyWindowInsetsListener(content, (v, insets) -> {
+                navigationBarHeight = AndroidUtilities.getDefaultWindowInsets(insets, false).bottom;
+                listView.setPadding(0, 0, 0, coveredByTabs());
+                return insets;
+            });
+        }
         listView.setClipToPadding(false);
         feed.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
         // Over the list's first row, as over the chats: scrolled up, the stories shrink into the title.
@@ -1083,6 +1111,27 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                 removePosts(deleted);
             }
         }
+    }
+
+    /** How much of the page's bottom the tab bar and the system's navigation bar cover. */
+    private int coveredByTabs() {
+        return hasMainTabs ? navigationBarHeight + AndroidUtilities.dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS) : 0;
+    }
+
+    private void updateTabGlass() {
+        if (tabGlass != null && tabGlassCapture != null && fragmentView != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            tabGlass.update(fragmentView, coveredByTabs(), Theme.getColor(Theme.key_windowBackgroundGray), tabGlassCapture);
+        }
+    }
+
+    @Override
+    public BlurredBackgroundSourceRenderNode getGlassSource() {
+        return tabGlass != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S ? tabGlass.source() : null;
+    }
+
+    @Override
+    public void onParentTabReselected() {
+        openGallery();
     }
 
     @Override
