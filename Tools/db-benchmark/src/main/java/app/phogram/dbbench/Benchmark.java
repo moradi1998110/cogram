@@ -18,7 +18,7 @@ final class Benchmark {
     private static final double MAX_OPEN_MILLIS = 150;
     private static final double MAX_RATIO = 1.20;
     private static final String[] LIMITED = {
-            Measurement.PAGE, Measurement.SEARCH_ARABIC, Measurement.SEARCH_ENGLISH, Measurement.TELEGRAM_PAGE};
+            Measurement.START, Measurement.PAGE, Measurement.RECEIVE, Measurement.SEARCH_ARABIC, Measurement.SEARCH_ENGLISH, Measurement.TELEGRAM_PAGE};
 
     private static final int WARMUP_MESSAGES = 2000;
     private static final String MESSAGES_FILE = "messages.db";
@@ -70,41 +70,46 @@ final class Benchmark {
         Db.Opener system = SystemDb::open;
         Db.Opener plain = (file, wal) -> CipherDb.open(file, wal, null);
         Db.Opener encrypted = (file, wal) -> CipherDb.open(file, wal, key);
+        Db.Opener cached = (file, wal) -> CipherDb.openWithLargeCache(file, wal, key);
         // A small first round lets the phone compile the code and raise its clock; its numbers are dropped.
         for (Db.Opener opener : new Db.Opener[]{system, plain, encrypted}) {
-            measure(directory, "warmup", opener, WARMUP_MESSAGES);
+            measure(directory, "warmup", opener, WARMUP_MESSAGES, false);
             delete(new File(directory, "warmup"));
         }
-        Measurement today = measure(directory, "system", system, count);
-        Measurement library = measure(directory, "plain", plain, count);
-        Measurement proposed = measure(directory, "encrypted", encrypted, count);
+        Measurement today = measure(directory, "system", system, count, false);
+        Measurement library = measure(directory, "plain", plain, count, false);
+        Measurement simple = measure(directory, "encrypted", encrypted, count, false);
+        Measurement tuned = measure(directory, "tuned", cached, count, true);
         describeLibrary(directory);
-        line("journal today %s, encrypted %s", today.journal, proposed.journal);
+        line("journal today %s, encrypted %s", today.journal, simple.journal);
         delete(new File(directory, "plain"));
         delete(new File(directory, "encrypted"));
+        delete(new File(directory, "tuned"));
 
         line("");
-        line("median ms (p95): today | library without a key | encrypted | encrypted/today");
+        line("median ms (p95): today | library without a key | encrypted | encrypted and tuned | tuned/today");
         for (Map.Entry<String, Timing> entry : today.timings.entrySet()) {
             String name = entry.getKey();
             Timing before = entry.getValue();
-            Timing after = proposed.timings.get(name);
-            line("%s: %.2f (%.2f) | %.2f | %.2f (%.2f) | x%.2f", name, before.median(), before.high(),
-                    library.timings.get(name).median(), after.median(), after.high(), after.median() / before.median());
+            Timing after = tuned.timings.get(name);
+            line("%s: %.2f (%.2f) | %.2f | %.2f | %.2f (%.2f) | x%.2f", name, before.median(), before.high(),
+                    library.timings.get(name).median(), simple.timings.get(name).median(), after.median(), after.high(),
+                    after.median() / before.median());
         }
         line("");
-        double added = proposed.timings.get(Measurement.OPEN).median() - today.timings.get(Measurement.OPEN).median();
+        double added = tuned.timings.get(Measurement.OPEN).median() - today.timings.get(Measurement.OPEN).median();
         line("limit %s: +%.1f ms of %.0f, %s", Measurement.OPEN, added, MAX_OPEN_MILLIS, added < MAX_OPEN_MILLIS ? "within" : "OVER");
         for (String name : LIMITED) {
-            double ratio = proposed.timings.get(name).median() / today.timings.get(name).median();
+            double ratio = tuned.timings.get(name).median() / today.timings.get(name).median();
             line("limit %s: x%.2f of %.2f, %s", name, ratio, MAX_RATIO, ratio < MAX_RATIO ? "within" : "OVER");
         }
     }
 
-    private static Measurement measure(File directory, String name, Db.Opener opener, int count) throws Exception {
+    private static Measurement measure(File directory, String name, Db.Opener opener, int count, boolean tuned)
+            throws Exception {
         File own = new File(directory, name);
         if (!own.mkdir()) throw new IOException("cannot make " + own);
-        return Measurement.run(opener, new File(own, MESSAGES_FILE), new File(own, "blobs.db"), count);
+        return Measurement.run(opener, new File(own, MESSAGES_FILE), new File(own, "blobs.db"), count, tuned);
     }
 
     private void describeLibrary(File directory) {

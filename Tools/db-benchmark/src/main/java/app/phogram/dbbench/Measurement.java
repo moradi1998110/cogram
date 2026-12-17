@@ -11,7 +11,7 @@ final class Measurement {
     static final String FILL = "fill";
     static final String OPEN = "open";
     static final String PAGE = "page";
-    static final String CHATS = "chats";
+    static final String START = "start";
     static final String SEARCH_ARABIC = "search_ar";
     static final String SEARCH_ENGLISH = "search_en";
     static final String RECEIVE = "receive";
@@ -23,17 +23,22 @@ final class Measurement {
     private Measurement() {
     }
 
-    /** Fills both files, which must not exist yet, and leaves them behind. */
-    static Measurement run(Db.Opener opener, File messages, File blobs, int count) throws Exception {
+    /**
+     * Fills both files, which must not exist yet, and leaves them behind.
+     *
+     * @param tuned whether the messages get an index that fits how chats are read
+     */
+    static Measurement run(Db.Opener opener, File messages, File blobs, int count, boolean tuned) throws Exception {
         Measurement result = new Measurement();
-        result.measureMessages(opener, messages, count);
+        result.measureMessages(opener, messages, count, tuned);
         result.measureBlobs(opener, blobs, count / 2);
         return result;
     }
 
-    private void measureMessages(Db.Opener opener, File file, int count) throws Exception {
+    private void measureMessages(Db.Opener opener, File file, int count, boolean tuned) throws Exception {
         try (Db db = openLikeEngine(opener, file)) {
             Schema.createMessages(db);
+            if (tuned) Schema.indexChatsByTime(db);
             timings.put(FILL, Timing.of(1, i -> Schema.addMessages(db, count)));
             journal = db.scalar("PRAGMA journal_mode");
         }
@@ -45,18 +50,21 @@ final class Measurement {
                 }
             }
         }));
+        // What the engine does when it starts: every chat's newest page, over a fresh connection.
+        timings.put(START, Timing.of(5, i -> {
+            try (Db db = openLikeEngine(opener, file)) {
+                for (int c = 0; c < Schema.CONVERSATIONS; c++) {
+                    Schema.readAll(db.query("SELECT * FROM messages WHERE conversationUuid=? ORDER BY timeSent DESC LIMIT "
+                            + Schema.PAGE, Schema.conversation(c)));
+                }
+            }
+        }));
         try (Db db = openLikeEngine(opener, file)) {
             // The same seed for every way of opening, so all read the same pages.
             Random random = new Random(7);
             timings.put(PAGE, Timing.of(200, i -> Schema.readAll(db.query(
                     "SELECT * FROM messages WHERE conversationUuid=? AND timeSent<? ORDER BY timeSent DESC LIMIT " + Schema.PAGE,
                     Schema.conversation(random.nextInt(Schema.CONVERSATIONS)), Long.toString(Schema.time(somewhere(random, count)))))));
-            timings.put(CHATS, Timing.of(5, i -> {
-                for (int c = 0; c < Schema.CONVERSATIONS; c++) {
-                    Schema.readAll(db.query("SELECT * FROM messages WHERE conversationUuid=? ORDER BY timeSent DESC LIMIT 1",
-                            Schema.conversation(c)));
-                }
-            }));
             timings.put(SEARCH_ARABIC, Timing.of(21, i -> search(db, Schema.ARABIC_TERM)));
             timings.put(SEARCH_ENGLISH, Timing.of(21, i -> search(db, Schema.ENGLISH_TERM)));
             timings.put(RECEIVE, Timing.of(100, i -> db.transaction(() -> Schema.addMessage(db, count + i))));

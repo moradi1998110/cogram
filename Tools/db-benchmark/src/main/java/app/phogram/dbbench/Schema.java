@@ -64,6 +64,27 @@ final class Schema {
         db.exec("PRAGMA user_version = " + VERSION);
     }
 
+    /** Finds a chat's newest messages without reading all its others, as the engine's own index makes it do. */
+    static void indexChatsByTime(Db db) {
+        db.exec("DROP INDEX message_conversation_index");
+        db.exec("CREATE INDEX message_conversation_index ON messages(conversationUuid, timeSent)");
+    }
+
+    /**
+     * Full-text triggers that take the old words out while the row still holds them. The engine's run after the change,
+     * when the index can no longer read them from the row, so the words of deleted and edited messages stay in it.
+     */
+    static void repairTriggers(Db db) {
+        db.exec("DROP TRIGGER after_message_update");
+        db.exec("DROP TRIGGER after_message_delete");
+        db.exec("CREATE TRIGGER before_message_update BEFORE UPDATE OF uuid,body ON messages"
+                + " BEGIN DELETE FROM messages_index WHERE rowid=OLD.rowid; END;");
+        db.exec("CREATE TRIGGER after_message_update AFTER UPDATE OF uuid,body ON messages"
+                + " BEGIN INSERT INTO messages_index(rowid,uuid,body) VALUES(NEW.rowid,NEW.uuid,NEW.body); END;");
+        db.exec("CREATE TRIGGER before_message_delete BEFORE DELETE ON messages"
+                + " BEGIN DELETE FROM messages_index WHERE rowid=OLD.rowid; END;");
+    }
+
     /** Adds the messages numbered from 0 up to count; the same numbers always give the same messages. */
     static void addMessages(Db db, int count) {
         inBatches(db, count, number -> addMessage(db, number));

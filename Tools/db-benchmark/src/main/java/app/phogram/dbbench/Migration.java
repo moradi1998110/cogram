@@ -88,11 +88,13 @@ final class Migration {
         checks.put("foreign_keys", unlessEqual(null, after.scalar("PRAGMA foreign_key_check")));
         checks.put("cipher_status", unlessEqual("1", after.scalar("PRAGMA cipher_status")));
 
-        // The copied triggers must keep the index following the messages.
+        // The index must follow the messages, and hold nothing of a deleted one.
+        Schema.repairTriggers(after);
         after.exec("UPDATE messages SET body='movedword' WHERE uuid=(SELECT min(uuid) FROM messages)");
         checks.put("update_trigger", Measurement.search(after, "movedword") == 1 ? null : "an edited message is not found");
         after.exec("DELETE FROM messages WHERE body='movedword'");
         checks.put("delete_trigger", Measurement.search(after, "movedword") == 0 ? null : "a deleted message is found");
+        checks.put("index_after_changes", unlessEqual("ok", after.scalar("PRAGMA integrity_check")));
     }
 
     /** A wrong key must be refused, and must leave the file usable with the right one. */
