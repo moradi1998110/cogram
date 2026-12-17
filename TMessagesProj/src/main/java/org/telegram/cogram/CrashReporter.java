@@ -98,6 +98,7 @@ public final class CrashReporter {
     static String buildReport(Context context) {
         StringBuilder report = new StringBuilder();
         appendDevice(context, report);
+        report.append("Data key: ").append(DataKey.of(context).describe()).append('\n');
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             report.append("\n== Process exits ==\n");
             appendExitInfos(context, report);

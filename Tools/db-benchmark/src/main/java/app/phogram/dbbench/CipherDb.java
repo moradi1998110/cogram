@@ -35,8 +35,11 @@ final class CipherDb implements Db {
         return open(file, wal, key, null);
     }
 
-    static Db openWithLargeCache(File file, boolean wal, String key) {
-        return open(file, wal, key, LARGE_CACHE);
+    /** With a larger cache, and keeping the journal's file between changes as Android does, not deleting it each time. */
+    static Db openTuned(File file, boolean wal, String key) {
+        Db db = open(file, wal, key, LARGE_CACHE);
+        if (!wal) db.scalar("PRAGMA journal_mode=PERSIST");
+        return db;
     }
 
     private static Db open(File file, boolean wal, String key, SQLiteDatabaseHook hook) {

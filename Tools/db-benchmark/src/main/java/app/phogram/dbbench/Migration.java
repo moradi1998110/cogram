@@ -54,13 +54,6 @@ final class Migration {
         return result;
     }
 
-    boolean passed() {
-        for (String failure : checks.values()) {
-            if (failure != null) return false;
-        }
-        return true;
-    }
-
     private static void export(File plain, File encrypted, String key) {
         try (Db db = CipherDb.open(plain, false, null)) {
             db.exec("ATTACH DATABASE ? AS encrypted KEY ?", encrypted.getPath(), key);

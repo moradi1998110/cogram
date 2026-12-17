@@ -11966,6 +11966,13 @@
     <string name="PhogramScanNotCode">This isn\'t a Phogram verification code.</string>
     <string name="PhogramDeviceUnverifiedTitle">New device</string>
     <string name="PhogramDeviceUnverifiedText">**%1$s** now uses a device you haven\'t verified, so your message wasn\'t sent. Verify it, then tap the failed message to send it again.</string>
+    <string name="PhogramDataLockedTitle">Your data can\'t be opened</string>
+    <string name="PhogramDataLockedText">Your messages are encrypted on this phone, and the phone didn\'t give the key to open them. Nothing has been deleted.\n\nTry again first. If it still fails, restart the phone and open Phogram again.</string>
+    <string name="PhogramDataLockedRetry">Try again</string>
+    <string name="PhogramDataLockedErase">Erase and start over</string>
+    <string name="PhogramDataLockedEraseText">This deletes all messages, files and settings of Phogram on this phone. They can\'t be recovered, and your encrypted messages can\'t be downloaded again. You will need to sign in again.</string>
+    <string name="PhogramDataLockedEraseConfirm">Erase everything</string>
+    <string name="PhogramDataLockedEraseFailed">Couldn\'t erase the data. You can do it in the phone\'s settings for Phogram.</string>
     <string name="PhogramForeignFile">A file on another server. It wasn\'t downloaded, so that server can\'t see your device\'s address.</string>
     <string name="PhogramEncryptionGoneTitle">Encryption keys disappeared</string>
     <string name="PhogramEncryptionGoneText">**%1$s** used encryption before, but their keys can\'t be found now. This can happen if they changed apps, or if someone is trying to read your messages. Your message wasn\'t sent.\n\nSend unencrypted only if you\'re sure. Then tap the failed message to send it again.</string>

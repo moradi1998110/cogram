@@ -4,6 +4,8 @@ import android.app.ActivityManager;
 import android.content.Context;
 import android.os.Build;
 
+import org.telegram.cogram.DataKeyCheck;
+
 import java.io.File;
 import java.io.IOException;
 import java.security.SecureRandom;
@@ -42,8 +44,9 @@ final class Benchmark {
         try {
             describeDevice();
             checkKeyStore();
+            boolean keyPassed = checkDataKey();
             compareSpeed(directory);
-            return migrate(directory);
+            return migrate(directory) && keyPassed;
         } finally {
             delete(directory);
         }
@@ -66,11 +69,26 @@ final class Benchmark {
         }
     }
 
+    private boolean checkDataKey() throws Exception {
+        String lasting = DataKeyCheck.lasting(context);
+        line("lasting key: %s", lasting);
+        return listChecks(DataKeyCheck.run(context)) && !lasting.startsWith("FAILED");
+    }
+
+    private boolean listChecks(Map<String, String> checks) {
+        boolean passed = true;
+        for (Map.Entry<String, String> check : checks.entrySet()) {
+            line("check %s: %s", check.getKey(), check.getValue() == null ? "ok" : "FAILED, " + check.getValue());
+            passed &= check.getValue() == null;
+        }
+        return passed;
+    }
+
     private void compareSpeed(File directory) throws Exception {
         Db.Opener system = SystemDb::open;
         Db.Opener plain = (file, wal) -> CipherDb.open(file, wal, null);
         Db.Opener encrypted = (file, wal) -> CipherDb.open(file, wal, key);
-        Db.Opener cached = (file, wal) -> CipherDb.openWithLargeCache(file, wal, key);
+        Db.Opener cached = (file, wal) -> CipherDb.openTuned(file, wal, key);
         // A small first round lets the phone compile the code and raise its clock; its numbers are dropped.
         for (Db.Opener opener : new Db.Opener[]{system, plain, encrypted}) {
             measure(directory, "warmup", opener, WARMUP_MESSAGES, false);
@@ -81,7 +99,7 @@ final class Benchmark {
         Measurement simple = measure(directory, "encrypted", encrypted, count, false);
         Measurement tuned = measure(directory, "tuned", cached, count, true);
         describeLibrary(directory);
-        line("journal today %s, encrypted %s", today.journal, simple.journal);
+        line("journal today %s, encrypted %s, tuned %s", today.journal, simple.journal, tuned.journal);
         delete(new File(directory, "plain"));
         delete(new File(directory, "encrypted"));
         delete(new File(directory, "tuned"));
@@ -130,10 +148,7 @@ final class Benchmark {
         line("migration %.0f ms, index rebuild %.0f ms, %d KB became %d KB", migration.exportMillis, migration.rebuildMillis,
                 source.length() >> 10, target.length() >> 10);
         line("row numbers kept: %b, search worked before the rebuild: %b", migration.rowNumbersKept, migration.searchKept);
-        for (Map.Entry<String, String> check : migration.checks.entrySet()) {
-            line("check %s: %s", check.getKey(), check.getValue() == null ? "ok" : "FAILED, " + check.getValue());
-        }
-        return migration.passed();
+        return listChecks(migration.checks);
     }
 
     private void line(String format, Object... args) {

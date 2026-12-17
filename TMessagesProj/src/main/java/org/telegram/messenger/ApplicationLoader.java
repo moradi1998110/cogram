@@ -39,6 +39,7 @@ import org.json.JSONObject;
 import org.telegram.cogram.BackgroundHealth;
 import org.telegram.cogram.CogramGateway;
 import org.telegram.cogram.CrashReporter;
+import org.telegram.cogram.DataKey;
 import org.telegram.messenger.utils.Choreographer60FpsContent;
 import org.telegram.messenger.voip.VideoCapturerDevice;
 import org.telegram.tgnet.ConnectionsManager;
@@ -301,6 +302,7 @@ public class ApplicationLoader extends Conversations {
             return;
         }
         CrashReporter.install(applicationContext);
+        DataKey.prepare(applicationContext);
         initEngine();
 
         // AndroidUtilities must be initialized before FileLog

@@ -27,6 +27,12 @@ android {
         }
     }
 
+    // The app's own key, checked here against what can go wrong with it.
+    sourceSets.main.java {
+        srcDir '../../TMessagesProj/src/main/java'
+        include 'app/phogram/dbbench/**', 'org/telegram/cogram/DataKey.java', 'org/telegram/cogram/DataKeyCheck.java'
+    }
+
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17

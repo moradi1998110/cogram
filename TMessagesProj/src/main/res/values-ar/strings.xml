@@ -1586,6 +1586,13 @@
     <string name="PhogramScanNotCode">هذا ليس رمز تحقق من فوكرام.</string>
     <string name="PhogramDeviceUnverifiedTitle">جهاز جديد</string>
     <string name="PhogramDeviceUnverifiedText">يستخدم **%1$s** الآن جهازاً لم تتحقق منه، فلم تُرسل رسالتك. تحقق منه، ثم اضغط على الرسالة الفاشلة لإرسالها مجدداً.</string>
+    <string name="PhogramDataLockedTitle">تعذر فتح بياناتك</string>
+    <string name="PhogramDataLockedText">رسائلك مشفرة على هذا الهاتف، ولم يُعطِ الهاتف المفتاح الذي يفتحها. لم يُحذف أي شيء.\n\nأعد المحاولة أولاً. إن استمرت المشكلة، فأعد تشغيل الهاتف وافتح فوكرام مجدداً.</string>
+    <string name="PhogramDataLockedRetry">إعادة المحاولة</string>
+    <string name="PhogramDataLockedErase">مسح البيانات والبدء من جديد</string>
+    <string name="PhogramDataLockedEraseText">سيحذف هذا كل رسائل فوكرام وملفاته وإعداداته من هذا الهاتف. لا يمكن استعادتها، ولا تنزيل رسائلك المشفرة من جديد. وستحتاج إلى تسجيل الدخول مرة أخرى.</string>
+    <string name="PhogramDataLockedEraseConfirm">مسح كل شيء</string>
+    <string name="PhogramDataLockedEraseFailed">تعذر مسح البيانات. يمكنك مسحها من إعدادات فوكرام في الهاتف.</string>
     <string name="PhogramForeignFile">ملف على خادم آخر. لم يُنزَّل كي لا يعرف ذلك الخادم عنوان جهازك.</string>
     <string name="PhogramEncryptionGoneTitle">اختفت مفاتيح التشفير</string>
     <string name="PhogramEncryptionGoneText">كان **%1$s** يستخدم التشفير، لكن مفاتيحه غير موجودة الآن. قد يحدث هذا إذا غيّر تطبيقه، أو إذا كان أحد يحاول قراءة رسائلك. لم تُرسل رسالتك.\n\nلا ترسل دون تشفير إلا إذا كنت متأكداً، ثم اضغط على الرسالة الفاشلة لإرسالها مجدداً.</string>

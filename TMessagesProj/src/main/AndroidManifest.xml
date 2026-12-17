@@ -228,6 +228,13 @@
             </intent-filter>
         </activity>
 
+        <!-- In the report's process, where the app and its engine do not start. -->
+        <activity
+            android:name="org.telegram.cogram.DataLockedActivity"
+            android:process=":report"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:exported="false" />
+
         <activity
             android:name="org.telegram.ui.LaunchActivity"
             android:theme="@style/Theme.TMessages.Start"
