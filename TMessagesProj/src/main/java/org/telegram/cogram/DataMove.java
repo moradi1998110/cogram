@@ -43,7 +43,8 @@ final class DataMove {
 
     static void copy(File plain, File encrypted, byte[] password) throws IOException {
         List<String> searchIndexes = new ArrayList<>();
-        try (SQLiteDatabase db = open(plain, new byte[0], 0)) {
+        // The file attached below is made under the same flags.
+        try (SQLiteDatabase db = open(plain, new byte[0], SQLiteDatabase.CREATE_IF_NECESSARY)) {
             db.execSQL("ATTACH DATABASE ? AS moved KEY ?", new Object[]{encrypted.getPath(), new String(password, StandardCharsets.US_ASCII)});
             text(db, "SELECT sqlcipher_export('moved')");
             // sqlcipher_export leaves this one out.
