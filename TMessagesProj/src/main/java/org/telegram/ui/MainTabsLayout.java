@@ -48,6 +48,49 @@ public class MainTabsLayout extends AnimatedLinearLayout {
 
     private int maxWidthPx;
 
+    private static final float[] FLAT_TEXT_SIZES_DP = {11f, 10f};
+    private boolean flat;
+
+    /** Phogram: a bar as wide as its parent, with tabs of one width and no pill behind the selected one. */
+    public void setFlat(boolean flat) {
+        this.flat = flat;
+        for (int a = 0, N = getChildCount(); a < N; a++) {
+            if (getChildAt(a) instanceof GlassTabView) {
+                ((GlassTabView) getChildAt(a)).setSkipDrawSelector(flat);
+            }
+        }
+        requestLayout();
+    }
+
+    private void measureFlat(int width, int height) {
+        int freeWidth = Math.max(0, width - getPaddingLeft() - getPaddingRight());
+        float textSizeDp = FLAT_TEXT_SIZES_DP[0];
+        measureTabTexts(textSizeDp);
+        int freeTabs = visibleChildCount;
+        if (freeTabs > 0 && biggestTabTextWidth + dp(8) > freeWidth / freeTabs) {
+            textSizeDp = FLAT_TEXT_SIZES_DP[1];
+        }
+
+        setMeasuredDimension(width, height);
+        final int tabHeight = Math.max(0, height - getPaddingTop() - getPaddingBottom());
+        for (int a = 0, N = getChildCount(); a < N; a++) {
+            final View child = getChildAt(a);
+            if (child instanceof MainTabsLayout.Tab) {
+                ((MainTabsLayout.Tab) child).setTextSizeDp(textSizeDp);
+            }
+            int tabWidth = 0;
+            if (isViewVisible(child)) {
+                tabWidth = freeWidth / freeTabs;
+                freeWidth -= tabWidth;
+                freeTabs--;
+            }
+            child.measure(
+                MeasureSpec.makeMeasureSpec(tabWidth, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(tabHeight, MeasureSpec.EXACTLY));
+        }
+        calculateTotalSizesAfterMeasure();
+    }
+
     public void setMaxWidth(int maxWidthPx) {
         if (this.maxWidthPx != maxWidthPx) {
             this.maxWidthPx = maxWidthPx;
@@ -60,6 +103,11 @@ public class MainTabsLayout extends AnimatedLinearLayout {
         int width = MeasureSpec.getSize(widthMeasureSpec);
         final int height = MeasureSpec.getSize(heightMeasureSpec);
         final int tabHeight = height - getPaddingTop() - getPaddingBottom();
+
+        if (flat) {
+            measureFlat(width, height);
+            return;
+        }
 
         if (maxWidthPx > 0 && width > maxWidthPx) {
             width = maxWidthPx;
@@ -284,6 +332,9 @@ public class MainTabsLayout extends AnimatedLinearLayout {
 
     private boolean drawCustomSelector;
     private void setSkipDrawSelector(boolean skipDrawSelector) {
+        if (flat) {
+            return;
+        }
         drawCustomSelector = skipDrawSelector;
         if (drawCustomSelector) {
             selectorPaint.setColor(Theme.multAlpha(Theme.getColor(Theme.key_glass_tabSelected, resourcesProvider), 0.09f));
@@ -321,8 +372,14 @@ public class MainTabsLayout extends AnimatedLinearLayout {
         }
 
         super.dispatchDraw(canvas);
+
+        if (flat) {
+            dividerPaint.setColor(Theme.getColor(Theme.key_divider, resourcesProvider));
+            canvas.drawRect(0, 0, getWidth(), 1, dividerPaint);
+        }
     }
 
+    private final Paint dividerPaint = new Paint();
 
     final Paint selectorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     final SpringAnimation scaleX = new SpringAnimation(this, DynamicAnimation.SCALE_X, 1f);
@@ -403,7 +460,7 @@ public class MainTabsLayout extends AnimatedLinearLayout {
                 animatedLongSelectedViewOffsetX = animatedLongSelectedViewCenterX - x;
                 selectedTabPositionOffsetX.animateToFinalPosition(0);
                 if (selected != found && found != null) {
-                    found.performClick();
+                    performClickByGesture(found);
                 }
             }
             selectedTabPositionX.cancel();
@@ -426,6 +483,19 @@ public class MainTabsLayout extends AnimatedLinearLayout {
                 }
             }
         }
+    }
+
+    private boolean clickByGesture;
+
+    private void performClickByGesture(View tab) {
+        clickByGesture = true;
+        tab.performClick();
+        clickByGesture = false;
+    }
+
+    /** Whether the click being handled comes from a finger held and slid along the tabs, rather than from a tap. */
+    public boolean isClickByGesture() {
+        return clickByGesture;
     }
 
     private final Set<View> tabsWithIgnoreClick = new HashSet<>();
@@ -492,7 +562,7 @@ public class MainTabsLayout extends AnimatedLinearLayout {
             isInLongPress = false;
             AndroidUtilities.runOnUIThread(restoreDrawSelector, 450);
             if (lastLongSelectedView != null) {
-                lastLongSelectedView.performClick();
+                performClickByGesture(lastLongSelectedView);
             }
             lastLongSelectedView = null;
             invalidate();
@@ -511,7 +581,8 @@ public class MainTabsLayout extends AnimatedLinearLayout {
         }
 
         private void longTouchStart() {
-            animatorIsScaled.setValue(true, true);
+            // A bar that fills the screen's width has no room to grow.
+            animatorIsScaled.setValue(!flat, true);
 
             /*
             if (!scaleX.isRunning()) {

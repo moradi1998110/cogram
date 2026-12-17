@@ -150,6 +150,11 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
     @Override
     protected void dispatchDraw(@NonNull Canvas canvas) {
         final float viewWidth = hasVisualWidth ? visualWidth : getWidth();
+        if (centerIconSelected != 0) {
+            paintCounterBackground.setColor(Theme.getColor(Theme.key_featuredStickers_addButton, resourcesProvider));
+            tmpRectF.set(viewWidth / 2f - dp(22), getHeight() / 2f - dp(16), viewWidth / 2f + dp(22), getHeight() / 2f + dp(16));
+            canvas.drawRoundRect(tmpRectF, dp(10), dp(10), paintCounterBackground);
+        }
         final float selectedFactor = hasGestureSelectedOverride ? gestureSelectedOverride : isSelectedAnimator.getFloatValue();
         if (selectedFactor > 0 && !skipDrawSelector) {
             final float alpha = AnimatorUtils.DECELERATE_INTERPOLATOR.getInterpolation(selectedFactor);
@@ -252,6 +257,10 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
     private boolean needUpdateBackupViewColor;
 
     private void updateColors() {
+        if (centerIconSelected != 0) {
+            imageView.setColorFilter(new PorterDuffColorFilter(Theme.getColor(Theme.key_featuredStickers_buttonText, resourcesProvider), PorterDuff.Mode.SRC_IN));
+            return;
+        }
         final int color = ColorUtils.blendARGB(colorDefault, colorSelected, isSelectedAnimator.getFloatValue());
         final int colorText = ColorUtils.blendARGB(colorDefault, colorSelectedText, isSelectedAnimator.getFloatValue());
 
@@ -307,6 +316,22 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         }
 
         if (tabAnimation == null) {
+            return;
+        }
+
+        if (centerIconSelected != 0) {
+            final int icon = isSelected ? centerIconSelected : tabAnimation.iconToOutline;
+            if (lastIconAnimationRaw != icon) {
+                lastIconAnimationRaw = icon;
+                imageView.clearAnimationDrawable();
+                if (isSelected) {
+                    imageView.setImageResource(icon);
+                } else {
+                    imageView.setAnimation(icon, 24, 24);
+                    imageView.getAnimatedDrawable().setProgress(0.99f);
+                }
+                setContentDescription(isSelected ? centerTextSelected : textView.getText());
+            }
             return;
         }
 
@@ -407,6 +432,24 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         tab.colorDefault = Theme.getColor(Theme.key_glass_tabUnselected, resourcesProvider);
         tab.colorSelected = Theme.getColor(Theme.key_glass_tabSelected, resourcesProvider);
         tab.colorSelectedText = Theme.getColor(Theme.key_glass_tabSelectedText, resourcesProvider);
+        tab.updateColors();
+        return tab;
+    }
+
+    private int centerIconSelected;
+    private CharSequence centerTextSelected;
+
+    /** Phogram: the middle tab as a filled button without a label, which turns into another action while selected. */
+    public static GlassTabView createCenterTab(Context context, Theme.ResourcesProvider resourcesProvider, TabAnimation tabAnimation, @StringRes int stringRes, @DrawableRes int iconSelected, @StringRes int stringResSelected) {
+        GlassTabView tab = new GlassTabView(context);
+        tab.resourcesProvider = resourcesProvider;
+        tab.tabAnimation = tabAnimation;
+        tab.centerIconSelected = iconSelected;
+        tab.centerTextSelected = LocaleController.getString(stringResSelected);
+        tab.textView.setText(LocaleController.getString(stringRes));
+        tab.textView.setVisibility(GONE);
+        tab.imageView.setLayoutParams(LayoutHelper.createFrame(24, 24, Gravity.CENTER));
+        tab.checkPlayAnimation(false);
         tab.updateColors();
         return tab;
     }
