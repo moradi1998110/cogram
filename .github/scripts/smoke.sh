@@ -506,6 +506,12 @@ check_data "in use" data-key-used yes
 if [ "$(as_app head -c 15 databases/history-encrypted 2> /dev/null)" = "SQLite format 3" ]; then
   echo "DATA FAILED: the encrypted database is plain" | tee -a "$OUT/steps.txt"
 fi
+check_data "settings encrypted" phogram_settings.db-encrypted yes
+if as_app ls shared_prefs files 2> /dev/null | grep -qE 'cogram_(xmpp|scheduled|maps_recent)\.xml|assistant\.json'; then
+  echo "DATA FAILED: settings left in plain files"
+else
+  echo "Data: no settings in plain files: ok"
+fi | tee -a "$OUT/steps.txt"
 open_from_launcher
 sleep "$START_SECONDS"
 check_data "plain one deleted after it opened twice" history no

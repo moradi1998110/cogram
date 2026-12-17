@@ -34,7 +34,8 @@ import eu.siacs.conversations.services.XmppConnectionService;
 public final class DataVault {
 
     private static final String TAG = "DataVault";
-    private static final String[] DATABASES = {"history", "cogram_ids.db", "phogram_drawings.db", "unified-push-distributor"};
+    private static final String[] DATABASES = {"history", "cogram_ids.db", "phogram_drawings.db", "unified-push-distributor",
+            SettingsDatabase.DATABASE};
 
     private static final String PREFERENCES = "data_move";
     private static final int MAX_ATTEMPTS = 3;

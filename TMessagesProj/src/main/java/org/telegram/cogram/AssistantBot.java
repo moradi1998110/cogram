@@ -1,5 +1,7 @@
 package org.telegram.cogram;
 
+import android.util.AtomicFile;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.telegram.messenger.ApplicationLoader;
@@ -14,11 +16,13 @@ import org.telegram.tgnet.tl.TL_forum;
 import org.telegram.tgnet.tl.TL_update;
 
 import java.io.File;
-import java.io.FileOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -26,7 +30,8 @@ import java.util.UUID;
  * conversation is a topic of the bot's chat, a reply appears as it is written (Telegram's text drafts), and the
  * send button turns into a stop button meanwhile.
  *
- * The gateway hands it every request about the assistant's chat. Conversations are kept in a file on the phone.
+ * The gateway hands it every request about the assistant's chat. Conversations are kept on the phone, encrypted
+ * with its other data.
  * The replies come from an {@link AssistantReplySource}: a sample for now, the organization's AI server next.
  */
 final class AssistantBot {
@@ -46,10 +51,13 @@ final class AssistantBot {
         void push(TLRPC.Updates updates);
     }
 
-    private static final String FILE = "assistant.json";
+    /** Where the conversations were before {@link SettingsDatabase}. */
+    private static final String OLD_FILE = "assistant.json";
+    private static final String CONVERSATIONS = "conversations";
 
     private final Host host;
-    private final File file;
+    private final SettingsDatabase database;
+    private final String name;
     private final AssistantReplySource replies;
 
     /** A conversation; Telegram knows it by the id of the service message that opened it. */
@@ -124,7 +132,9 @@ final class AssistantBot {
 
     AssistantBot(Host host, int account) {
         this.host = host;
-        this.file = new File(ApplicationLoader.getFilesDirFixed(), account == 0 ? FILE : account + "_" + FILE);
+        this.database = SettingsDatabase.of(ApplicationLoader.applicationContext);
+        this.name = "assistant_" + account;
+        importOld(new File(ApplicationLoader.getFilesDirFixed(), account == 0 ? OLD_FILE : account + "_" + OLD_FILE));
         this.replies = AssistantReplySource.forAccount(account);
         load();
     }
@@ -614,21 +624,32 @@ final class AssistantBot {
         return (int) (System.currentTimeMillis() / 1000);
     }
 
-    /* The conversations file. */
+    /* Keeping the conversations. */
 
-    private synchronized void load() {
-        if (!file.exists()) return;
-        try {
-            byte[] bytes = new byte[(int) file.length()];
-            try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
-                int read = 0;
-                while (read < bytes.length) {
-                    int n = in.read(bytes, read, bytes.length - read);
-                    if (n < 0) break;
-                    read += n;
+    /** Takes over the file of earlier versions, which anyone with the phone's storage could read, and deletes it. */
+    private void importOld(File file) {
+        if (!database.isImported(name)) {
+            Map<String, String> old = new HashMap<>();
+            if (file.exists()) {
+                try {
+                    old.put(CONVERSATIONS, new String(new AtomicFile(file).readFully(), StandardCharsets.UTF_8));
+                } catch (IOException e) {
+                    // Left for the next start to take over.
+                    FileLog.e(e);
+                    return;
                 }
             }
-            JSONObject root = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+            database.importOld(name, old);
+        }
+        file.delete();
+        new File(file.getPath() + ".tmp").delete();
+    }
+
+    private synchronized void load() {
+        try {
+            Object conversations = database.read(name).get(CONVERSATIONS);
+            if (conversations == null) return;
+            JSONObject root = new JSONObject((String) conversations);
             JSONArray topicArray = root.optJSONArray("topics");
             for (int i = 0; topicArray != null && i < topicArray.length(); i++) {
                 JSONObject o = topicArray.getJSONObject(i);
@@ -681,13 +702,7 @@ final class AssistantBot {
             }
             root.put("topics", topicArray);
             root.put("messages", entryArray);
-            File temp = new File(file.getPath() + ".tmp");
-            try (FileOutputStream out = new FileOutputStream(temp)) {
-                out.write(root.toString().getBytes(StandardCharsets.UTF_8));
-            }
-            if (!temp.renameTo(file)) {
-                FileLog.e("cogram: could not save the assistant's conversations");
-            }
+            database.write(name, false, Collections.singletonMap(CONVERSATIONS, root.toString()));
         } catch (Exception e) {
             FileLog.e(e);
         }

@@ -88,7 +88,7 @@ public class PostsSettingsActivity extends BaseFragment {
     }
 
     private static SharedPreferences settings() {
-        return ApplicationLoader.applicationContext.getSharedPreferences(Posts.SETTINGS, Context.MODE_PRIVATE);
+        return EncryptedPreferences.of(ApplicationLoader.applicationContext, Posts.SETTINGS);
     }
 
     @Override

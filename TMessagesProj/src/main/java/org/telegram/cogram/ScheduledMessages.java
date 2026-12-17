@@ -1,6 +1,5 @@
 package org.telegram.cogram;
 
-import android.app.Activity;
 import android.app.AlarmManager;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
@@ -74,7 +73,7 @@ public final class ScheduledMessages {
 
     ScheduledMessages(int account) {
         this.account = account;
-        preferences = ApplicationLoader.applicationContext.getSharedPreferences(PREFERENCES, Activity.MODE_PRIVATE);
+        preferences = EncryptedPreferences.of(ApplicationLoader.applicationContext, PREFERENCES);
         for (Map.Entry<String, ?> stored : preferences.getAll().entrySet()) {
             try {
                 JSONObject json = new JSONObject(String.valueOf(stored.getValue()));

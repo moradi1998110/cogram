@@ -6,6 +6,7 @@ import android.os.Build;
 
 import org.telegram.cogram.DataKeyCheck;
 import org.telegram.cogram.DataMoveCheck;
+import org.telegram.cogram.SettingsCheck;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -95,7 +96,8 @@ final class Benchmark {
         String lasting = DataKeyCheck.lasting(context);
         line("lasting key: %s", lasting);
         boolean keyPassed = listChecks(DataKeyCheck.run(context)) && !lasting.startsWith("FAILED");
-        return listChecks(DataMoveCheck.run(context)) && keyPassed;
+        boolean movePassed = listChecks(DataMoveCheck.run(context));
+        return listChecks(SettingsCheck.run(context)) && movePassed && keyPassed;
     }
 
     private boolean listChecks(Map<String, String> checks) {

@@ -854,7 +854,7 @@ public class MapsActivity extends BaseFragment implements MainTabsActivity.TabFr
     // The recent places, kept on the phone only, newest first.
 
     private static SharedPreferences recentPreferences() {
-        return ApplicationLoader.applicationContext.getSharedPreferences(RECENT_PREFERENCES, Context.MODE_PRIVATE);
+        return EncryptedPreferences.of(ApplicationLoader.applicationContext, RECENT_PREFERENCES);
     }
 
     private void loadRecentPlaces() {

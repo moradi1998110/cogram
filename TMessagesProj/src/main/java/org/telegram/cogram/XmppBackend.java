@@ -1,6 +1,5 @@
 package org.telegram.cogram;
 
-import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -143,9 +142,12 @@ final class XmppBackend implements GatewayBackend {
     // Polls: what is known of each poll's votes, and the room of each room poll by its author and id.
     private static final String PREFERENCE_POLL = "poll_";
     private static final String PREFERENCE_POLL_ROOM = "poll_room_";
+    // Copies of files on their way into new messages, in the cache directory.
+    private static final String RESEND_COPY = "resend_";
+    private static final String FORWARD_COPY = "forward_";
 
     private final Context context = ApplicationLoader.applicationContext;
-    private final SharedPreferences preferences = context.getSharedPreferences(Posts.SETTINGS, Activity.MODE_PRIVATE);
+    private final SharedPreferences preferences = EncryptedPreferences.of(context, Posts.SETTINGS);
     private final XmppIdMap ids = new XmppIdMap(context);
     private final XmppStories stories = new XmppStories(ids, new StoriesHost());
     private final XmppPosts posts = new XmppPosts(ids, new PostsHost());
@@ -343,6 +345,21 @@ final class XmppBackend implements GatewayBackend {
         // and the app's next time on screen starts it again (BackgroundHealth.keepEngineRunning).
         Compatibility.startService(context, new Intent(context, XmppConnectionService.class));
         context.bindService(new Intent(context, XmppConnectionService.class), connection, Context.BIND_AUTO_CREATE);
+        long started = System.currentTimeMillis();
+        events.execute(() -> deleteLeftCopies(started));
+    }
+
+    /** Deletes the copies an earlier run of the app was stopped before sending; no message waits for them any more. */
+    private void deleteLeftCopies(long before) {
+        File[] copies = context.getCacheDir().listFiles((directory, name) -> name.startsWith(RESEND_COPY) || name.startsWith(FORWARD_COPY));
+        if (copies == null) {
+            return;
+        }
+        for (File copy : copies) {
+            if (copy.lastModified() < before) {
+                copy.delete();
+            }
+        }
     }
 
     /** One lock for every sync, so a burst of messages keeps the phone awake once, not once per message. */
@@ -4126,7 +4143,7 @@ final class XmppBackend implements GatewayBackend {
             FileLog.d("cogram: resend of media " + mediaId + " failed, its file is gone");
             return null;
         }
-        File copy = new File(context.getCacheDir(), "resend_" + original.getUuid() + "_" + Long.toHexString(randomId));
+        File copy = new File(context.getCacheDir(), RESEND_COPY + original.getUuid() + "_" + Long.toHexString(randomId));
         try {
             copyFile(source, copy);
         } catch (Exception e) {
@@ -7198,11 +7215,12 @@ final class XmppBackend implements GatewayBackend {
                 if (!source.exists()) {
                     continue;
                 }
-                File upload = new File(context.getCacheDir(), "forward_" + original.getUuid());
+                File upload = new File(context.getCacheDir(), FORWARD_COPY + original.getUuid());
                 try {
                     copyFile(source, upload);
                 } catch (Exception e) {
                     FileLog.e(e);
+                    upload.delete();
                     continue;
                 }
                 Message file = new Message(conversation, "", encryption);
