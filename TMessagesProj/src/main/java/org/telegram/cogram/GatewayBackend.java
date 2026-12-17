@@ -319,8 +319,11 @@ public interface GatewayBackend {
         return Collections.emptyList();
     }
 
-    /** Returns part of a file in a chat, or null when there is no such file. */
-    default TLRPC.TL_upload_file mediaFile(long mediaId, long offset, int limit) {
+    /**
+     * Returns part of a file in a chat, a {@link DeferredReply} when the file must be fetched first, or
+     * null when there is no such file.
+     */
+    default TLObject mediaFile(long mediaId, long offset, int limit) {
         return null;
     }
 
