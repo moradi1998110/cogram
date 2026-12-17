@@ -115,6 +115,11 @@ final class Benchmark {
                     after.median() / before.median());
         }
         line("");
+        line("receive today: %s", Measurement.describeReceiving(system, new File(directory, "receive1.db"), false));
+        line("receive encrypted: %s", Measurement.describeReceiving(encrypted, new File(directory, "receive2.db"), false));
+        line("receive tuned: %s", Measurement.describeReceiving(cached, new File(directory, "receive3.db"), false));
+        line("receive tuned, write-ahead: %s", Measurement.describeReceiving(cached, new File(directory, "receive4.db"), true));
+        line("");
         double added = tuned.timings.get(Measurement.OPEN).median() - today.timings.get(Measurement.OPEN).median();
         line("limit %s: +%.1f ms of %.0f, %s", Measurement.OPEN, added, MAX_OPEN_MILLIS, added < MAX_OPEN_MILLIS ? "within" : "OVER");
         for (String name : LIMITED) {

@@ -2,6 +2,7 @@ package app.phogram.dbbench;
 
 import java.io.File;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 
@@ -80,6 +81,18 @@ final class Measurement {
                     "SELECT * FROM messages_v2 WHERE uid=CAST(? AS INTEGER) AND date<CAST(? AS INTEGER)"
                             + " ORDER BY date DESC, mid DESC LIMIT " + Schema.PAGE,
                     Integer.toString(random.nextInt(Schema.CONVERSATIONS)), Integer.toString(somewhere(random, count))))));
+        }
+    }
+
+    /** How long a received message takes to store, and the settings that decide how often that waits for the disk. */
+    static String describeReceiving(Db.Opener opener, File file, boolean wal) throws Exception {
+        int count = 2000;
+        try (Db db = openLikeEngine(wal ? (path, ignored) -> opener.open(path, true) : opener, file)) {
+            Schema.createMessages(db);
+            Schema.addMessages(db, count);
+            Timing timing = Timing.of(200, i -> db.transaction(() -> Schema.addMessage(db, count + i)));
+            return String.format(Locale.US, "%.2f (%.2f), journal %s, synchronous %s", timing.median(), timing.high(),
+                    db.scalar("PRAGMA journal_mode"), db.scalar("PRAGMA synchronous"));
         }
     }
 
