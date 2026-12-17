@@ -6902,7 +6902,8 @@ final class XmppBackend implements GatewayBackend {
 
     /**
      * XMPP has no forwarding, so a forwarded message goes out as a copy. Telegram still shows it
-     * with the forward header, and a file keeps pointing at the original's copy on this device.
+     * with the forward header, and a file keeps pointing at the original's copy on this device. Telegram
+     * is answered only once the chat's encryption is decided, so what cannot go out is shown as failed.
      */
     @Override
     public synchronized TLObject forward(List<Integer> messageIds, List<Long> randomIds, long toUserId) {
@@ -6910,12 +6911,30 @@ final class XmppBackend implements GatewayBackend {
         if (conversation == null) {
             return null;
         }
-        if (needsRoomConsent(conversation)) {
-            // Telegram shows a forwarded message as sent at once, so the question comes before that.
-            DeferredReply refused = new DeferredReply();
-            refused.complete(null, roomError(CogramGateway.ERROR_NO_ENCRYPTION));
-            return refused;
-        }
+        DeferredReply reply = new DeferredReply();
+        Message probe = new Message(conversation, "", Message.ENCRYPTION_NONE);
+        whenEncryptionDecided(conversation, probe, reason -> reply.complete(null, roomError(reason)), () -> {
+            ArrayList<Runnable> sends = new ArrayList<>();
+            TLRPC.Updates updates;
+            try {
+                updates = forwardCopies(conversation, messageIds, randomIds, toUserId, probe.getEncryption(), sends);
+            } catch (RuntimeException e) {
+                FileLog.e(e);
+                reply.complete(null, roomError(ERROR_SEND_FAILED));
+                return;
+            }
+            // Here already, without queueing again, so what the user sends next stays after them.
+            for (Runnable send : sends) {
+                send.run();
+            }
+            reply.complete(updates, null);
+        });
+        return reply;
+    }
+
+    /** Makes the copies and tells Telegram about them; sending them is left to the caller, without the lock. */
+    private synchronized TLRPC.Updates forwardCopies(Conversation conversation, List<Integer> messageIds, List<Long> randomIds,
+                                                     long toUserId, int encryption, List<Runnable> sends) {
         TLRPC.TL_updates updates = new TLRPC.TL_updates();
         for (int a = 0; a < messageIds.size() && a < randomIds.size(); a++) {
             Message original = engineMessage(messageIds.get(a));
@@ -6936,23 +6955,21 @@ final class XmppBackend implements GatewayBackend {
                     FileLog.e(e);
                     continue;
                 }
-                Message file = new Message(conversation, "", Message.ENCRYPTION_NONE);
+                Message file = new Message(conversation, "", encryption);
                 file.setCounterpart(conversation.getNextCounterpart());
                 file.setType(original.getType() == Message.TYPE_IMAGE ? Message.TYPE_IMAGE : Message.TYPE_FILE);
                 ids.messageId(file.getUuid(), file.getTimeSent());
                 String mime = original.getMimeType();
-                whenEncryptionDecided(conversation, file, reason -> upload.delete(),
-                        () -> service.attachFile(file, Uri.fromFile(upload), mime, upload::delete, () -> FileLog.e("cogram: could not forward a file")));
+                sends.add(() -> service.attachFile(file, Uri.fromFile(upload), mime, upload::delete, () -> FileLog.e("cogram: could not forward a file")));
                 copy = file;
             } else {
                 String text = shownText(original);
                 if (text == null || TEXT_UNREADABLE.equals(textOf(original)) || isForeignFile(original)) {
                     continue;
                 }
-                Message message = new Message(conversation, text, Message.ENCRYPTION_NONE);
+                Message message = new Message(conversation, text, encryption);
                 ids.messageId(message.getUuid(), message.getTimeSent());
-                whenEncryptionDecided(conversation, message, reason -> FileLog.e("cogram: forwarded message not sent: " + reason),
-                        () -> service.sendMessage(message));
+                sends.add(() -> service.sendMessage(message));
                 copy = message;
             }
             int id = ids.messageId(copy.getUuid(), copy.getTimeSent());
