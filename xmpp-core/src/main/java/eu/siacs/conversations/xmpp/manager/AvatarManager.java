@@ -31,6 +31,7 @@ import eu.siacs.conversations.R;
 import eu.siacs.conversations.android.Device;
 import eu.siacs.conversations.entities.Contact;
 import eu.siacs.conversations.entities.Conversational;
+import eu.siacs.conversations.http.HttpConnectionManager;
 import eu.siacs.conversations.persistance.FileBackend;
 import eu.siacs.conversations.services.XmppConnectionService;
 import eu.siacs.conversations.utils.Compatibility;
@@ -195,6 +196,10 @@ public class AvatarManager extends AbstractManager {
     }
 
     private ListenableFuture<Info> fetchAndStoreHttp(final HttpUrl url, final Info avatar) {
+        if (!HttpConnectionManager.mayFetch(url.toString())) {
+            return Futures.immediateFailedFuture(
+                    new IOException("The app does not trust the server of this avatar"));
+        }
         final SettableFuture<Info> settableFuture = SettableFuture.create();
         final OkHttpClient client =
                 service.getHttpConnectionManager().buildHttpClient(url, getAccount(), 30, false);

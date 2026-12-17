@@ -18,6 +18,7 @@ import org.telegram.messenger.FileLog;
 import org.telegram.messenger.Utilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
+import org.telegram.messenger.UserObject;
 import org.telegram.tgnet.NativeByteBuffer;
 import org.telegram.tgnet.SerializedData;
 import org.telegram.tgnet.TLObject;
@@ -60,6 +61,7 @@ import eu.siacs.conversations.entities.Message;
 import eu.siacs.conversations.entities.MucOptions;
 import eu.siacs.conversations.entities.RtpSessionStatus;
 import eu.siacs.conversations.entities.Transferable;
+import eu.siacs.conversations.http.HttpConnectionManager;
 import eu.siacs.conversations.persistance.DatabaseBackend;
 import eu.siacs.conversations.persistance.FileBackend;
 import eu.siacs.conversations.utils.Compatibility;
@@ -71,6 +73,7 @@ import im.conversations.android.xmpp.model.muc.Affiliation;
 import eu.siacs.conversations.xmpp.jingle.RtpCapability;
 import eu.siacs.conversations.xmpp.manager.DiscoManager;
 import eu.siacs.conversations.xmpp.manager.DisplayedManager;
+import eu.siacs.conversations.xmpp.manager.HttpUploadManager;
 import eu.siacs.conversations.xmpp.manager.MessageArchiveManager;
 import eu.siacs.conversations.xmpp.manager.ModerationManager;
 import eu.siacs.conversations.xmpp.manager.MultiUserChatManager;
@@ -90,6 +93,11 @@ final class XmppBackend implements GatewayBackend {
     private static final long ARCHIVE_POLL_MS = 200;
     private static final long ARCHIVE_RELEASE_FALLBACK_MS = 30000;
     private static final String TEXT_FILE = "📎";
+    // Marks, among a contact's known devices, that their whole list was seen and not only single ones.
+    private static final String DEVICES_LISTED = "listed";
+    private static final String PREFERENCE_DEVICES = "devices_";
+    private static final long MEDIA_HOST_RETRY_MS = 60_000;
+    private static final long ROOM_SETTLE_MS = 3_000;
     private static final String TEXT_UNREADABLE = "🔒";
     private static final int PHOTO_DC_ID = 1;
     private static final int PHOTO_SMALL_SIDE = 160;
@@ -191,7 +199,17 @@ final class XmppBackend implements GatewayBackend {
             memberChanges.add(new RoomMemberChange(room, member, isMember));
             scheduleSync();
         }
+
+        @Override
+        public void onDevicesSeen(Account account, Jid owner, Set<Integer> devices, boolean listed) {
+            if (rememberDevices(account, owner.asBareJid(), devices, listed)) {
+                newDevices.add(owner.asBareJid());
+                scheduleSync();
+            }
+        }
     };
+    // Contacts who have a device they did not have before, whom the next sync tells about in their chats.
+    private final Set<Jid> newDevices = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     private static final class RoomMemberChange {
         final Conversation room;
@@ -309,6 +327,9 @@ final class XmppBackend implements GatewayBackend {
         DiscoManager.APP_FEATURES.add(Stories.FEATURE);
         // Posts of the people we follow, which the server pushes as PubSub events.
         PubSubManager.appEvents = posts::onEvent;
+        // Before the engine starts, so it fetches no file from anyone else's server.
+        MediaHosts.start(preferences, address.getDomain().toString());
+        HttpConnectionManager.linkPolicy = MediaHosts::allows;
         posts.privateAccount = preferences.getBoolean(PREFERENCE_POSTS_PRIVATE, false);
         // Started as a foreground service, the one way Android lets its connection run on with no screen open.
         // Android refuses it in the background without an exemption; the binding below still creates the service,
@@ -410,11 +431,112 @@ final class XmppBackend implements GatewayBackend {
         }
     }
 
+    private volatile boolean mediaHostAsked;
+    private volatile long nextMediaHostAsk;
+
+    /**
+     * Asks our server, once each time the app starts, for a place to upload to, only to learn the address it
+     * keeps files at (see MediaHosts). Nothing is uploaded, and the server forgets the place by itself.
+     */
+    private void learnMediaHost() {
+        Account account;
+        synchronized (this) {
+            account = service == null ? null : account();
+        }
+        long time = System.currentTimeMillis();
+        if (mediaHostAsked || time < nextMediaHostAsk || account == null || !account.isOnlineAndConnected()) {
+            return;
+        }
+        nextMediaHostAsk = time + MEDIA_HOST_RETRY_MS;
+        whenDone(account.getXmppConnection().getManager(HttpUploadManager.class).request("file.bin", "application/octet-stream", 1, null), slot -> {
+            mediaHostAsked = true;
+            if (MediaHosts.learn(slot.get)) {
+                // Files that were shown as text until now can be shown as files.
+                scheduleSync();
+            }
+        }, () -> {
+        });
+    }
+
+    /**
+     * Adds to the devices a contact is known to have, and says whether one is new. Those on the first list
+     * seen of a contact are not, nor those met before it.
+     */
+    private boolean rememberDevices(Account account, Jid owner, Set<Integer> devices, boolean listed) {
+        if (devices.isEmpty() || owner.equals(account.getJid().asBareJid())) {
+            return false;
+        }
+        String key = PREFERENCE_DEVICES + account.getJid().asBareJid() + "/" + owner;
+        synchronized (newDevices) {
+            Set<String> known = preferences.getStringSet(key, Collections.emptySet());
+            Set<String> all = new HashSet<>(known);
+            boolean added = false;
+            for (int device : devices) {
+                added |= all.add(String.valueOf(device));
+            }
+            if (listed) {
+                all.add(DEVICES_LISTED);
+            }
+            if (all.size() != known.size()) {
+                preferences.edit().putStringSet(key, all).apply();
+            }
+            return added && known.contains(DEVICES_LISTED);
+        }
+    }
+
+    /** Tells of a contact's new device in their chat and in the encrypted rooms they are in. */
+    private void collectNewDevices(List<TLRPC.Updates> updates) {
+        for (Iterator<Jid> iterator = newDevices.iterator(); iterator.hasNext(); ) {
+            Jid owner = iterator.next();
+            iterator.remove();
+            for (Conversation conversation : chats()) {
+                if (loadedMessages(conversation).isEmpty() || conversation.getNextEncryption() != Message.ENCRYPTION_AXOLOTL) {
+                    continue;
+                }
+                if (!isRoom(conversation)) {
+                    if (conversation.getAddress().asBareJid().equals(owner)) {
+                        updates.add(newMessageUpdate(newDeviceMessage(conversation, owner)));
+                    }
+                    continue;
+                }
+                for (MucOptions.User member : roomMembers(conversation)) {
+                    if (member.getRealJid() != null && member.getRealJid().asBareJid().equals(owner)) {
+                        updates.add(channelMessageUpdate(newDeviceMessage(conversation, owner)));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    private TLRPC.Message newDeviceMessage(Conversation conversation, Jid owner) {
+        boolean room = isRoom(conversation);
+        long peerId = peerId(conversation);
+        TLRPC.User user = memberUser(owner, null, false);
+        if (room) {
+            roomUsers.putIfAbsent(user.id, user);
+        }
+        long time = System.currentTimeMillis();
+        TLRPC.TL_messageActionCustomAction action = new TLRPC.TL_messageActionCustomAction();
+        action.message = LocaleController.formatString(R.string.PhogramNewDevice, UserObject.getUserName(user));
+        TLRPC.TL_messageService tl = new TLRPC.TL_messageService();
+        tl.id = ids.messageId("new-device:" + java.util.UUID.randomUUID(), time);
+        tl.date = (int) (time / 1000);
+        tl.peer_id = peerOf(peerId, room);
+        tl.from_id = peerUser(user.id);
+        tl.dialog_id = room ? -peerId : peerId;
+        tl.action = action;
+        tl.silent = true;
+        tl.flags = TLObject.FLAG_8;
+        return tl;
+    }
+
     /** Passes on what the engine has that Telegram has not seen. */
     private void sync() {
         if (System.currentTimeMillis() >= nextTimedDeletion) {
             deleteSeenTimedMedia();
         }
+        learnMediaHost();
         ArrayList<TLRPC.Updates> updates = new ArrayList<>();
         ArrayList<Runnable> finishedSends = new ArrayList<>();
         UpdatesListener target;
@@ -604,11 +726,17 @@ final class XmppBackend implements GatewayBackend {
      * message needs that done here, and the wait is off the gateway's threads. A message is never sent
      * bare because keys failed, nor just because the contact publishes none, since the server that
      * answers for their keys could hide them: plain text goes only to a contact the user agreed to write
-     * to unencrypted, and that agreement ends once the contact's keys are seen again.
+     * to unencrypted, and that agreement ends once the contact's keys are seen again. The same is asked
+     * once for a room that cannot be encrypted, since only the server says that it is public.
      */
     private void whenEncryptionDecided(Conversation conversation, Message message,
                                        java.util.function.Consumer<String> failed, Runnable send) {
         outbox.execute(() -> {
+            if (needsRoomConsent(conversation) && !settledWithoutConsent(conversation)) {
+                // A room that is not joined now may have turned private since, so it is not called public.
+                failed.accept(conversation.getMucOptions().online() ? CogramGateway.ERROR_NO_ENCRYPTION : ERROR_SEND_FAILED);
+                return;
+            }
             int encryption = conversation.getNextEncryption();
             if (encryption == Message.ENCRYPTION_AXOLOTL) {
                 AxolotlService axolotl = conversation.getAccount().getAxolotlService();
@@ -634,17 +762,40 @@ final class XmppBackend implements GatewayBackend {
         });
     }
 
+    /** Whether messages to this room would go unencrypted without the user having agreed to it. */
+    private boolean needsRoomConsent(Conversation conversation) {
+        return isRoom(conversation) && conversation.getNextEncryption() != Message.ENCRYPTION_AXOLOTL
+                && !preferences.getBoolean(unencryptedKey(conversation.getAccount(), conversation.getAddress()), false);
+    }
+
+    /** A room just created or joined says what it is a moment later, which is waited for before asking. */
+    private boolean settledWithoutConsent(Conversation room) {
+        long deadline = System.currentTimeMillis() + ROOM_SETTLE_MS;
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                Thread.sleep(DOWNLOAD_POLL_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+            if (!needsRoomConsent(room)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static String unencryptedKey(Account account, Jid contact) {
         return PREFERENCE_UNENCRYPTED + account.getJid().asBareJid() + "/" + contact.asBareJid();
     }
 
     @Override
-    public void allowUnencrypted(long userId) {
+    public void allowUnencrypted(long dialogId) {
         Account account;
         synchronized (this) {
             account = account();
         }
-        Jid contact = addressOf(userId);
+        Jid contact = addressOf(Math.abs(dialogId));
         if (account != null && contact != null) {
             preferences.edit().putBoolean(unencryptedKey(account, contact), true).apply();
         }
@@ -1284,7 +1435,8 @@ final class XmppBackend implements GatewayBackend {
      */
     private void publishTally(Message message) {
         PollRef ref = pollOf(message);
-        if (ref == null || !ref.tallied || ref.author != selfId || talliesSending.contains(ref.key)) {
+        if (ref == null || !ref.tallied || ref.author != selfId || talliesSending.contains(ref.key)
+                || needsRoomConsent(ref.conversation)) {
             return;
         }
         Polls.Results results = pollResults(ref);
@@ -1472,6 +1624,7 @@ final class XmppBackend implements GatewayBackend {
             for (RoomMemberChange change = memberChanges.poll(); change != null; change = memberChanges.poll()) {
                 updates.add(channelMessageUpdate(memberChangeMessage(change)));
             }
+            collectNewDevices(updates);
             for (Conversation conversation : chats()) {
                 long peerId = peerId(conversation);
                 if (awaitingArchive.contains(peerId)) {
@@ -1556,8 +1709,8 @@ final class XmppBackend implements GatewayBackend {
         pts++;
         savePts();
         ids.setMessagePts(tl.id, pts);
-        if (tl instanceof TLRPC.TL_messageService || !(tl.media instanceof TLRPC.TL_messageMediaEmpty)) {
-            // A short update carries only text, so call entries and files travel as whole messages.
+        if (tl instanceof TLRPC.TL_messageService || !(tl.media instanceof TLRPC.TL_messageMediaEmpty) || tl.post_author != null) {
+            // A short update carries only text, so call entries, files and marked messages travel as whole messages.
             return wholeMessageUpdate(tl);
         }
         TLRPC.TL_updateShortMessage update = new TLRPC.TL_updateShortMessage();
@@ -2601,8 +2754,20 @@ final class XmppBackend implements GatewayBackend {
                     // An older engine lost the link of a file while checking its size.
                     return TEXT_FILE;
                 }
-                return message.getType() == Message.TYPE_TEXT ? message.getBody() : TEXT_FILE;
+                if (message.getType() != Message.TYPE_TEXT) {
+                    return TEXT_FILE;
+                }
+                // A plain link stays as it is, for the user to open if they choose; an encrypted file's opens nowhere.
+                return isForeignFile(message) && !message.getBody().startsWith("http")
+                        ? LocaleController.getString(R.string.PhogramForeignFile) : message.getBody();
         }
+    }
+
+    /** Whether a message came unencrypted in a chat whose messages are encrypted, which Telegram then marks. */
+    private static boolean cameUnencrypted(Message message) {
+        return message.getStatus() == Message.STATUS_RECEIVED && message.getEncryption() == Message.ENCRYPTION_NONE
+                && message.getConversation() instanceof Conversation
+                && ((Conversation) message.getConversation()).getNextEncryption() == Message.ENCRYPTION_AXOLOTL;
     }
 
     private TLRPC.Message toTl(Message message, long peerId) {
@@ -2703,6 +2868,11 @@ final class XmppBackend implements GatewayBackend {
         if (addLinkEntities(tl.message, tl.entities)) {
             tl.flags |= TLObject.FLAG_7;
         }
+        if (cameUnencrypted(message)) {
+            // Shown before the time, where Telegram puts the name of a channel post's author.
+            tl.post_author = LocaleController.getString(R.string.PhogramNoEncryptionTitle);
+            tl.flags |= TLObject.FLAG_16;
+        }
         // What Telegram now holds, so a later download, edit or reaction reaches it as an edit.
         snapshots.putIfAbsent(tl.id, snapshot(message));
         return tl;
@@ -2784,8 +2954,18 @@ final class XmppBackend implements GatewayBackend {
             return false;
         }
         // While a file downloads its body is "link|size", which no longer reads as a link.
-        return message.isFileOrImage() || message.treatAsDownloadable() || message.getTransferable() != null
-                || message.isOOb() && message.getFileParams().url != null;
+        return message.isFileOrImage() || message.getTransferable() != null
+                || linksToFile(message) && MediaHosts.allows(HttpConnectionManager.linkOf(message));
+    }
+
+    private static boolean linksToFile(Message message) {
+        return message.treatAsDownloadable() || message.isOOb() && message.getFileParams().url != null;
+    }
+
+    /** A link to a file on a server that is not ours, which is never fetched (see MediaHosts). */
+    private static boolean isForeignFile(Message message) {
+        return !message.isFileOrImage() && message.getTransferable() == null && linksToFile(message)
+                && !MediaHosts.allows(HttpConnectionManager.linkOf(message));
     }
 
     /** The engine fetches small files on arrival, and a message shows once it can show the file too. */
@@ -3537,6 +3717,11 @@ final class XmppBackend implements GatewayBackend {
             return null;
         }
         File file = service.getFileBackend().getFile(message);
+        String link = HttpConnectionManager.linkOf(message);
+        if (!file.exists() && (message.hasFileOnRemoteHost() || linksToFile(message)) && !MediaHosts.allows(link)) {
+            FileLog.d("cogram: media " + mediaId + " is on a server that is not ours");
+            return null;
+        }
         long deadline = System.currentTimeMillis() + DOWNLOAD_TIMEOUT_MS;
         boolean requested = false;
         boolean started = false;
@@ -6720,10 +6905,16 @@ final class XmppBackend implements GatewayBackend {
      * with the forward header, and a file keeps pointing at the original's copy on this device.
      */
     @Override
-    public synchronized TLRPC.Updates forward(List<Integer> messageIds, List<Long> randomIds, long toUserId) {
+    public synchronized TLObject forward(List<Integer> messageIds, List<Long> randomIds, long toUserId) {
         Conversation conversation = conversation(toUserId);
         if (conversation == null) {
             return null;
+        }
+        if (needsRoomConsent(conversation)) {
+            // Telegram shows a forwarded message as sent at once, so the question comes before that.
+            DeferredReply refused = new DeferredReply();
+            refused.complete(null, roomError(CogramGateway.ERROR_NO_ENCRYPTION));
+            return refused;
         }
         TLRPC.TL_updates updates = new TLRPC.TL_updates();
         for (int a = 0; a < messageIds.size() && a < randomIds.size(); a++) {
@@ -6755,7 +6946,7 @@ final class XmppBackend implements GatewayBackend {
                 copy = file;
             } else {
                 String text = shownText(original);
-                if (text == null || TEXT_UNREADABLE.equals(textOf(original))) {
+                if (text == null || TEXT_UNREADABLE.equals(textOf(original)) || isForeignFile(original)) {
                     continue;
                 }
                 Message message = new Message(conversation, text, Message.ENCRYPTION_NONE);

@@ -3178,6 +3178,12 @@ public class XmppConnectionService extends Service {
 
         /** Membership really changed, unlike presence, which only says who is connected now. */
         void onRoomMemberChanged(Conversation room, Jid member, boolean wasMember, boolean isMember);
+
+        /**
+         * OMEMO devices someone has: all they announce when listed is true, else one whose key was
+         * just stored for the first time. Comes again for devices already known.
+         */
+        void onDevicesSeen(Account account, Jid owner, Set<Integer> devices, boolean listed);
     }
 
     private volatile OnMessageChange onMessageChange;
@@ -3194,6 +3200,17 @@ public class XmppConnectionService extends Service {
         final OnMessageChange listener = this.onMessageChange;
         if (listener != null && wasMember != isMember) {
             listener.onRoomMemberChanged(room, member, wasMember, isMember);
+        }
+    }
+
+    public void notifyDevicesSeen(
+            final Account account,
+            final Jid owner,
+            final Set<Integer> devices,
+            final boolean listed) {
+        final OnMessageChange listener = this.onMessageChange;
+        if (listener != null) {
+            listener.onDevicesSeen(account, owner, devices, listed);
         }
     }
 

@@ -55,6 +55,16 @@ public class HttpConnectionManager extends AbstractConnectionManager {
 
     public static final Executor EXECUTOR = Executors.newFixedThreadPool(4);
 
+    /**
+     * Lets an app refuse links that others sent, since fetching one tells its server our address. Every
+     * link may be fetched while there is none.
+     */
+    public interface LinkPolicy {
+        boolean mayFetch(String link);
+    }
+
+    public static volatile LinkPolicy linkPolicy;
+
     private static final OkHttpClient OK_HTTP_CLIENT;
 
     static {
@@ -98,7 +108,23 @@ public class HttpConnectionManager extends AbstractConnectionManager {
         this.createNewDownloadConnection(message, false);
     }
 
+    /** The link a file message is downloaded from, or null. */
+    public static String linkOf(final Message message) {
+        final String url = message.getFileParams().url;
+        final String body = message.getBody();
+        return url != null || body == null ? url : body.split("\n", 2)[0];
+    }
+
+    public static boolean mayFetch(final String link) {
+        final LinkPolicy policy = linkPolicy;
+        return policy == null || policy.mayFetch(link);
+    }
+
     public void createNewDownloadConnection(final Message message, boolean interactive) {
+        if (!mayFetch(linkOf(message))) {
+            Log.d(Config.LOGTAG, "not downloading a file from a server the app does not trust");
+            return;
+        }
         synchronized (this.downloadConnections) {
             for (HttpDownloadConnection connection : this.downloadConnections) {
                 if (connection.getMessage() == message) {

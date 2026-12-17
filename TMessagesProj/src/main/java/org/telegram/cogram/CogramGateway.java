@@ -222,8 +222,9 @@ public final class CogramGateway {
     }
 
     /**
-     * A message that was not sent because its contact has no encryption keys: asks whether to write to
-     * them unencrypted, which is never done without that answer. True when the error was this one.
+     * A message that was not sent because its contact has no encryption keys, or its room cannot be
+     * encrypted: asks whether to write there unencrypted, which is never done without that answer. True
+     * when the error was this one.
      */
     public static boolean handlesSendError(int account, TLRPC.TL_error error, TLObject request) {
         if (!ENABLED || error == null) {
@@ -243,12 +244,13 @@ public final class CogramGateway {
         TLRPC.InputPeer peer = request instanceof TLRPC.TL_messages_sendMessage ? ((TLRPC.TL_messages_sendMessage) request).peer
                 : request instanceof TLRPC.TL_messages_sendMedia ? ((TLRPC.TL_messages_sendMedia) request).peer
                 : request instanceof TLRPC.TL_messages_sendMultiMedia ? ((TLRPC.TL_messages_sendMultiMedia) request).peer
+                : request instanceof TLRPC.TL_messages_forwardMessages ? ((TLRPC.TL_messages_forwardMessages) request).to_peer
                 : request instanceof TLRPC.TL_messages_toggleTodoCompleted ? ((TLRPC.TL_messages_toggleTodoCompleted) request).peer
                 : request instanceof TLRPC.TL_messages_appendTodoList ? ((TLRPC.TL_messages_appendTodoList) request).peer
                 : null;
-        long userId = peer == null ? 0 : peer.user_id;
-        if (userId != 0) {
-            UnencryptedSendDialog.show(account, userId, keysGone);
+        long dialogId = org.telegram.messenger.DialogObject.getPeerDialogId(peer);
+        if (dialogId != 0) {
+            UnencryptedSendDialog.show(account, dialogId, keysGone);
         }
         return true;
     }
@@ -278,10 +280,10 @@ public final class CogramGateway {
         return false;
     }
 
-    void allowUnencrypted(long userId) {
+    void allowUnencrypted(long dialogId) {
         GatewayBackend current = backend;
         if (current != null) {
-            current.allowUnencrypted(userId);
+            current.allowUnencrypted(dialogId);
         }
     }
 

@@ -189,7 +189,7 @@ public interface GatewayBackend {
         return null;
     }
 
-    default TLRPC.Updates forward(List<Integer> ids, List<Long> randomIds, long toUserId) {
+    default TLObject forward(List<Integer> ids, List<Long> randomIds, long toUserId) {
         return null;
     }
 
@@ -257,8 +257,8 @@ public interface GatewayBackend {
         return null;
     }
 
-    /** Lets messages to this contact go unencrypted for as long as they publish no encryption keys. */
-    default void allowUnencrypted(long userId) {
+    /** Lets messages to this contact or room go unencrypted for as long as they cannot be encrypted. */
+    default void allowUnencrypted(long dialogId) {
     }
 
     /** Whether a room keeps its members' addresses hidden, so its readers cannot be known. */

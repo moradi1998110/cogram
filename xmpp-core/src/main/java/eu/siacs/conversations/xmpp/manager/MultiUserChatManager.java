@@ -926,6 +926,12 @@ public class MultiUserChatManager extends AbstractManager {
         final var address = conversation.getAddress().asBareJid();
         final MucOptions mucOptions = getOrCreateState(conversation);
         persistInfoQuery(mucOptions, infoQuery);
+        // Remembered from the first time, so the server cannot later turn the room's encryption off by
+        // calling it public.
+        if (mucOptions.isPrivateAndNonAnonymous()
+                && conversation.setFormerlyPrivateNonAnonymous(true)) {
+            getDatabase().updateConversation(conversation);
+        }
         final var avatarHash =
                 infoQuery.getServiceDiscoveryExtension(
                         Namespace.MUC_ROOM_INFO, "muc#roominfo_avatarhash");

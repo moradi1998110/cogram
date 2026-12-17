@@ -2,10 +2,12 @@ package eu.siacs.conversations.crypto.axolotl;
 
 import android.util.Log;
 import android.util.LruCache;
+import com.google.common.collect.ImmutableSet;
 import eu.siacs.conversations.Config;
 import eu.siacs.conversations.entities.Account;
 import eu.siacs.conversations.services.XmppConnectionService;
 import eu.siacs.conversations.utils.CryptoHelper;
+import eu.siacs.conversations.xmpp.Jid;
 import java.security.cert.X509Certificate;
 import java.util.HashSet;
 import java.util.List;
@@ -178,6 +180,11 @@ public class SQLiteAxolotlStore implements SignalProtocolStore {
             String fingerprint = CryptoHelper.bytesToHex(identityKey.getPublicKey().serialize());
             FingerprintStatus status = getFingerprintStatus(fingerprint);
             if (status == null) {
+                mXmppConnectionService.notifyDevicesSeen(
+                        account,
+                        Jid.of(address.getName()),
+                        ImmutableSet.of(address.getDeviceId()),
+                        false);
                 if (mXmppConnectionService.getAppSettings().isBTBVEnabled()
                         && !account.getAxolotlService().hasVerifiedKeys(address.getName())) {
                     Log.d(

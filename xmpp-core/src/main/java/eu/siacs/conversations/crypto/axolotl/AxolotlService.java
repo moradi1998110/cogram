@@ -314,6 +314,7 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
     }
 
     public void registerDevices(final Jid jid, @NonNull final Set<Integer> deviceIds) {
+        mXmppConnectionService.notifyDevicesSeen(account, jid, ImmutableSet.copyOf(deviceIds), true);
         final int hash = deviceIds.hashCode();
         final boolean me = jid.asBareJid().equals(account.getJid().asBareJid());
         if (me) {

@@ -475,6 +475,9 @@ final class PostMedia {
         boolean encrypted = url.regionMatches(true, 0, AESGCM, 0, AESGCM.length());
         int hash = url.indexOf('#');
         String address = encrypted ? "https://" + url.substring(AESGCM.length(), hash) : hash < 0 ? url : url.substring(0, hash);
+        if (!MediaHosts.allows(address)) {
+            throw new IOException("post media on a server that is not ours");
+        }
         Request request = new Request.Builder().url(address).build();
         try (Response response = HttpConnectionManager.okHttpClient(context).newCall(request).execute()) {
             ResponseBody body = response.body();
