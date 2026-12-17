@@ -256,7 +256,7 @@ sleep 5
 adb exec-out screencap -p > "$OUT/7-maps-location.png" || true
 # The search sheet with a word nothing matches: it must say so, and back must close the sheet, not leave it stuck.
 # The moving position marker can keep the screen reader from reading the page; the bar is then tapped where it is.
-if tap_view 'content-desc="Where to?"' || adb shell input tap 160 532; then
+if tap_view 'content-desc="Where to?"' || adb shell input tap 160 552; then
   sleep 2
   dump_screen 7-maps-sheet
   adb shell input text zzqqxx
@@ -270,7 +270,7 @@ if tap_view 'content-desc="Where to?"' || adb shell input tap 160 532; then
 fi
 # Offline search in the downloaded world map, then the place card of the first result.
 # The moving position marker can keep the screen reader from reading the page; the bar is then tapped where it is.
-if tap_view 'content-desc="Where to?"' || adb shell input tap 160 532; then
+if tap_view 'content-desc="Where to?"' || adb shell input tap 160 552; then
   sleep 2
   adb shell input text Mosul
   sleep 6
@@ -293,7 +293,7 @@ if tap_view 'content-desc="Where to?"' || adb shell input tap 160 532; then
   # Directions by car, offline: how long the route takes is written to the log. The button reads "Go · 1 min".
   adb logcat -c || true
   send_fix
-  tap_view 'text="Go' || adb shell input tap 130 522
+  tap_view 'text="Go' || adb shell input tap 130 542
   for wait in $(seq 1 36); do
     sleep 5
     send_fix
@@ -308,7 +308,7 @@ if tap_view 'content-desc="Where to?"' || adb shell input tap 160 532; then
   adb exec-out screencap -p > "$OUT/7-maps-weather.png" || true
   adb logcat -d -s PhogramWeather:D | tee -a "$OUT/steps.txt" > "$OUT/weather.txt" || true
   # The navigation: the green strip with the next turn, and the panel with the arrival and End.
-  tap_view 'text="Start"' || adb shell input tap 90 540
+  tap_view 'text="Start"' || adb shell input tap 90 550
   for wait in 1 2 3 4; do
     sleep 2
     send_fix
@@ -371,7 +371,7 @@ if tap_view 'content-desc="Where to?"' || adb shell input tap 160 532; then
   adb shell input swipe 160 70 160 70 900 || true
   sleep 4
   send_fix
-  if tap_view 'text="Go' || adb shell input tap 130 522; then
+  if tap_view 'text="Go' || adb shell input tap 130 542; then
     for wait in $(seq 1 12); do
       sleep 3
       send_fix
