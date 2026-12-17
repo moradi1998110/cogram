@@ -35,4 +35,6 @@ android {
 
 dependencies {
     implementation 'net.zetetic:sqlcipher-android:4.22.0'
+    // The interfaces SQLCipher's classes implement; it declares them for running only, not for compiling.
+    implementation 'androidx.sqlite:sqlite:2.7.0'
 }
