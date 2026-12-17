@@ -1,0 +1,90 @@
+name: Database encryption benchmark
+
+# Stage 0 of the database encryption: a small app (Tools/db-benchmark) that measures SQLCipher beside Android's SQLite.
+# It is never part of Phogram. The emulator checks that the copied data is right; the APK is for measuring on phones.
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'dbbench*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Android SDK packages
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+
+      - name: Build
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace -p Tools/db-benchmark assembleRelease
+          mkdir -p dist
+          cp Tools/db-benchmark/build/outputs/apk/release/*.apk dist/phogram-db-benchmark.apk
+          unzip -lv dist/phogram-db-benchmark.apk | grep '\.so'
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 dist/phogram-db-benchmark.apk
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: phogram-db-benchmark
+          path: dist
+          retention-days: 14
+
+  check:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Android the app installs on, and the one of the smoke test.
+        api-level: [24, 33]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 1
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: phogram-db-benchmark
+          path: dist
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run on an emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api-level }}
+          target: google_apis
+          arch: x86_64
+          ram-size: 3072M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash Tools/db-benchmark/run-on-emulator.sh dist/phogram-db-benchmark.apk report.txt
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: report-api${{ matrix.api-level }}
+          path: report.txt
+          retention-days: 14

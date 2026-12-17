@@ -1,0 +1,38 @@
+plugins {
+    id 'com.android.application' version '8.13.2'
+}
+
+android {
+    namespace 'app.phogram.dbbench'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+
+    defaultConfig {
+        applicationId 'app.phogram.dbbench'
+        minSdk 24
+        targetSdk 36
+        versionCode 1
+        versionName '1'
+        ndk {
+            abiFilters 'arm64-v8a', 'x86_64'
+        }
+    }
+
+    buildTypes {
+        // Not debuggable, so the phone runs the code as it runs a release's; signed with the machine's throwaway key.
+        release {
+            debuggable false
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'net.zetetic:sqlcipher-android:4.22.0'
+}

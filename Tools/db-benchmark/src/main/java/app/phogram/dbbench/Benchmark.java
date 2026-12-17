@@ -1,0 +1,153 @@
+package app.phogram.dbbench;
+
+import android.app.ActivityManager;
+import android.content.Context;
+import android.os.Build;
+
+import java.io.File;
+import java.io.IOException;
+import java.security.SecureRandom;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.Consumer;
+
+/** Runs every measurement and writes the report, a line at a time. */
+final class Benchmark {
+
+    /** The plan's limits: what encryption may add before the next stages must be thought over again. */
+    private static final double MAX_OPEN_MILLIS = 150;
+    private static final double MAX_RATIO = 1.20;
+    private static final String[] LIMITED = {
+            Measurement.PAGE, Measurement.SEARCH_ARABIC, Measurement.SEARCH_ENGLISH, Measurement.TELEGRAM_PAGE};
+
+    private static final int WARMUP_MESSAGES = 2000;
+    private static final String MESSAGES_FILE = "messages.db";
+
+    private final Context context;
+    private final int count;
+    private final Consumer<String> report;
+    private final String key = CipherDb.rawKey(randomBytes());
+
+    Benchmark(Context context, int count, Consumer<String> report) {
+        this.context = context;
+        this.count = count;
+        this.report = report;
+    }
+
+    /** @return whether the copied data passed every check; being slow is reported but is not a failure */
+    boolean run() throws Exception {
+        File directory = new File(context.getCacheDir(), "bench");
+        delete(directory);
+        if (!directory.mkdirs()) throw new IOException("cannot make " + directory);
+        try {
+            describeDevice();
+            checkKeyStore();
+            compareSpeed(directory);
+            return migrate(directory);
+        } finally {
+            delete(directory);
+        }
+    }
+
+    private void describeDevice() {
+        ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+        context.getSystemService(ActivityManager.class).getMemoryInfo(memory);
+        line("device %s %s, Android %s (SDK %d), %s", Build.MANUFACTURER, Build.MODEL, Build.VERSION.RELEASE,
+                Build.VERSION.SDK_INT, Build.SUPPORTED_ABIS[0]);
+        line("memory %d MB, cores %d, messages %d", memory.totalMem >> 20, Runtime.getRuntime().availableProcessors(), count);
+    }
+
+    private void checkKeyStore() {
+        try {
+            KeyStoreCheck check = KeyStoreCheck.run(randomBytes());
+            line("keystore %s, unwrap %.1f ms (p95 %.1f)", check.level, check.unwrap.median(), check.unwrap.high());
+        } catch (Exception e) {
+            line("keystore FAILED: %s", e);
+        }
+    }
+
+    private void compareSpeed(File directory) throws Exception {
+        Db.Opener system = SystemDb::open;
+        Db.Opener plain = (file, wal) -> CipherDb.open(file, wal, null);
+        Db.Opener encrypted = (file, wal) -> CipherDb.open(file, wal, key);
+        // A small first round lets the phone compile the code and raise its clock; its numbers are dropped.
+        for (Db.Opener opener : new Db.Opener[]{system, plain, encrypted}) {
+            measure(directory, "warmup", opener, WARMUP_MESSAGES);
+            delete(new File(directory, "warmup"));
+        }
+        Measurement today = measure(directory, "system", system, count);
+        Measurement library = measure(directory, "plain", plain, count);
+        Measurement proposed = measure(directory, "encrypted", encrypted, count);
+        describeLibrary(directory);
+        line("journal today %s, encrypted %s", today.journal, proposed.journal);
+        delete(new File(directory, "plain"));
+        delete(new File(directory, "encrypted"));
+
+        line("");
+        line("median ms (p95): today | library without a key | encrypted | encrypted/today");
+        for (Map.Entry<String, Timing> entry : today.timings.entrySet()) {
+            String name = entry.getKey();
+            Timing before = entry.getValue();
+            Timing after = proposed.timings.get(name);
+            line("%s: %.2f (%.2f) | %.2f | %.2f (%.2f) | x%.2f", name, before.median(), before.high(),
+                    library.timings.get(name).median(), after.median(), after.high(), after.median() / before.median());
+        }
+        line("");
+        double added = proposed.timings.get(Measurement.OPEN).median() - today.timings.get(Measurement.OPEN).median();
+        line("limit %s: +%.1f ms of %.0f, %s", Measurement.OPEN, added, MAX_OPEN_MILLIS, added < MAX_OPEN_MILLIS ? "within" : "OVER");
+        for (String name : LIMITED) {
+            double ratio = proposed.timings.get(name).median() / today.timings.get(name).median();
+            line("limit %s: x%.2f of %.2f, %s", name, ratio, MAX_RATIO, ratio < MAX_RATIO ? "within" : "OVER");
+        }
+    }
+
+    private static Measurement measure(File directory, String name, Db.Opener opener, int count) throws Exception {
+        File own = new File(directory, name);
+        if (!own.mkdir()) throw new IOException("cannot make " + own);
+        return Measurement.run(opener, new File(own, MESSAGES_FILE), new File(own, "blobs.db"), count);
+    }
+
+    private void describeLibrary(File directory) {
+        try (Db system = SystemDb.open(new File(directory, "system/" + MESSAGES_FILE), false);
+             Db encrypted = CipherDb.open(new File(directory, "encrypted/" + MESSAGES_FILE), false, key)) {
+            String version = "SELECT sqlite_version()";
+            line("SQLite today %s, SQLCipher %s on SQLite %s, %s %s", system.scalar(version),
+                    encrypted.scalar("PRAGMA cipher_version"), encrypted.scalar(version),
+                    encrypted.scalar("PRAGMA cipher_provider"), encrypted.scalar("PRAGMA cipher_provider_version"));
+        }
+    }
+
+    private boolean migrate(File directory) throws Exception {
+        File source = new File(directory, "system/" + MESSAGES_FILE);
+        File target = new File(directory, "moved.db");
+        Migration migration = Migration.run(source, target, key, CipherDb.rawKey(randomBytes()));
+        line("");
+        line("migration %.0f ms, index rebuild %.0f ms, %d KB became %d KB", migration.exportMillis, migration.rebuildMillis,
+                source.length() >> 10, target.length() >> 10);
+        line("row numbers kept: %b, search worked before the rebuild: %b", migration.rowNumbersKept, migration.searchKept);
+        for (Map.Entry<String, String> check : migration.checks.entrySet()) {
+            line("check %s: %s", check.getKey(), check.getValue() == null ? "ok" : "FAILED, " + check.getValue());
+        }
+        return migration.passed();
+    }
+
+    private void line(String format, Object... args) {
+        report.accept(String.format(Locale.US, format, args));
+    }
+
+    private static byte[] randomBytes() {
+        byte[] bytes = new byte[32];
+        new SecureRandom().nextBytes(bytes);
+        return bytes;
+    }
+
+    private static void delete(File file) {
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                delete(child);
+            }
+        }
+        file.delete();
+    }
+}

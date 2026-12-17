@@ -1,0 +1,17 @@
+// A small app of its own that measures database encryption on a phone (db-encryption plan, stage 0).
+// It is not part of Phogram's build: ./gradlew -p Tools/db-benchmark assembleRelease
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode = RepositoriesMode.FAIL_ON_PROJECT_REPOS
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = 'db-benchmark'
