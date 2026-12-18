@@ -66,8 +66,8 @@ public final class ContentKey {
     private static final int PAUSE_MILLIS = 50;
 
     private static ContentKey instance;
-    /** Told on a thread of its own each time the passcode opens or wraps the key. */
-    private static volatile Runnable openListener;
+    /** Told, in the order they were added, on a thread of their own each time the passcode opens or wraps the key. */
+    private static final java.util.List<Runnable> openListeners = new java.util.concurrent.CopyOnWriteArrayList<>();
     private static final java.util.concurrent.Executor NOTIFIER = java.util.concurrent.Executors.newSingleThreadExecutor();
 
     private final File directory;
@@ -122,9 +122,9 @@ public final class ContentKey {
         return needsPasscode() && !isOpen();
     }
 
-    /** Called on a thread of its own each time the passcode opens or wraps the key. */
-    public static void setOpenListener(Runnable listener) {
-        openListener = listener;
+    /** Called on a thread of its own each time the passcode opens or wraps the key, after those added before it. */
+    public static void addOpenListener(Runnable listener) {
+        openListeners.add(listener);
     }
 
     private boolean readBound() {
@@ -365,8 +365,7 @@ public final class ContentKey {
 
     /** Tells, after the passcode opened or wrapped the key, that what it keeps can be read and encrypted now. */
     private static void notifyOpened() {
-        Runnable listener = openListener;
-        if (listener != null) {
+        for (Runnable listener : openListeners) {
             NOTIFIER.execute(listener);
         }
     }

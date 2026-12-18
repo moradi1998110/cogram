@@ -314,14 +314,17 @@ public class MessagesStorage extends BaseController {
             filesDir = new File(filesDir, "account" + currentAccount + "/");
             filesDir.mkdirs();
         }
-        // Phogram: encrypted once the app's key is in use. The plain database is then deleted, and Telegram fills the
-        // encrypted one again from the engine, as after a reset.
+        // Phogram: encrypted once the app's key is in use, and with the content key once there is one; while a passcode
+        // keeps that key shut, an empty database is used until the passcode (see DataVault.cacheChoice). One no longer
+        // used is deleted, and Telegram fills the new one again from the engine, as after a reset.
         // Without SQLCipher in the native library nothing is deleted, and the database stays as it was.
-        cacheKey = SQLiteDatabase.canEncrypt() ? org.telegram.cogram.DataVault.cacheKey(currentAccount) : null;
-        cacheFile = new File(filesDir, cacheKey == null ? "cache4.db" : "cache4.db-encrypted");
+        org.telegram.cogram.DataVault.CacheChoice choice = SQLiteDatabase.canEncrypt()
+                ? org.telegram.cogram.DataVault.cacheChoice(currentAccount, filesDir) : null;
+        cacheKey = choice == null ? null : choice.key;
+        cacheFile = new File(filesDir, choice == null ? "cache4.db" : choice.name);
         walCacheFile = new File(cacheFile.getPath() + "-wal");
         shmCacheFile = new File(cacheFile.getPath() + "-shm");
-        if (cacheKey != null && org.telegram.cogram.DataVault.deletePlainCache(filesDir)) {
+        if (choice != null && choice.refill) {
             reset();
             clearLoadingDialogsOffsets();
         }
@@ -2256,6 +2259,23 @@ public class MessagesStorage extends BaseController {
             
             getMessagesController().getStoriesController().cleanup();
         });
+    }
+
+    /**
+     * Phogram: each account's database that is not the one the content key now asks for, as the empty one used while
+     * the key was shut, is closed and the right one opened, as after a reset.
+     */
+    public static void reopenForContentKey() {
+        for (MessagesStorage storage : Instance) {
+            if (storage != null) {
+                storage.storageQueue.postRunnable(() -> {
+                    if (storage.cacheKey != null && storage.cacheFile != null
+                            && !storage.cacheFile.getName().equals(org.telegram.cogram.DataVault.cacheName())) {
+                        storage.fullReset();
+                    }
+                });
+            }
+        }
     }
 
     public void fullReset() {

@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import eu.siacs.conversations.persistance.ColumnCodec;
 import eu.siacs.conversations.persistance.EncryptedOpenHelper;
 import net.zetetic.database.sqlcipher.SQLiteDatabase;
 
@@ -229,11 +230,30 @@ final class XmppIdMap extends EncryptedOpenHelper {
             comment = cursor.getString(3);
             author = cursor.getLong(4);
             published = cursor.getInt(5);
-            body = cursor.getString(6);
+            body = ColumnCodec.decode(COMMENT_BODY, commentRow(owner, item, comment), cursor.getString(6));
         }
     }
 
     private static final String COMMENT_COLUMNS = "id, owner, item, comment, author, published, body";
+
+    // Phogram: the text of comments, posts, stories and captions is kept with the content key, as messages' text is,
+    // each bound to its table and row. Empty text stays empty, which the queries here rely on.
+    private static final String COMMENT_BODY = "comments.body";
+    private static final String POST_BODY = "posts.body";
+    private static final String STORY_BODY = "stories.body";
+    private static final String CAPTION_TEXT = "captions.text";
+
+    static String commentRow(long owner, String item, String comment) {
+        return owner + "/" + item + "/" + comment;
+    }
+
+    static String postRow(long owner, String item) {
+        return owner + "/" + item;
+    }
+
+    static String storyRow(long owner, String story) {
+        return owner + "/" + story;
+    }
 
     /** Keeps a comment of a post, once; returns its row. */
     synchronized CommentRow putComment(long owner, String item, String comment, long author, int published, String body) {
@@ -245,7 +265,7 @@ final class XmppIdMap extends EncryptedOpenHelper {
         values.put("comment", comment);
         values.put("author", author);
         values.put("published", published);
-        values.put("body", body);
+        values.put("body", ColumnCodec.encode(COMMENT_BODY, commentRow(owner, item, comment), body));
         getWritableDatabase().insertWithOnConflict("comments", null, values, SQLiteDatabase.CONFLICT_IGNORE);
         List<CommentRow> rows = commentRows("SELECT " + COMMENT_COLUMNS + " FROM comments WHERE owner = ? AND item = ? AND comment = ?",
                 new String[]{String.valueOf(owner), item, comment});
@@ -305,7 +325,7 @@ final class XmppIdMap extends EncryptedOpenHelper {
             owner = cursor.getLong(1);
             item = cursor.getString(2);
             published = cursor.getInt(3);
-            body = cursor.getString(4);
+            body = ColumnCodec.decode(POST_BODY, postRow(owner, item), cursor.getString(4));
         }
     }
 
@@ -323,7 +343,7 @@ final class XmppIdMap extends EncryptedOpenHelper {
         ContentValues values = new ContentValues();
         values.put("published", published);
         values.put("updated", updated);
-        values.put("body", body);
+        values.put("body", ColumnCodec.encode(POST_BODY, postRow(owner, item), body));
         if (db.update("posts", values, "owner = ? AND item = ? AND updated <= ?",
                 new String[]{key[0], key[1], String.valueOf(updated)}) == 0) {
             if (post(owner, item) != null) {
@@ -467,7 +487,7 @@ final class XmppIdMap extends EncryptedOpenHelper {
             date = cursor.getInt(3);
             expire = cursor.getInt(4);
             pinned = cursor.getInt(5) != 0;
-            body = cursor.getString(6);
+            body = ColumnCodec.decode(STORY_BODY, storyRow(owner, story), cursor.getString(6));
             file = cursor.isNull(7) ? null : cursor.getString(7);
             people = cursor.isNull(8) ? null : cursor.getString(8);
         }
@@ -499,7 +519,7 @@ final class XmppIdMap extends EncryptedOpenHelper {
             back.put("date", date);
             back.put("expire", expire);
             back.put("pinned", pinned ? 1 : 0);
-            back.put("body", body);
+            back.put("body", ColumnCodec.encode(STORY_BODY, storyRow(owner, story), body));
             back.putNull("file");
             back.put("gone", -1);
             db.update("stories", back, "owner = ? AND story = ? AND body = ''", key);
@@ -525,7 +545,7 @@ final class XmppIdMap extends EncryptedOpenHelper {
         row.put("date", date);
         row.put("expire", expire);
         row.put("pinned", pinned ? 1 : 0);
-        row.put("body", body);
+        row.put("body", ColumnCodec.encode(STORY_BODY, storyRow(owner, story), body));
         db.insertOrThrow("stories", null, row);
     }
 
@@ -600,7 +620,7 @@ final class XmppIdMap extends EncryptedOpenHelper {
     /** Replaces a story's marker with its owner's edit, unless the story was deleted. */
     synchronized void putStoryBody(long owner, String story, String body, boolean pinned) {
         ContentValues values = new ContentValues();
-        values.put("body", body);
+        values.put("body", ColumnCodec.encode(STORY_BODY, storyRow(owner, story), body));
         values.put("pinned", pinned ? 1 : 0);
         getWritableDatabase().update("stories", values, "owner = ? AND story = ? AND body != ''",
                 new String[]{String.valueOf(owner), story});
@@ -755,7 +775,7 @@ final class XmppIdMap extends EncryptedOpenHelper {
         values.put("uuid", uuid);
         values.put("target", target);
         values.put("sender", sender);
-        values.put("text", text);
+        values.put("text", ColumnCodec.encode(CAPTION_TEXT, uuid, text));
         getWritableDatabase().insertWithOnConflict("captions", null, values, SQLiteDatabase.CONFLICT_REPLACE);
     }
 
@@ -768,9 +788,9 @@ final class XmppIdMap extends EncryptedOpenHelper {
     synchronized String captionFor(String sender, String... targets) {
         for (String target : targets) {
             if (target == null) continue;
-            try (Cursor cursor = getReadableDatabase().rawQuery("SELECT text FROM captions WHERE target = ? AND sender = ? ORDER BY rowid DESC LIMIT 1",
+            try (Cursor cursor = getReadableDatabase().rawQuery("SELECT uuid, text FROM captions WHERE target = ? AND sender = ? ORDER BY rowid DESC LIMIT 1",
                     new String[]{target, sender})) {
-                if (cursor.moveToFirst()) return cursor.getString(0);
+                if (cursor.moveToFirst()) return ColumnCodec.decode(CAPTION_TEXT, cursor.getString(0), cursor.getString(1));
             }
         }
         return null;

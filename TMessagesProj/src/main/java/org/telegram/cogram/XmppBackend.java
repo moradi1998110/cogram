@@ -387,6 +387,7 @@ final class XmppBackend implements GatewayBackend {
 
     /** Phogram's content key: while it is shut, the engine receives and stores, and nothing reaches Telegram. */
     private final ContentKey contentKey = ContentKey.of(context);
+    private final AtomicBoolean contentListening = new AtomicBoolean();
 
     private void onServiceReady(XmppConnectionService connected) {
         // Before the engine connects, so no caption that comes while it catches up is missed.
@@ -425,7 +426,9 @@ final class XmppBackend implements GatewayBackend {
                 waiting.clear();
             }
         }
-        ContentKey.setOpenListener(this::onContentOpened);
+        if (contentListening.compareAndSet(false, true)) {
+            ContentKey.addOpenListener(this::onContentOpened);
+        }
         if (contentKey.needsPasscode() && contentKey.isOpen()) {
             // The passcode came while the engine read its storage, before this listened: what it read is read again.
             events.execute(this::onContentOpened);
@@ -493,9 +496,12 @@ final class XmppBackend implements GatewayBackend {
         scheduleSync();
         events.execute(() -> {
             try {
-                int moved = ContentMigration.run(engine.databaseBackend.getWritableDatabase(), contentKey, DataVault.columns(context));
+                ContentColumns columns = DataVault.columns(context);
+                int moved = ContentMigration.run(engine.databaseBackend.getWritableDatabase(), contentKey, columns,
+                        ContentMigration.ENGINE_MESSAGES);
+                moved += ContentMigration.run(ids.getWritableDatabase(), contentKey, columns, ContentMigration.APP);
                 if (moved > 0) {
-                    FileLog.d("cogram: " + moved + " messages' text encrypted");
+                    FileLog.d("cogram: " + moved + " texts encrypted");
                 }
             } catch (RuntimeException e) {
                 FileLog.e(e);

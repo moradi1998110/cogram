@@ -69,6 +69,7 @@ public final class DataVault {
         // Messages' text is read whether plain or encoded with the content key, and written encoded once a passcode wraps it.
         ColumnCodec.set(columns(context));
         updateContentWriting(context);
+        listenForContentKey();
         DataKey key = DataKey.of(context);
         if (!key.isInUse()) {
             EncryptedOpenHelper.setKeys(name -> null);
@@ -94,6 +95,14 @@ public final class DataVault {
         return true;
     }
 
+    /** Once the passcode opens or wraps the content key, Telegram's databases move onto it; first of all who listen. */
+    private static synchronized void listenForContentKey() {
+        if (!cacheListening) {
+            cacheListening = true;
+            ContentKey.addOpenListener(org.telegram.messenger.MessagesStorage::reopenForContentKey);
+        }
+    }
+
     static synchronized ContentColumns columns(Context context) {
         if (columns == null) {
             columns = new ContentColumns(ContentKey.of(context));
@@ -109,21 +118,88 @@ public final class DataVault {
         columns(context).setWriting(ContentKey.of(context).needsPasscode());
     }
 
-    /**
-     * The key of Telegram's database for the account, or null while the data is kept plain. Its name is no database's of
-     * the app's own, so neither is the key.
-     */
-    public static byte[] cacheKey(int account) {
-        DataKey key = ready;
-        return key == null ? null : key.derive("telegram-cache4-" + account);
+    // Telegram's database of an account, as it is kept: plain, with the app's key, with the content key, and the empty
+    // one it uses while the content key is shut.
+    static final String CACHE_PLAIN = "cache4.db";
+    static final String CACHE_DATA = "cache4.db-encrypted";
+    static final String CACHE_CONTENT = "cache4.db-content";
+    static final String CACHE_LOCKED = "cache4.db-locked";
+    private static boolean cacheListening;
+
+    /** Which of Telegram's databases an account opens, with its key, and whether another was deleted for it. */
+    public static final class CacheChoice {
+        public final String name;
+        public final byte[] key;
+        /** Another was deleted, so Telegram fills this one again from the engine, as after a reset. */
+        public final boolean refill;
+
+        CacheChoice(String name, byte[] key, boolean refill) {
+            this.name = name;
+            this.key = key;
+            this.refill = refill;
+        }
     }
 
-    /** Deletes Telegram's plain database in the folder, and answers whether there was one. */
-    public static boolean deletePlainCache(File folder) {
-        File plain = new File(folder, "cache4.db");
-        boolean existed = plain.exists();
+    /**
+     * The database Telegram opens for the account, or null while the data is kept plain. With a content key it is the
+     * one that key opens; while a passcode keeps that key shut, an empty one under a key that lives only until the app
+     * stops, so that nothing Telegram shows is readable before the passcode, and the one it opens after is kept as it
+     * was. Without a content key it is the one the app's key opens. The ones no longer used are deleted.
+     */
+    public static CacheChoice cacheChoice(int account, File folder) {
+        DataKey data = ready;
+        if (data == null) {
+            return null;
+        }
+        String name = cacheName();
+        byte[] key = null;
+        if (CACHE_CONTENT.equals(name)) {
+            key = ContentKey.of(org.telegram.messenger.ApplicationLoader.applicationContext).derive("telegram-cache4-" + account);
+            if (key == null) {
+                // Shut since it was asked.
+                name = CACHE_LOCKED;
+            }
+        } else if (CACHE_DATA.equals(name)) {
+            key = data.derive("telegram-cache4-" + account);
+        }
+        if (CACHE_LOCKED.equals(name)) {
+            key = new byte[32];
+            new java.security.SecureRandom().nextBytes(key);
+            // What an earlier start left of it cannot be opened again.
+            deleteCache(folder, CACHE_LOCKED);
+            return new CacheChoice(name, key, false);
+        }
+        if (key == null) {
+            return null;
+        }
+        boolean refill = false;
+        for (String other : new String[]{CACHE_PLAIN, CACHE_DATA, CACHE_CONTENT, CACHE_LOCKED}) {
+            if (!other.equals(name) && deleteCache(folder, other) && !CACHE_LOCKED.equals(other)) {
+                refill = true;
+            }
+        }
+        return new CacheChoice(name, key, refill);
+    }
+
+    /** The name of the database Telegram should have open now, as {@link #cacheChoice} would choose it. */
+    public static String cacheName() {
+        ContentKey content = ContentKey.of(org.telegram.messenger.ApplicationLoader.applicationContext);
+        if (!content.exists()) {
+            return CACHE_DATA;
+        }
+        if (content.isOpen() || !content.needsPasscode() && content.openWithoutPasscode()) {
+            return CACHE_CONTENT;
+        }
+        // Shut, or a keystore that did not open it: the one it opens is kept for when it does.
+        return CACHE_LOCKED;
+    }
+
+    /** Deletes one of Telegram's databases in the folder, and answers whether it was there. */
+    private static boolean deleteCache(File folder, String name) {
+        File main = new File(folder, name);
+        boolean existed = main.exists();
         for (String suffix : new String[]{"", "-wal", "-shm", "-journal"}) {
-            File file = new File(plain.getPath() + suffix);
+            File file = new File(main.getPath() + suffix);
             if (file.exists() && !file.delete()) {
                 Log.e(TAG, "not deleted: " + file.getName());
             }
@@ -142,9 +218,15 @@ public final class DataVault {
             }
             text.append(name).append(' ').append(encrypted ? (plain ? "encrypted, plain copy left" : "encrypted") : plain ? "plain" : "none");
         }
-        boolean plain = new File(context.getFilesDir(), "cache4.db").exists();
-        boolean encrypted = new File(context.getFilesDir(), "cache4.db-encrypted").exists();
+        boolean plain = new File(context.getFilesDir(), CACHE_PLAIN).exists();
+        boolean encrypted = new File(context.getFilesDir(), CACHE_DATA).exists();
         text.append(", cache4.db ").append(encrypted ? (plain ? "encrypted, plain copy left" : "encrypted") : plain ? "plain" : "none");
+        if (new File(context.getFilesDir(), CACHE_CONTENT).exists()) {
+            text.append(", on the content key");
+        }
+        if (new File(context.getFilesDir(), CACHE_LOCKED).exists()) {
+            text.append(", empty one while locked");
+        }
         text.append(", content key ").append(ContentKey.of(context).describe());
         return text.toString();
     }
