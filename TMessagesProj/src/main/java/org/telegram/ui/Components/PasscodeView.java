@@ -1420,6 +1420,7 @@ public class PasscodeView extends FrameLayout implements NotificationCenter.Noti
                     final javax.crypto.Cipher keyCipher = opensKey ? contentKey.biometricCipher() : null;
                     if (opensKey && keyCipher == null) {
                         // Fingerprints changed, or the copy is gone: the passcode only.
+                        org.telegram.cogram.LockLog.event("fingerprint not offered: its copy of the key does not open (fingerprints changed?)");
                         showPin(true);
                         return;
                     }
@@ -1436,9 +1437,11 @@ public class PasscodeView extends FrameLayout implements NotificationCenter.Noti
                             if (opensKey) {
                                 BiometricPrompt.CryptoObject crypto = result.getCryptoObject();
                                 if (crypto == null || !contentKey.unlockWithBiometric(crypto.getCipher())) {
+                                    org.telegram.cogram.LockLog.problem("the fingerprint was right but did not open the content key");
                                     showPin(true);
                                     return;
                                 }
+                                org.telegram.cogram.LockLog.event("unlocking with the fingerprint");
                             }
                             processDone(true);
                         }

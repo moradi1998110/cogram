@@ -61,6 +61,8 @@ public final class StrongLock {
     // Whether the phone was plugged into a computer as the app was last unlocked: unlocking while plugged in is
     // allowed, and only a new connection locks again.
     private static volatile boolean usbAtUnlock;
+    // The USB state last seen, so that the log tells only changes.
+    private static volatile Boolean lastUsb;
     private static boolean listening;
 
     private StrongLock() {
@@ -109,7 +111,7 @@ public final class StrongLock {
                 int now = (int) (android.os.SystemClock.elapsedRealtime() / 1000);
                 if (SharedConfig.lastPauseTime != 0 && SharedConfig.autoLockIn != 0
                         && SharedConfig.lastPauseTime + SharedConfig.autoLockIn <= now) {
-                    lockNow();
+                    lockNow("auto-lock time ran out (alarm)");
                 }
             }
         };
@@ -162,7 +164,7 @@ public final class StrongLock {
     /** The screen turned off. */
     public static void onScreenOff() {
         if (!DataVault.isLocked() && isLockOnScreenOff()) {
-            lockNow();
+            lockNow("screen off");
         }
     }
 
@@ -180,7 +182,12 @@ public final class StrongLock {
     /** The app was unlocked: plugged into a computer then, it stays open until a new connection. */
     public static void onUnlocked() {
         usbAtUnlock = usbConnectedNow();
-        Log.i(TAG, "unlocked, plugged into a computer: " + usbAtUnlock);
+        ContentKey key = ContentKey.of(context());
+        LockLog.event("unlocked; content key " + (key.isOpen() ? "open" : "shut") + ", plugged into a computer: "
+                + usbAtUnlock);
+        if (key.needsPasscode() && !key.isOpen()) {
+            LockLog.problem("the app opened while the content key stayed shut");
+        }
     }
 
     /** Called as the app comes to the screen: a connection whose broadcast was missed locks it all the same. */
@@ -193,16 +200,21 @@ public final class StrongLock {
      * Already locked, nothing changes (lockNow).
      */
     private static void onUsbState(boolean connected, String from) {
-        Log.i(TAG, "USB " + (connected ? "connected" : "not connected") + " (" + from + "), at unlock: " + usbAtUnlock);
+        Boolean before = lastUsb;
+        lastUsb = connected;
+        if (before == null || before != connected) {
+            LockLog.event("USB " + (connected ? "plugged into a computer" : "not plugged into a computer") + " (seen by "
+                    + from + ")");
+        }
         if (!connected) {
             usbAtUnlock = false;
         } else if (!usbAtUnlock && !SharedConfig.appLocked) {
-            lockNow();
+            lockNow("plugged into a computer (seen by " + from + ")");
         }
     }
 
-    /** Locks the app now, as its auto-lock would, when a passcode is set. */
-    public static void lockNow() {
+    /** Locks the app now, as its auto-lock would, when a passcode is set; the reason goes to the lock's log. */
+    public static void lockNow(String reason) {
         if (DataVault.isLocked()) {
             return;
         }
@@ -210,6 +222,7 @@ public final class StrongLock {
             if (SharedConfig.passcodeHash.length() == 0) {
                 return;
             }
+            LockLog.event("locking: " + reason + (SharedConfig.appLocked ? ", already locked" : ""));
             if (SharedConfig.appLocked) {
                 // Locked already; the key leaves memory if it is still there (it returns at once otherwise).
                 onAppLocked();
@@ -244,16 +257,22 @@ public final class StrongLock {
         if (!key.needsPasscode() || !key.isOpen()) {
             return;
         }
+        LockLog.event("lock screen shown, putting text away");
         WORKER.execute(() -> {
             // What holds text read with the key puts it away first, while the key can still encrypt it.
             for (Runnable listener : LOCKING) {
                 try {
                     listener.run();
                 } catch (RuntimeException e) {
-                    Log.e(TAG, "a locking listener failed: " + e.getClass().getSimpleName());
+                    LockLog.problem("putting text away as the app locked failed: " + e.getClass().getSimpleName());
                 }
             }
             key.lock();
+            if (key.isOpen()) {
+                LockLog.problem("the content key is still in memory after locking");
+            } else {
+                LockLog.event("locked: the content key left memory");
+            }
             LockedNotice.startCounting();
             // Its databases are opened again as the key now asks: the empty one, until the passcode.
             MessagesStorage.reopenForContentKey();
@@ -311,11 +330,78 @@ public final class StrongLock {
         preferences().edit().putInt(ERASE_AFTER, tries).apply();
     }
 
+    /**
+     * For the app's report: whether the strict lock is on, its settings, what a check of the stored keys finds now,
+     * and the lock's log. Names no code and no key.
+     */
+    static void describe(Context context, StringBuilder report) {
+        ContentKey key = ContentKey.of(context);
+        boolean on = key.needsPasscode();
+        report.append("Strict lock: ").append(on ? "on (the passcode wraps the content key)" : "off (no Phogram passcode)")
+                .append('\n');
+        SharedPreferences preferences = preferences();
+        String duress = preferences.getString(DURESS_HASH, null);
+        int erase = eraseAfter();
+        report.append("Settings: lock on screen off ").append(preferences.getBoolean(SCREEN_OFF, false) ? "on" : "off")
+                .append(", erase after ").append(erase == 0 ? "never" : erase + " wrong passcodes")
+                .append(", duress code ").append(duress == null ? "none" : "set")
+                .append(", fingerprint copy of the key ").append(key.hasBiometric() ? "kept" : "none")
+                .append('\n');
+        java.util.List<String> problems = new java.util.ArrayList<>();
+        if (on && key.describe().contains("keystore only")) {
+            problems.add("a copy of the content key is kept without the passcode");
+        }
+        if (on && !key.describe().contains(", pair")) {
+            problems.add("no key pair: what comes while locked cannot be sealed");
+        }
+        if (duress != null && !duress.startsWith(DURESS_FORMAT)) {
+            problems.add("the duress code is kept in an earlier form");
+        } else if (duress != null && !hasDuressKey()) {
+            problems.add("the duress code's keystore key is missing, so the code would not be recognised");
+        }
+        if (!on && (duress != null || erase > 0)) {
+            problems.add("erase settings are kept without a passcode");
+        }
+        report.append("Checks now: ").append(problems.isEmpty() ? "ok" : LockLog.PROBLEM + android.text.TextUtils.join("; ", problems))
+                .append('\n');
+        java.util.List<String> lines = LockLog.read(context);
+        if (lines == null) {
+            report.append("Log: not readable without the data key\n");
+            return;
+        }
+        int logged = 0;
+        for (String line : lines) {
+            if (line.contains(LockLog.PROBLEM)) {
+                logged++;
+            }
+        }
+        report.append("Problems in the log: ").append(logged).append(" of ").append(lines.size()).append(" lines\n");
+        report.append("\n== Strict lock log (oldest first) ==\n");
+        if (lines.isEmpty()) {
+            report.append("empty\n");
+        }
+        for (String line : lines) {
+            report.append(line).append('\n');
+        }
+    }
+
+    private static boolean hasDuressKey() {
+        try {
+            java.security.KeyStore store = java.security.KeyStore.getInstance("AndroidKeyStore");
+            store.load(null);
+            return store.containsAlias(DURESS_ALIAS);
+        } catch (java.security.GeneralSecurityException | java.io.IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
     /** Called with each wrong passcode; erases everything once there were as many as chosen. */
     public static void onWrongPasscode(int tries) {
         int limit = eraseAfter();
+        LockLog.event("wrong passcode, try " + tries + (limit > 0 ? " of " + limit : ""));
         if (limit > 0 && tries >= limit) {
             Log.w(TAG, "erasing after " + tries + " wrong passcodes");
+            LockLog.event("erasing after " + tries + " wrong passcodes");
             erase();
         }
     }
@@ -346,7 +432,7 @@ public final class StrongLock {
             makeDuressKey();
             hash = duressHash(code, salt);
         } catch (java.security.GeneralSecurityException | java.io.IOException | RuntimeException e) {
-            Log.e(TAG, "no duress code: " + e.getClass().getSimpleName());
+            LockLog.problem("the duress code was not kept: " + e.getClass().getSimpleName());
             return false;
         }
         preferences().edit()
@@ -421,6 +507,7 @@ public final class StrongLock {
      */
     public static boolean checkDuress(String passcode) {
         if (matchesDuress(passcode)) {
+            LockLog.event("duress code entered: erasing");
             erase();
             return true;
         }
@@ -437,6 +524,7 @@ public final class StrongLock {
         }
         if (!hash.startsWith(DURESS_FORMAT)) {
             // Kept in an earlier form, which a copy of the settings could test: it goes, and is to be set again.
+            LockLog.event("a duress code of an earlier form was removed; it is to be set again");
             removeDuressCode();
             return false;
         }
@@ -449,7 +537,7 @@ public final class StrongLock {
                     duressHash(passcode, saltBytes).getBytes(java.nio.charset.StandardCharsets.US_ASCII));
         } catch (java.security.GeneralSecurityException | java.io.IOException | RuntimeException e) {
             // The keystore lost its key, or the phone is locked: no code is taken for the duress code.
-            Log.w(TAG, "the duress code was not checked: " + e.getClass().getSimpleName());
+            LockLog.problem("the duress code was not checked: " + e.getClass().getSimpleName());
             return false;
         }
     }

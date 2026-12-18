@@ -64,6 +64,7 @@ import eu.siacs.conversations.crypto.axolotl.XmppAxolotlSession;
 import eu.siacs.conversations.entities.Account;
 import eu.siacs.conversations.entities.Contact;
 import eu.siacs.conversations.entities.Conversation;
+import eu.siacs.conversations.persistance.ColumnCodec;
 import eu.siacs.conversations.entities.Message;
 import eu.siacs.conversations.entities.MucOptions;
 import eu.siacs.conversations.entities.RtpSessionStatus;
@@ -507,6 +508,8 @@ final class XmppBackend implements GatewayBackend {
         java.util.concurrent.Future<?> done;
         done = events.submit(() -> {
             int closed = 0;
+            int outgoing = 0;
+            int plain = 0;
             for (Conversation conversation : engine.getConversations()) {
                 ArrayList<Message> messages = new ArrayList<>();
                 conversation.populateWithMessages(messages);
@@ -514,10 +517,26 @@ final class XmppBackend implements GatewayBackend {
                     if (message.encodeLoaded()) {
                         closed++;
                     }
+                    String body = message.getBody();
+                    if (body != null && !body.isEmpty() && !ColumnCodec.isEncoded(body)) {
+                        int status = message.getStatus();
+                        if (status == Message.STATUS_UNSEND || status == Message.STATUS_WAITING
+                                || status == Message.STATUS_OFFERED) {
+                            outgoing++;
+                        } else {
+                            plain++;
+                        }
+                    }
                 }
             }
-            if (BuildVars.LOGS_ENABLED) {
-                FileLog.d("cogram: locking, " + closed + " messages kept encrypted in memory");
+            int kept = ContentColumns.plainKept.getAndSet(0);
+            if (kept > 0) {
+                LockLog.problem(kept + " values were stored unencrypted: the content key could neither encrypt nor seal");
+            }
+            // The check: what is not on its way out must now be encrypted.
+            LockLog.event("engine: " + closed + " messages encrypted in memory, " + outgoing + " still being sent kept");
+            if (plain > 0) {
+                LockLog.problem("engine: " + plain + " messages stayed readable in memory after locking");
             }
         });
         synchronized (this) {
@@ -528,7 +547,7 @@ final class XmppBackend implements GatewayBackend {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
-            FileLog.e("cogram: messages not all kept encrypted as the app locked: " + e.getClass().getSimpleName());
+            LockLog.problem("engine: messages not all encrypted as the app locked: " + e.getClass().getSimpleName());
         }
     }
 
@@ -591,6 +610,21 @@ final class XmppBackend implements GatewayBackend {
             locking = false;
             ready = new ArrayList<>(waiting);
             waiting.clear();
+        }
+        int unreadable = 0;
+        for (Conversation conversation : engine.getConversations()) {
+            ArrayList<Message> messages = new ArrayList<>();
+            conversation.populateWithMessages(messages);
+            for (Message message : messages) {
+                if (ColumnCodec.isEncoded(message.getBody())) {
+                    unreadable++;
+                }
+            }
+        }
+        // The check: once the key is open, every message reads.
+        LockLog.event("engine: " + opened + " messages read again, " + ready.size() + " waiting requests go on");
+        if (unreadable > 0) {
+            LockLog.problem("engine: " + unreadable + " messages do not read after unlocking");
         }
         if (BuildVars.LOGS_ENABLED) {
             FileLog.d("cogram: content opened, " + opened + " messages read again, " + ready.size() + " requests go on");

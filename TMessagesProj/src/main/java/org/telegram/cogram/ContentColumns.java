@@ -47,6 +47,9 @@ final class ContentColumns implements ColumnCodec.Codec {
     }
 
     @Override
+    /** How many values were kept unencrypted since the app started, for the lock's log; see encode. */
+    static final java.util.concurrent.atomic.AtomicInteger plainKept = new java.util.concurrent.atomic.AtomicInteger();
+
     public String encode(String column, String row, String value) {
         // A message read while the key was shut keeps its stored value, which is written back as it is.
         // Empty text stays empty: the app's queries tell rows apart by it.
@@ -62,6 +65,7 @@ final class ContentColumns implements ColumnCodec.Codec {
             // Only with a damaged key pair. Losing a message would be worse than keeping it under the data key
             // alone; the migration encrypts it once the key opens again.
             Log.e(TAG, "a value was kept unencrypted: the content key could neither encrypt nor seal");
+            plainKept.incrementAndGet();
             return value;
         }
         return encoded;
