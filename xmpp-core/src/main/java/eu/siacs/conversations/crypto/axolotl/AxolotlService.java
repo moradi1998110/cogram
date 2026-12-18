@@ -407,6 +407,21 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
         publishDeviceIdsAndRefineAccessModel(deviceIds);
     }
 
+    /**
+     * Phogram: takes one of our other devices off our published device list, so no new message is encrypted for it.
+     * A device still running adds itself back the next time it connects; the app asks it to sign out first.
+     */
+    public void removeOwnDevice(final int deviceId) {
+        if (pepBroken || deviceId == getOwnDeviceId()) {
+            return;
+        }
+        final Set<Integer> current = getOwnDeviceIds();
+        final Set<Integer> deviceIds = current == null ? new HashSet<>() : new HashSet<>(current);
+        if (deviceIds.remove(deviceId)) {
+            publishOwnDeviceId(deviceIds);
+        }
+    }
+
     public void distrustFingerprint(final String fingerprint) {
         final String fp = fingerprint.replaceAll("\\s", "");
         final FingerprintStatus fingerprintStatus = axolotlStore.getFingerprintStatus(fp);

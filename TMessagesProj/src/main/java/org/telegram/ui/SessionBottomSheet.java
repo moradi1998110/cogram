@@ -24,6 +24,8 @@ import androidx.core.graphics.ColorUtils;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.LocaleController;
+import org.telegram.cogram.CogramGateway;
+import org.telegram.cogram.DeviceKeysActivity;
 import org.telegram.messenger.R;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLRPC;
@@ -85,6 +87,9 @@ public class SessionBottomSheet extends BottomSheet {
         String timeText;
         if ((session.flags & 1) != 0) {
             timeText = LocaleController.getString(R.string.Online);
+        } else if (CogramGateway.ENABLED && session.date_active == 0) {
+            // Phogram knows when another app was last active only while it is connected.
+            timeText = LocaleController.getString(R.string.PhogramDeviceActiveUnknown);
         } else {
             timeText = LocaleController.formatDateTime(session.date_active, true);
         }
@@ -184,6 +189,10 @@ public class SessionBottomSheet extends BottomSheet {
             prevItem = locationItemView;
         }
 
+        if (CogramGateway.ENABLED) {
+            prevItem = addPhogramItems(context, linearLayout, prevItem, isCurrentSession);
+        }
+
         if (secretChatsEnabled(session)) {
             ItemView acceptSecretChats = new ItemView(context, true);
             acceptSecretChats.valueText.setText(LocaleController.getString(R.string.AcceptSecretChats));
@@ -233,7 +242,7 @@ public class SessionBottomSheet extends BottomSheet {
             linearLayout.addView(acceptCalls);
         }
 
-        if (!isCurrentSession) {
+        if (!isCurrentSession && (!CogramGateway.ENABLED || DeviceKeysActivity.canEnd(session))) {
             TextView buttonTextView = new TextView(context);
             buttonTextView.setPadding(dp(34), 0, dp(34), 0);
             buttonTextView.setGravity(Gravity.CENTER);
@@ -252,7 +261,8 @@ public class SessionBottomSheet extends BottomSheet {
                     AlertDialog.Builder builder = new AlertDialog.Builder(parentFragment.getParentActivity());
                     final boolean[] param = new boolean[1];
                     String buttonText;
-                    builder.setMessage(LocaleController.getString(R.string.TerminateSessionText));
+                    String endText = CogramGateway.ENABLED ? DeviceKeysActivity.endText(session) : null;
+                    builder.setMessage(endText != null ? endText : LocaleController.getString(R.string.TerminateSessionText));
                     builder.setTitle(LocaleController.getString(R.string.AreYouSureSessionTitle));
                     buttonText = LocaleController.getString(R.string.Terminate);
 
@@ -277,11 +287,62 @@ public class SessionBottomSheet extends BottomSheet {
     }
 
     private boolean acceptCallsEnabled(TLRPC.TL_authorization session) {
-        return session.api_id != 22;
+        // Phogram has no setting per device for these.
+        return !CogramGateway.ENABLED && session.api_id != 22;
     }
 
     private boolean secretChatsEnabled(TLRPC.TL_authorization session) {
-        return session.api_id != 2040 && session.api_id != 2496;
+        return !CogramGateway.ENABLED && session.api_id != 2040 && session.api_id != 2496;
+    }
+
+    /**
+     * Phogram: the device's encryption key, which opens what can be done with it, and for this device its code, which
+     * another device scans to verify it. Returns the last item added.
+     */
+    private ItemView addPhogramItems(Context context, LinearLayout linearLayout, ItemView prevItem, boolean isCurrentSession) {
+        Runnable reload = () -> {
+            if (parentFragment instanceof SessionsActivity) {
+                ((SessionsActivity) parentFragment).loadSessions(true);
+            }
+        };
+        String key = DeviceKeysActivity.keyText(session);
+        if (key != null) {
+            ItemView keyItemView = new ItemView(context, false);
+            keyItemView.valueText.setText(key);
+            keyItemView.descriptionText.setText(DeviceKeysActivity.keyState(session));
+            keyItemView.iconView.setImageDrawable(grayIcon(context, R.drawable.msg_secret));
+            if (!isCurrentSession) {
+                keyItemView.setBackground(Theme.createSelectorDrawable(Theme.getColor(Theme.key_listSelector), 2));
+                keyItemView.setOnClickListener(v -> {
+                    dismiss();
+                    DeviceKeysActivity.showKeyOptions(parentFragment, session, reload);
+                });
+            }
+            linearLayout.addView(keyItemView);
+            prevItem.needDivider = true;
+            prevItem = keyItemView;
+        }
+        if (isCurrentSession) {
+            ItemView codeItemView = new ItemView(context, false);
+            codeItemView.valueText.setText(LocaleController.getString(R.string.PhogramShowMyCode));
+            codeItemView.descriptionText.setText(LocaleController.getString(R.string.PhogramShowMyCodeInfo));
+            codeItemView.iconView.setImageDrawable(grayIcon(context, R.drawable.msg_qrcode));
+            codeItemView.setBackground(Theme.createSelectorDrawable(Theme.getColor(Theme.key_listSelector), 2));
+            codeItemView.setOnClickListener(v -> {
+                dismiss();
+                DeviceKeysActivity.showOwnCode(parentFragment);
+            });
+            linearLayout.addView(codeItemView);
+            prevItem.needDivider = true;
+            prevItem = codeItemView;
+        }
+        return prevItem;
+    }
+
+    private static Drawable grayIcon(Context context, int resId) {
+        Drawable drawable = ContextCompat.getDrawable(context, resId).mutate();
+        drawable.setColorFilter(new PorterDuffColorFilter(Theme.getColor(Theme.key_windowBackgroundWhiteGrayIcon), PorterDuff.Mode.SRC_IN));
+        return drawable;
     }
 
     private void uploadSessionSettings() {

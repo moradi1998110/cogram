@@ -1567,7 +1567,7 @@
     <string name="PhogramNoDevicesYet">لا توجد أجهزة معروفة بعد. ستظهر بعد أول رسالة مشفّرة.</string>
     <string name="PhogramScanCode">مسح رمز</string>
     <string name="PhogramShowMyCode">عرض رمزي</string>
-    <string name="PhogramShowMyCodeInfo">امسح هذا الرمز بالهاتف الآخر، من صفحة «التحقق من الأجهزة».</string>
+    <string name="PhogramShowMyCodeInfo">امسح هذا الرمز بالهاتف الآخر: من صفحة «الأجهزة» فيه إن كان هاتفك، أو من «التحقق من الأجهزة» في ملفك الشخصي إن كان لجهة اتصال.</string>
     <string name="PhogramThisDevice">هذا الجهاز</string>
     <string name="PhogramDeviceVerified">تم التحقق منه</string>
     <string name="PhogramDeviceNotVerified">لم يُتحقق منه</string>
@@ -1594,6 +1594,14 @@
     <string name="PhogramDataLockedEraseText">سيحذف هذا كل رسائل فوكرام وملفاته وإعداداته من هذا الهاتف. لا يمكن استعادتها، ولا تنزيل رسائلك المشفرة من جديد. وستحتاج إلى تسجيل الدخول مرة أخرى.</string>
     <string name="PhogramDataLockedEraseConfirm">مسح كل شيء</string>
     <string name="PhogramDataLockedEraseFailed">تعذر مسح البيانات. يمكنك مسحها من إعدادات فوكرام في الهاتف.</string>
+    <string name="PhogramDeviceOtherApp">تطبيق آخر</string>
+    <string name="PhogramDeviceActiveUnknown">آخر نشاط: غير معروف</string>
+    <string name="PhogramDeviceKeyState">مفتاح التشفير · %1$s</string>
+    <string name="PhogramDeviceEndPhogram">سيُسجَّل خروج هذا الجهاز الآن، أو عند اتصاله التالي. ولن تُشفَّر له الرسائل الجديدة من الآن.</string>
+    <string name="PhogramDeviceEndOther">هذا التطبيق ليس فوكرام، فلا يمكن تسجيل خروجه من هنا. لن تُشفَّر له الرسائل الجديدة من الآن، ولتسجيل خروجه غيّر كلمة مرور حسابك.</string>
+    <string name="PhogramDevicesEndAllHelp">تُسجِّل أجهزة فوكرام خروجها. أما التطبيقات الأخرى فلا تصلها الرسائل الجديدة، لكنها تبقى مسجّلة حتى تغيّر كلمة المرور.</string>
+    <string name="PhogramDevicesListInfo">اضغط على جهاز لترى مفتاح تشفيره وتتحقق منه. لا تظهر المواقع ولا عناوين IP، فلا يعرفها إلا الخادم.</string>
+    <string name="PhogramDevicesScanInfo">امسح الرمز الظاهر على جهازك الآخر، من صفحة «الأجهزة» فيه، لتتحقق أنه جهازك.</string>
     <string name="PhogramForeignFile">ملف على خادم آخر. لم يُنزَّل كي لا يعرف ذلك الخادم عنوان جهازك.</string>
     <string name="PhogramEncryptionGoneTitle">اختفت مفاتيح التشفير</string>
     <string name="PhogramEncryptionGoneText">كان **%1$s** يستخدم التشفير، لكن مفاتيحه غير موجودة الآن. قد يحدث هذا إذا غيّر تطبيقه، أو إذا كان أحد يحاول قراءة رسائلك. لم تُرسل رسالتك.\n\nلا ترسل دون تشفير إلا إذا كنت متأكداً، ثم اضغط على الرسالة الفاشلة لإرسالها مجدداً.</string>

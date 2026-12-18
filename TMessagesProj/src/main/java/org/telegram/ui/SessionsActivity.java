@@ -50,6 +50,8 @@ import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MediaDataController;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
+import org.telegram.cogram.CogramGateway;
+import org.telegram.cogram.DeviceKeysActivity;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.SvgHelper;
@@ -760,7 +762,8 @@ public class SessionsActivity extends BaseFragment implements NotificationCenter
         ttlRow = -1;
         ttlDivideRow = -1;
 
-        if (currentType == 0 && getMessagesController().qrLoginCamera) {
+        // In Phogram the camera verifies our other devices by their code, so it is always offered.
+        if (currentType == 0 && (getMessagesController().qrLoginCamera || CogramGateway.ENABLED)) {
             qrCodeRow = rowCount++;
             qrCodeDividerRow = rowCount++;
         }
@@ -901,7 +904,7 @@ public class SessionsActivity extends BaseFragment implements NotificationCenter
                     privacyCell.setFixedSize(0);
                     if (position == terminateAllSessionsDetailRow) {
                         if (currentType == 0) {
-                            privacyCell.setText(getString(R.string.ClearOtherSessionsHelp));
+                            privacyCell.setText(getString(CogramGateway.ENABLED ? R.string.PhogramDevicesEndAllHelp : R.string.ClearOtherSessionsHelp));
                         } else {
                             privacyCell.setText(getString(R.string.ClearOtherWebSessionsHelp));
                         }
@@ -910,7 +913,7 @@ public class SessionsActivity extends BaseFragment implements NotificationCenter
                             if (sessions.isEmpty()) {
                                 privacyCell.setText("");
                             } else {
-                                privacyCell.setText(getString(R.string.SessionsListInfo));
+                                privacyCell.setText(getString(CogramGateway.ENABLED ? R.string.PhogramDevicesListInfo : R.string.SessionsListInfo));
                             }
                         } else {
                             privacyCell.setText(getString(R.string.TerminateWebSessionInfo));
@@ -1113,7 +1116,7 @@ public class SessionsActivity extends BaseFragment implements NotificationCenter
                 spanned.setSpan(new URLSpanNoUnderline(getString(R.string.AuthAnotherWebClientUrl)), index1, index2 - 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
 
-            textView.setText(spanned);
+            textView.setText(CogramGateway.ENABLED ? getString(R.string.PhogramDevicesScanInfo) : spanned);
 
             buttonTextView = new TextView(context) {
                 @Override
@@ -1134,7 +1137,7 @@ public class SessionsActivity extends BaseFragment implements NotificationCenter
             buttonTextView.setTypeface(AndroidUtilities.bold());
 
             SpannableStringBuilder spannableStringBuilder = new SpannableStringBuilder();
-            spannableStringBuilder.append(".  ").append(getString(R.string.LinkDesktopDevice));
+            spannableStringBuilder.append(".  ").append(getString(CogramGateway.ENABLED ? R.string.PhogramScanCode : R.string.LinkDesktopDevice));
             spannableStringBuilder.setSpan(new ColoredImageSpan(ContextCompat.getDrawable(getContext(), R.drawable.msg_mini_qr)), 0, 1, 0);
             buttonTextView.setText(spannableStringBuilder);
 
@@ -1217,6 +1220,11 @@ public class SessionsActivity extends BaseFragment implements NotificationCenter
     }
 
     private void openCameraScanActivity() {
+        if (CogramGateway.ENABLED) {
+            // Our other devices' codes, which verify them; there is no desktop to sign in.
+            DeviceKeysActivity.scanOwnDevices(this, () -> loadSessions(true));
+            return;
+        }
         CameraScanActivity.showAsSheet(SessionsActivity.this, false, CameraScanActivity.TYPE_QR_LOGIN, new CameraScanActivity.CameraScanActivityDelegate() {
 
             private TLObject response = null;
