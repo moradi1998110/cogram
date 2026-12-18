@@ -52,7 +52,12 @@ public final class ContentColumnsCheck {
         expect("columns_symmetric_reads", TEXT.equals(columns.decode("body", "row-1", symmetric)), "not the same text");
         expect("columns_other_row_refused", symmetric.equals(columns.decode("body", "row-2", symmetric)), "read in another row");
         expect("columns_other_column_refused", symmetric.equals(columns.decode("reactions", "row-1", symmetric)), "read in another column");
-        String changed = symmetric.substring(0, symmetric.length() - 2) + (symmetric.endsWith("A") ? "B" : "A") + symmetric.charAt(symmetric.length() - 1);
+        // One bit of the ciphertext flipped. (Changing a Base64 letter near the end could leave the bytes as they were,
+        // when only its unused padding bits changed.)
+        int head = ContentColumns.PREFIX.length() + 1;
+        byte[] payload = android.util.Base64.decode(symmetric.substring(head), android.util.Base64.NO_WRAP);
+        payload[payload.length / 2] ^= 0x01;
+        String changed = symmetric.substring(0, head) + android.util.Base64.encodeToString(payload, android.util.Base64.NO_WRAP);
         expect("columns_changed_refused", changed.equals(columns.decode("body", "row-1", changed)), "changed text read");
 
         ContentKey shut = new ContentKey(directory, "columns-check");
