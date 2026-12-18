@@ -377,6 +377,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
     private FlagSecureReason flagSecureReason;
     private final LiteMode.BatteryReceiver batteryReceiver = new LiteMode.BatteryReceiver();
+    private boolean batteryReceiverRegistered;
     private WindowAnimatedInsetsProvider rootAnimatedInsetsListener;
 
     public static LaunchActivity instance;
@@ -405,8 +406,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         }
 
         if (org.telegram.cogram.DataVault.redirect(this)) {
-            // onDestroy takes it back.
-            registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            // Phogram: no battery receiver here. Its first, sticky call reads Telegram's settings, which are not
+            // readable while the data is locked, and would end the process with the screen that says so.
             super.onCreate(savedInstanceState);
             finish();
             return;
@@ -417,6 +418,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         AndroidUtilities.checkDisplaySize(this, getResources().getConfiguration());
         currentAccount = UserConfig.selectedAccount;
         registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        batteryReceiverRegistered = true;
         if (!UserConfig.getInstance(currentAccount).isClientActivated()) {
             Intent intent = getIntent();
             boolean isProxy = false;
@@ -1436,6 +1438,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             selectAnimatedEmojiDialog = null;
         }
         SharedConfig.appLocked = true;
+        // Phogram: the content key leaves memory and Telegram's database closes until the passcode.
+        org.telegram.cogram.StrongLock.onAppLocked();
         if (SecretMediaViewer.hasInstance() && SecretMediaViewer.getInstance().isVisible()) {
             SecretMediaViewer.getInstance().closePhoto(false, false);
         } else if (PhotoViewer.hasInstance() && PhotoViewer.getInstance().isVisible()) {
@@ -6963,7 +6967,10 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         GramWalletStorageAuth.onActivityDestroyed(this);
         isActive = false;
         activeInstanceCount--;
-        unregisterReceiver(batteryReceiver);
+        if (batteryReceiverRegistered) {
+            batteryReceiverRegistered = false;
+            unregisterReceiver(batteryReceiver);
+        }
 
         if (activeInstanceCount == 0) {
             onDestroyStaticResources();

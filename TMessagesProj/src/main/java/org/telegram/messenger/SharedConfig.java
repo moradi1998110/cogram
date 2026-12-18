@@ -720,6 +720,8 @@ public class SharedConfig {
 
     public static void increaseBadPasscodeTries() {
         badPasscodeTries++;
+        // Phogram: everything is erased after as many wrong passcodes as chosen, off unless chosen.
+        org.telegram.cogram.StrongLock.onWrongPasscode(badPasscodeTries);
         if (badPasscodeTries >= 3) {
             switch (badPasscodeTries) {
                 case 3:
@@ -843,8 +845,17 @@ public class SharedConfig {
         // Phogram: once the content key is wrapped by the passcode, the passcode is right exactly when it opens the key,
         // which also opens the key, with a single Argon2id.
         org.telegram.cogram.ContentKey contentKey = org.telegram.cogram.ContentKey.of(ApplicationLoader.applicationContext);
+        // Phogram: a duress code erases everything, and the app ends.
+        if (org.telegram.cogram.StrongLock.checkDuress(passcode)) {
+            return false;
+        }
         if (contentKey.needsPasscode()) {
-            return contentKey.unlock(passcode);
+            boolean opened = contentKey.unlock(passcode);
+            if (opened) {
+                // The fingerprint opens it too after this, if it is to unlock.
+                org.telegram.cogram.StrongLock.updateBiometric();
+            }
+            return opened;
         }
         // Otherwise the passcode is kept with Argon2id; an older hash is replaced the first time the passcode is right,
         // and the content key is then wrapped by it (a passcode set before this version, or a removal that stopped).
@@ -854,6 +865,9 @@ public class SharedConfig {
                 FileLog.e("cogram: the content key is not wrapped by the passcode yet");
             }
             org.telegram.cogram.DataVault.updateContentWriting(ApplicationLoader.applicationContext);
+            if (right) {
+                org.telegram.cogram.StrongLock.updateBiometric();
+            }
             return right;
         }
         boolean result = false;
@@ -892,12 +906,14 @@ public class SharedConfig {
             String hash = org.telegram.cogram.PasscodeHash.make(passcode, salt);
             // The content key is wrapped by the new passcode first: the settings never name a passcode it does not take.
             org.telegram.cogram.ContentKey contentKey = org.telegram.cogram.ContentKey.of(ApplicationLoader.applicationContext);
+            org.telegram.cogram.StrongLock.onNewPasscode(passcode);
             if (!contentKey.bind(passcode) && contentKey.needsPasscode() && !contentKey.unlock(passcode)) {
                 // An earlier passcode wraps it and it is shut, or the keystore failed: the passcode stays as it was.
                 FileLog.e("cogram: the content key was not wrapped by the new passcode");
                 return false;
             }
             org.telegram.cogram.DataVault.updateContentWriting(ApplicationLoader.applicationContext);
+            org.telegram.cogram.StrongLock.updateBiometric();
             passcodeSalt = salt;
             passcodeHash = hash;
             return true;

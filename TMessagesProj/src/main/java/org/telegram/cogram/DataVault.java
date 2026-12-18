@@ -120,10 +120,10 @@ public final class DataVault {
 
     // Telegram's database of an account, as it is kept: plain, with the app's key, with the content key, and the empty
     // one it uses while the content key is shut.
-    static final String CACHE_PLAIN = "cache4.db";
-    static final String CACHE_DATA = "cache4.db-encrypted";
-    static final String CACHE_CONTENT = "cache4.db-content";
-    static final String CACHE_LOCKED = "cache4.db-locked";
+    public static final String CACHE_PLAIN = "cache4.db";
+    public static final String CACHE_DATA = "cache4.db-encrypted";
+    public static final String CACHE_CONTENT = "cache4.db-content";
+    public static final String CACHE_LOCKED = "cache4.db-locked";
     private static boolean cacheListening;
 
     /** Which of Telegram's databases an account opens, with its key, and whether another was deleted for it. */
@@ -232,6 +232,11 @@ public final class DataVault {
     }
 
     /** Opens the screen that must come before the app's, if there is one; the caller then finishes. */
+    /** Whether the data did not open at this start, so nothing that reads it may run. */
+    public static boolean isLocked() {
+        return locked;
+    }
+
     public static boolean redirect(Activity activity) {
         if (locked) {
             activity.startActivity(new Intent(activity, DataLockedActivity.class));

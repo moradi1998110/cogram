@@ -2262,15 +2262,27 @@ public class MessagesStorage extends BaseController {
     }
 
     /**
-     * Phogram: each account's database that is not the one the content key now asks for, as the empty one used while
-     * the key was shut, is closed and the right one opened, as after a reset.
+     * Phogram: each account's database that is not the one the content key now asks for is closed and the right one
+     * opened, as after a reset: the real one after the passcode, the empty one as the app locks.
      */
     public static void reopenForContentKey() {
         for (MessagesStorage storage : Instance) {
             if (storage != null) {
                 storage.storageQueue.postRunnable(() -> {
-                    if (storage.cacheKey != null && storage.cacheFile != null
-                            && !storage.cacheFile.getName().equals(org.telegram.cogram.DataVault.cacheName())) {
+                    if (storage.cacheKey == null || storage.cacheFile == null) {
+                        return;
+                    }
+                    String wanted = org.telegram.cogram.DataVault.cacheName();
+                    if (storage.cacheFile.getName().equals(wanted)) {
+                        return;
+                    }
+                    if (org.telegram.cogram.DataVault.CACHE_LOCKED.equals(wanted)) {
+                        // The app locked: this one is closed, kept as it is, and the empty one opened until the passcode.
+                        storage.cleanupInternal(false);
+                        storage.reset();
+                        storage.openDatabase(1);
+                    } else {
+                        // The empty one goes with what it held, or one on another key that the content key replaces.
                         storage.fullReset();
                     }
                 });

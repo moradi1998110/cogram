@@ -168,6 +168,26 @@ final class DataKey {
         return new File(directory, name + "-" + copy);
     }
 
+    /** Deletes the key for good, with the keystore's keys: everything it encrypted cannot be read after. */
+    synchronized void destroy() {
+        if (key != null) {
+            Arrays.fill(key, (byte) 0);
+            key = null;
+        }
+        for (int copy = 0; copy < COPIES; copy++) {
+            if (file(copy).exists() && !file(copy).delete()) {
+                Log.w(TAG, "copy " + copy + " was not deleted");
+            }
+            try {
+                KeyStore store = KeyStore.getInstance(KEYSTORE);
+                store.load(null);
+                store.deleteEntry(alias(copy));
+            } catch (GeneralSecurityException | IOException | RuntimeException e) {
+                Log.w(TAG, "keystore key " + copy + " was not deleted: " + e.getClass().getSimpleName());
+            }
+        }
+    }
+
     String alias(int copy) {
         return name + "-" + copy;
     }

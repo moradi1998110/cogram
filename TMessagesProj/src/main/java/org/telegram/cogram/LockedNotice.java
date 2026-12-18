@@ -40,6 +40,11 @@ final class LockedNotice {
                 unread += conversation.unreadCount();
             }
         }
+        if (told == Integer.MAX_VALUE) {
+            // The first count after locking is the baseline.
+            told = unread;
+            return;
+        }
         if (unread <= told) {
             told = unread;
             return;
@@ -76,6 +81,11 @@ final class LockedNotice {
             // No permission to notify, or a channel the person turned off.
             FileLog.e(e);
         }
+    }
+
+    /** From now, only messages that come after this notify: the app just locked with the person there. */
+    static synchronized void startCounting() {
+        told = Integer.MAX_VALUE;
     }
 
     static synchronized void clear(Context context) {

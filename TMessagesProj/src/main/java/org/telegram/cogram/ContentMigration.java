@@ -65,18 +65,28 @@ final class ContentMigration {
     }
 
     private static int run(SQLiteDatabase db, ContentKey key, ContentColumns columns, Column target) {
+        // Text written plain before the passcode.
+        int moved = run(db, key, columns, target, "substr(" + target.column + ", 1, " + ContentColumns.PREFIX.length() + ") != ?",
+                ContentColumns.PREFIX, false);
+        // Text sealed while the key was shut, which reads a hundred times slower than encrypted with the open key.
+        moved += run(db, key, columns, target, "substr(" + target.column + ", 1, " + (ContentColumns.PREFIX.length() + 1) + ") = ?",
+                ContentColumns.PREFIX + ContentColumns.SEALED, true);
+        return moved;
+    }
+
+    private static int run(SQLiteDatabase db, ContentKey key, ContentColumns columns, Column target, String condition,
+                           String argument, boolean sealed) {
         StringBuilder select = new StringBuilder("SELECT rowid, ").append(target.column);
         for (String part : target.row) {
             select.append(", ").append(part);
         }
         select.append(" FROM ").append(target.table).append(" WHERE ").append(target.column).append(" IS NOT NULL AND ")
-                .append(target.column).append(" != '' AND substr(").append(target.column).append(", 1, ")
-                .append(ContentColumns.PREFIX.length()).append(") != ? LIMIT ").append(BATCH);
+                .append(target.column).append(" != '' AND ").append(condition).append(" LIMIT ").append(BATCH);
         String update = target.column + " = ? AND rowid = ?";
         int moved = 0;
         while (key.needsPasscode() && key.isOpen()) {
             ArrayList<String[]> batch = new ArrayList<>();
-            try (Cursor cursor = db.rawQuery(select.toString(), new String[]{ContentColumns.PREFIX})) {
+            try (Cursor cursor = db.rawQuery(select.toString(), new String[]{argument})) {
                 while (cursor.moveToNext()) {
                     StringBuilder row = new StringBuilder();
                     for (int part = 0; part < target.row.length; part++) {
@@ -95,7 +105,12 @@ final class ContentMigration {
             db.beginTransaction();
             try {
                 for (String[] found : batch) {
-                    String encoded = columns.encode(target.bound, found[2], found[1], false);
+                    String plain = sealed ? columns.decode(target.bound, found[2], found[1]) : found[1];
+                    if (sealed && plain.equals(found[1])) {
+                        // Not opened: changed, or bound to another row. It stays as it is, and is not tried again now.
+                        continue;
+                    }
+                    String encoded = columns.encode(target.bound, found[2], plain, false);
                     if (encoded == null) {
                         // The batch is undone with its transaction; what was moved before it stays.
                         Log.w(TAG, "stopped: the key did not encrypt");
@@ -111,7 +126,7 @@ final class ContentMigration {
                 db.endTransaction();
             }
             moved += changed;
-            if (changed == 0) {
+            if (changed == 0 || batch.size() < BATCH) {
                 // Rows the update could not take; trying again would only repeat them.
                 break;
             }

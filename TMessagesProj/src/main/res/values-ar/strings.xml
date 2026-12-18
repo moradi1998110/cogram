@@ -1665,5 +1665,22 @@
     <string name="PhogramBackgroundNotNow">ليس الآن</string>
     <string name="PhogramLockedChannel">الرسائل أثناء القفل</string>
     <string name="PhogramLockedText">لديك رسائل جديدة</string>
+    <string name="PhogramProtectionHeader">حماية فوكرام</string>
+    <string name="PhogramLockScreenOff">القفل عند إطفاء الشاشة</string>
+    <string name="PhogramEraseAfter">مسح كل البيانات</string>
+    <string name="PhogramEraseNever">أبدًا</string>
+    <string name="PhogramEraseAfterTries">بعد %1$d محاولات خاطئة</string>
+    <string name="PhogramEraseConfirm">ستُمسح كل بيانات فوكرام نهائيًا بعد %1$d محاولات خاطئة لرمز القفل، ولا يمكن استرجاعها.</string>
+    <string name="PhogramDuressCode">رمز الإكراه</string>
+    <string name="PhogramDuressOff">غير مفعّل</string>
+    <string name="PhogramDuressOn">مفعّل</string>
+    <string name="PhogramDuressAbout">رمز ثانٍ يختلف عن رمز القفل. إدخاله في شاشة القفل يمسح كل بيانات فوكرام فورًا، ويُفتح التطبيق بعدها كأنه جديد.</string>
+    <string name="PhogramDuressRepeat">أعد إدخاله</string>
+    <string name="PhogramDuressSet">حُفظ رمز الإكراه</string>
+    <string name="PhogramDuressRefused">لم يُحفظ: يجب أن يختلف عن رمز القفل وأن يكون من نوعه نفسه</string>
+    <string name="PhogramDuressMismatch">الرمزان غير متطابقين</string>
+    <string name="PhogramDuressChange">تغيير</string>
+    <string name="PhogramDuressRemove">إزالة</string>
+    <string name="PhogramProtectionInfo">عند قفل فوكرام يُمسح مفتاح المحتوى من الذاكرة، ويستمر استقبال الرسائل مشفّرة حتى تُدخل الرمز. ويُقفل فوكرام أيضًا عند توصيل الهاتف بحاسوب.</string>
     <string name="PhogramOtherCallActive">أنت في مكالمة أخرى، هاتفية أو في تطبيق آخر. أنهِها أولاً ثم اتصل مجدداً.</string>
 </resources>

@@ -54,6 +54,10 @@ final class ContentColumns implements ColumnCodec.Codec {
             return value;
         }
         String encoded = encode(column, row, value, !key.isOpen());
+        if (encoded == null) {
+            // The key shut as it was asked: sealed instead, which needs only its public half.
+            encoded = encode(column, row, value, true);
+        }
         // Losing a message would be worse than keeping it as it was; the next write tries again.
         return encoded != null ? encoded : value;
     }

@@ -12042,5 +12042,22 @@
     <string name="PhogramBackgroundNotNow">Not now</string>
     <string name="PhogramLockedChannel">Messages while locked</string>
     <string name="PhogramLockedText">You have new messages</string>
+    <string name="PhogramProtectionHeader">Phogram protection</string>
+    <string name="PhogramLockScreenOff">Lock when the screen turns off</string>
+    <string name="PhogramEraseAfter">Erase all data</string>
+    <string name="PhogramEraseNever">Never</string>
+    <string name="PhogramEraseAfterTries">After %1$d wrong passcodes</string>
+    <string name="PhogramEraseConfirm">All of Phogram\'s data will be erased for good after %1$d wrong passcodes. It cannot be recovered.</string>
+    <string name="PhogramDuressCode">Duress code</string>
+    <string name="PhogramDuressOff">Off</string>
+    <string name="PhogramDuressOn">On</string>
+    <string name="PhogramDuressAbout">A second code, other than your passcode. Entering it on the lock screen erases all of Phogram\'s data at once, and the app opens as new.</string>
+    <string name="PhogramDuressRepeat">Enter it again</string>
+    <string name="PhogramDuressSet">Duress code saved</string>
+    <string name="PhogramDuressRefused">Not saved: it must differ from your passcode and be of the same kind</string>
+    <string name="PhogramDuressMismatch">The codes do not match</string>
+    <string name="PhogramDuressChange">Change</string>
+    <string name="PhogramDuressRemove">Remove</string>
+    <string name="PhogramProtectionInfo">When Phogram locks, its content key leaves memory, and messages keep arriving encrypted until you enter your passcode. Phogram also locks when the phone is plugged into a computer.</string>
     <string name="PhogramOtherCallActive">You\'re in another call, on the phone or in another app. End it first, then call again.</string>
 </resources>

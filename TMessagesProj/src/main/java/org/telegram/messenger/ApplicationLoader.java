@@ -234,6 +234,10 @@ public class ApplicationLoader extends Conversations {
             filter.addAction(Intent.ACTION_SCREEN_OFF);
             final BroadcastReceiver mReceiver = new ScreenReceiver();
             applicationContext.registerReceiver(mReceiver, filter);
+            if (!org.telegram.cogram.DataVault.isLocked()) {
+                // Phogram: locks as the phone is plugged into a computer.
+                org.telegram.cogram.StrongLock.listen(applicationContext);
+            }
         } catch (Exception e) {
             e.printStackTrace();
         }

@@ -23,11 +23,20 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.security.UnrecoverableKeyException;
 import java.util.Arrays;
+import java.security.KeyFactory;
+import java.security.KeyPairGenerator;
+import java.security.PrivateKey;
+import java.security.PublicKey;
+import java.security.cert.Certificate;
+import java.security.spec.MGF1ParameterSpec;
+import java.security.spec.X509EncodedKeySpec;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.Mac;
 import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.OAEPParameterSpec;
+import javax.crypto.spec.PSource;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
@@ -189,6 +198,159 @@ public final class ContentKey {
         return true;
     }
 
+    // A further copy of the key, which only a strong fingerprint opens: wrapped to an RSA key of the keystore whose
+    // private half works once per fingerprint, and stops working for good when a fingerprint is added or removed.
+    // Wrapping needs only the public half, so it is made without asking for a fingerprint.
+    private static final String BIOMETRIC_CIPHER = "RSA/ECB/OAEPWithSHA-256AndMGF1Padding";
+    // SHA-1 for MGF1 is what keystores of every Android version take; the OAEP digest is SHA-256.
+    private static final OAEPParameterSpec BIOMETRIC_OAEP = new OAEPParameterSpec("SHA-256", "MGF1",
+            MGF1ParameterSpec.SHA1, PSource.PSpecified.DEFAULT);
+
+    File biometricFile() {
+        return new File(directory, name + "-biometric");
+    }
+
+    String biometricAlias() {
+        return name + "-biometric";
+    }
+
+    /** Whether a fingerprint can open the key. */
+    public boolean hasBiometric() {
+        return biometricFile().exists();
+    }
+
+    /** Lets a fingerprint open the key from now; the key must be open. Takes a moment the first time. */
+    public synchronized boolean enableBiometric() {
+        if (key == null) {
+            return false;
+        }
+        if (hasBiometric()) {
+            return true;
+        }
+        try {
+            KeyStore store = KeyStore.getInstance(KEYSTORE);
+            store.load(null);
+            store.deleteEntry(biometricAlias());
+            KeyGenParameterSpec.Builder spec = new KeyGenParameterSpec.Builder(biometricAlias(), KeyProperties.PURPOSE_DECRYPT)
+                    .setKeySize(2048)
+                    .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA1)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
+                    .setUserAuthenticationRequired(true)
+                    .setInvalidatedByBiometricEnrollment(true);
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                spec.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG);
+            } else {
+                spec.setUserAuthenticationValidityDurationSeconds(-1);
+            }
+            KeyPairGenerator generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, KEYSTORE);
+            generator.initialize(spec.build());
+            generator.generateKeyPair();
+            Certificate certificate = store.getCertificate(biometricAlias());
+            // The public half outside the keystore, which would ask for a fingerprint even to encrypt.
+            PublicKey publicKey = KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(certificate.getPublicKey().getEncoded()));
+            Cipher cipher = Cipher.getInstance(BIOMETRIC_CIPHER);
+            cipher.init(Cipher.ENCRYPT_MODE, publicKey, BIOMETRIC_OAEP);
+            byte[] wrapped = cipher.doFinal(key);
+            byte[] content = new byte[1 + wrapped.length];
+            content[0] = FORMAT;
+            System.arraycopy(wrapped, 0, content, 1, wrapped.length);
+            write(biometricFile(), content);
+            return true;
+        } catch (GeneralSecurityException | IOException | RuntimeException e) {
+            Log.e(TAG, "no fingerprint copy: " + e.getClass().getSimpleName());
+            disableBiometric();
+            return false;
+        }
+    }
+
+    /** Only the passcode opens the key from now. */
+    public synchronized void disableBiometric() {
+        delete(biometricFile());
+        deleteAlias(biometricAlias());
+    }
+
+    /**
+     * The cipher a fingerprint prompt unlocks, to give to {@link #unlockWithBiometric}; null where no fingerprint can
+     * open the key, as after a fingerprint was added or removed, which takes its copy away.
+     */
+    public synchronized Cipher biometricCipher() {
+        if (!hasBiometric()) {
+            return null;
+        }
+        try {
+            KeyStore store = KeyStore.getInstance(KEYSTORE);
+            store.load(null);
+            Key privateKey = store.getKey(biometricAlias(), null);
+            if (!(privateKey instanceof PrivateKey)) {
+                disableBiometric();
+                return null;
+            }
+            Cipher cipher = Cipher.getInstance(BIOMETRIC_CIPHER);
+            cipher.init(Cipher.DECRYPT_MODE, privateKey, BIOMETRIC_OAEP);
+            return cipher;
+        } catch (android.security.keystore.KeyPermanentlyInvalidatedException e) {
+            Log.w(TAG, "fingerprints changed: only the passcode opens the key now");
+            disableBiometric();
+            return null;
+        } catch (GeneralSecurityException | IOException | RuntimeException e) {
+            Log.e(TAG, "no fingerprint cipher: " + e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    /** Opens the key with the cipher a fingerprint just unlocked. */
+    public synchronized boolean unlockWithBiometric(Cipher cipher) {
+        if (cipher == null || !hasBiometric()) {
+            return false;
+        }
+        byte[] opened = null;
+        try {
+            byte[] stored = new AtomicFile(biometricFile()).readFully();
+            if (stored.length < 2 || stored[0] != FORMAT) {
+                return false;
+            }
+            opened = cipher.doFinal(stored, 1, stored.length - 1);
+            if (opened.length != KEY_BYTES || !take(opened)) {
+                return false;
+            }
+            opened = null;
+        } catch (GeneralSecurityException | IOException | RuntimeException e) {
+            Log.e(TAG, "not opened by the fingerprint: " + e.getClass().getSimpleName());
+            return false;
+        } finally {
+            wipe(opened);
+        }
+        notifyOpened();
+        return true;
+    }
+
+    /** Whether the passcode opens the key, without opening it or telling anyone. Takes a moment. */
+    public synchronized boolean verify(String passcode) {
+        byte[][] stored = readAll();
+        for (int copy = 0; copy < COPIES; copy++) {
+            if (stored[copy] == null || stored[copy][1] != MODE_PASSCODE) {
+                continue;
+            }
+            byte[] derived = null;
+            byte[] opened = null;
+            try {
+                derived = PasscodeHash.derive(passcode, Arrays.copyOfRange(stored[copy], 3, HEADER_BYTES));
+                opened = open(copy, stored[copy], derived);
+                if (opened != null) {
+                    return true;
+                }
+                // A damaged copy says nothing; the other one may.
+            } catch (RuntimeException | OutOfMemoryError e) {
+                Log.e(TAG, "not verified: " + e.getClass().getSimpleName());
+                return false;
+            } finally {
+                wipe(derived);
+                wipe(opened);
+            }
+        }
+        return false;
+    }
+
     /** Opens a key that no passcode wraps; false where there is none, or the keystore does not open it. */
     public synchronized boolean openWithoutPasscode() {
         if (key != null) {
@@ -227,7 +389,12 @@ public final class ContentKey {
         if (key == null && !openWithoutPasscode()) {
             return false;
         }
-        return wrapAll(null);
+        if (!wrapAll(null)) {
+            return false;
+        }
+        // Without a passcode the key opens by itself; a fingerprint copy would only be one more to keep.
+        disableBiometric();
+        return true;
     }
 
     /** Forgets the key from memory; it opens again with {@link #unlock} or {@link #openWithoutPasscode}. */
@@ -240,6 +407,7 @@ public final class ContentKey {
     /** Deletes the key for good, with the keystore's keys: only for when nothing it encrypted is left. */
     public synchronized void reset() {
         lock();
+        disableBiometric();
         for (int copy = 0; copy < COPIES; copy++) {
             delete(file(copy));
             for (int slot = 0; slot < 2; slot++) {

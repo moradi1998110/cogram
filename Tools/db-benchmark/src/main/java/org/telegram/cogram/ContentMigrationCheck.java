@@ -93,6 +93,12 @@ public final class ContentMigrationCheck {
         expect("migration_shut_skips", ContentMigration.run(db, shut, new ContentColumns(shut), ContentMigration.ENGINE_MESSAGES) == 0 && plain(db) == ROWS,
                 "moved while the key was shut");
 
+        // One message came while the key was shut, sealed to its public half.
+        String sealedText = columns.encode("body", "row-0", text(0), true);
+        ContentValues sealedRow = new ContentValues();
+        sealedRow.put("body", sealedText);
+        db.update("messages", sealedRow, "uuid = ?", new String[]{"row-0"});
+
         long start = SystemClock.elapsedRealtime();
         int moved = ContentMigration.run(db, key, columns, ContentMigration.ENGINE_MESSAGES);
         long took = SystemClock.elapsedRealtime() - start;
@@ -112,6 +118,9 @@ public final class ContentMigrationCheck {
             }
         }
         expect("migration_reads_same", same, "a message reads differently");
+        String resealed = body(db, "row-0");
+        expect("migration_sealed_reencrypted", resealed.startsWith(ContentColumns.PREFIX + ContentColumns.SYMMETRIC)
+                && text(0).equals(columns.decode("body", "row-0", resealed)), "the sealed message stayed sealed");
         expect("migration_empty_kept", "".equals(body(db, "row-empty")) && body(db, "row-null") == null, "empty text changed");
         expect("migration_second_run_none", ContentMigration.run(db, key, columns, ContentMigration.ENGINE_MESSAGES) == 0, "moved again");
 

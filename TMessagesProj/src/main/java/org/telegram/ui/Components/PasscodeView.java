@@ -1388,6 +1388,15 @@ public class PasscodeView extends FrameLayout implements NotificationCenter.Noti
             try {
                 if (BiometricManager.from(getContext()).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS && FingerprintController.isKeyReady() && !FingerprintController.checkDeviceFingerprintsChanged()) {
                     final Executor executor = ContextCompat.getMainExecutor(getContext());
+                    // Phogram: while the content key is shut, the fingerprint unlocks the keystore's key that opens it.
+                    org.telegram.cogram.ContentKey contentKey = org.telegram.cogram.ContentKey.of(ApplicationLoader.applicationContext);
+                    final boolean opensKey = contentKey.isShut();
+                    final javax.crypto.Cipher keyCipher = opensKey ? contentKey.biometricCipher() : null;
+                    if (opensKey && keyCipher == null) {
+                        // Fingerprints changed, or the copy is gone: the passcode only.
+                        showPin(true);
+                        return;
+                    }
                     BiometricPrompt prompt = new BiometricPrompt(LaunchActivity.instance, executor, new BiometricPrompt.AuthenticationCallback() {
                         @Override
                         public void onAuthenticationError(int errMsgId, @NonNull CharSequence errString) {
@@ -1398,6 +1407,13 @@ public class PasscodeView extends FrameLayout implements NotificationCenter.Noti
                         @Override
                         public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult result) {
                             FileLog.d("PasscodeView onAuthenticationSucceeded");
+                            if (opensKey) {
+                                BiometricPrompt.CryptoObject crypto = result.getCryptoObject();
+                                if (crypto == null || !contentKey.unlockWithBiometric(crypto.getCipher())) {
+                                    showPin(true);
+                                    return;
+                                }
+                            }
                             processDone(true);
                         }
 
@@ -1412,7 +1428,11 @@ public class PasscodeView extends FrameLayout implements NotificationCenter.Noti
                             .setNegativeButtonText(LocaleController.getString(R.string.UsePIN))
                             .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
                             .build();
-                    prompt.authenticate(promptInfo);
+                    if (keyCipher != null) {
+                        prompt.authenticate(promptInfo, new BiometricPrompt.CryptoObject(keyCipher));
+                    } else {
+                        prompt.authenticate(promptInfo);
+                    }
                     showPin(false);
                 }
             } catch (Exception e) {
@@ -1427,8 +1447,9 @@ public class PasscodeView extends FrameLayout implements NotificationCenter.Noti
 
     protected boolean hasFingerprint() {
         Activity parentActivity = AndroidUtilities.findActivity(getContext());
-        // Phogram: the fingerprint does not open the content key, so the first unlock after a start takes the passcode.
-        if (org.telegram.cogram.ContentKey.of(ApplicationLoader.applicationContext).isShut()) {
+        // Phogram: while the content key is shut, the fingerprint unlocks only if it can open the key too.
+        org.telegram.cogram.ContentKey contentKey = org.telegram.cogram.ContentKey.of(ApplicationLoader.applicationContext);
+        if (contentKey.isShut() && !contentKey.hasBiometric()) {
             return false;
         }
         if (Build.VERSION.SDK_INT >= 23 && parentActivity != null && SharedConfig.useFingerprintLock) {

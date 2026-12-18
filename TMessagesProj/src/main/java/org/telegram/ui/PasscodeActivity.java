@@ -15,10 +15,12 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.app.Dialog;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.text.Editable;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
@@ -142,6 +144,13 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
     @Keep
     private int autoLockRow;
     private int autoLockDetailRow;
+
+    // Phogram: what its passcode protects beyond the lock screen (see StrongLock).
+    private int protectionHeaderRow = -1;
+    private int screenOffRow = -1;
+    private int eraseRow = -1;
+    private int duressRow = -1;
+    private int protectionInfoRow = -1;
 
     private int walletHeaderRow;
     private int walletPasscodeRow;
@@ -297,6 +306,7 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
                                         return;
                                     }
                                     org.telegram.cogram.DataVault.updateContentWriting(ApplicationLoader.applicationContext);
+                                    org.telegram.cogram.StrongLock.clearSettings();
                                     SharedConfig.passcodeHash = "";
                                     SharedConfig.appLocked = false;
                                     SharedConfig.saveConfig();
@@ -369,9 +379,34 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
                             UserConfig.getInstance(currentAccount).saveConfig(false);
                         });
                         showDialog(builder.create());
+                    } else if (position == screenOffRow) {
+                        boolean value = !org.telegram.cogram.StrongLock.isLockOnScreenOff();
+                        org.telegram.cogram.StrongLock.setLockOnScreenOff(value);
+                        ((TextCheckCell) view).setChecked(value);
+                    } else if (position == eraseRow) {
+                        showEraseChoices(position);
+                    } else if (position == duressRow) {
+                        if (org.telegram.cogram.StrongLock.hasDuressCode()) {
+                            AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+                            builder.setTitle(LocaleController.getString(R.string.PhogramDuressCode));
+                            builder.setItems(new CharSequence[]{LocaleController.getString(R.string.PhogramDuressChange),
+                                    LocaleController.getString(R.string.PhogramDuressRemove)}, (dialog, which) -> {
+                                if (which == 0) {
+                                    showDuressEntry(position);
+                                } else {
+                                    org.telegram.cogram.StrongLock.removeDuressCode();
+                                    listAdapter.notifyItemChanged(position);
+                                }
+                            });
+                            showDialog(builder.create());
+                        } else {
+                            showDuressEntry(position);
+                        }
                     } else if (position == fingerprintRow) {
                         SharedConfig.useFingerprintLock = !SharedConfig.useFingerprintLock;
                         UserConfig.getInstance(currentAccount).saveConfig(false);
+                        // Phogram: the fingerprint's copy of the content key follows the setting.
+                        org.telegram.cogram.StrongLock.updateBiometric();
                         ((TextCheckCell) view).setChecked(SharedConfig.useFingerprintLock);
                     } else if (position == captureRow) {
                         SharedConfig.allowScreenCapture = !SharedConfig.allowScreenCapture;
@@ -830,6 +865,100 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
         }
     }
 
+    /** Phogram: after how many wrong passcodes everything is erased, confirmed before it is switched on. */
+    private void showEraseChoices(int position) {
+        if (getParentActivity() == null) {
+            return;
+        }
+        int[] choices = org.telegram.cogram.StrongLock.ERASE_CHOICES;
+        CharSequence[] names = new CharSequence[choices.length];
+        for (int i = 0; i < choices.length; i++) {
+            names[i] = eraseName(choices[i]);
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+        builder.setTitle(LocaleController.getString(R.string.PhogramEraseAfter));
+        builder.setItems(names, (dialog, which) -> {
+            int tries = choices[which];
+            if (tries == 0) {
+                org.telegram.cogram.StrongLock.setEraseAfter(0);
+                listAdapter.notifyItemChanged(position);
+                return;
+            }
+            AlertDialog.Builder confirm = new AlertDialog.Builder(getParentActivity());
+            confirm.setTitle(LocaleController.getString(R.string.PhogramEraseAfter));
+            confirm.setMessage(LocaleController.formatString(R.string.PhogramEraseConfirm, tries));
+            confirm.setPositiveButton(LocaleController.getString(R.string.OK), (d, w) -> {
+                org.telegram.cogram.StrongLock.setEraseAfter(tries);
+                listAdapter.notifyItemChanged(position);
+            });
+            confirm.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+            AlertDialog alert = confirm.create();
+            showDialog(alert);
+            TextView button = (TextView) alert.getButton(DialogInterface.BUTTON_POSITIVE);
+            if (button != null) {
+                button.setTextColor(Theme.getColor(Theme.key_text_RedBold));
+            }
+        });
+        showDialog(builder.create());
+    }
+
+    private static String eraseName(int tries) {
+        return tries == 0 ? LocaleController.getString(R.string.PhogramEraseNever)
+                : LocaleController.formatString(R.string.PhogramEraseAfterTries, tries);
+    }
+
+    /** Phogram: a duress code, entered twice, checked against the passcode before it is kept. */
+    private void showDuressEntry(int position) {
+        Context context = getParentActivity();
+        if (context == null) {
+            return;
+        }
+        boolean pin = SharedConfig.passcodeType == SharedConfig.PASSCODE_TYPE_PIN;
+        LinearLayout layout = new LinearLayout(context);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(AndroidUtilities.dp(24), AndroidUtilities.dp(8), AndroidUtilities.dp(24), 0);
+        EditTextBoldCursor[] fields = new EditTextBoldCursor[2];
+        for (int i = 0; i < 2; i++) {
+            EditTextBoldCursor field = new EditTextBoldCursor(context);
+            field.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
+            field.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+            field.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText));
+            field.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+            field.setInputType(pin ? InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                    : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            if (pin) {
+                field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4)});
+            }
+            field.setHint(LocaleController.getString(i == 0 ? R.string.PhogramDuressCode : R.string.PhogramDuressRepeat));
+            layout.addView(field, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+            fields[i] = field;
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(context);
+        builder.setTitle(LocaleController.getString(R.string.PhogramDuressCode));
+        builder.setMessage(LocaleController.getString(R.string.PhogramDuressAbout));
+        builder.setView(layout);
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        builder.setPositiveButton(LocaleController.getString(R.string.OK), (dialog, which) -> {
+            String code = fields[0].getText().toString();
+            if (!code.equals(fields[1].getText().toString())) {
+                Toast.makeText(context, LocaleController.getString(R.string.PhogramDuressMismatch), Toast.LENGTH_SHORT).show();
+                return;
+            }
+            // Two Argon2id: whether it is the passcode, then its own hash.
+            Utilities.globalQueue.postRunnable(() -> {
+                boolean saved = org.telegram.cogram.StrongLock.setDuressCode(code);
+                AndroidUtilities.runOnUIThread(() -> {
+                    Toast.makeText(context, LocaleController.getString(saved ? R.string.PhogramDuressSet : R.string.PhogramDuressRefused),
+                            Toast.LENGTH_SHORT).show();
+                    if (listAdapter != null) {
+                        listAdapter.notifyItemChanged(position);
+                    }
+                });
+            });
+        });
+        showDialog(builder.create());
+    }
+
     private void updateRows() {
         walletHeaderRow = -1;
         walletPasscodeRow = -1;
@@ -855,6 +984,19 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
         }
         autoLockRow = rowCount++;
         autoLockDetailRow = rowCount++;
+
+        protectionHeaderRow = -1;
+        screenOffRow = -1;
+        eraseRow = -1;
+        duressRow = -1;
+        protectionInfoRow = -1;
+        if (org.telegram.cogram.ContentKey.of(ApplicationLoader.applicationContext).needsPasscode()) {
+            protectionHeaderRow = rowCount++;
+            screenOffRow = rowCount++;
+            eraseRow = rowCount++;
+            duressRow = rowCount++;
+            protectionInfoRow = rowCount++;
+        }
 
         if (getMessagesController().config.walletAvailable.get()) {
             walletHeaderRow = rowCount++;
@@ -1133,6 +1275,7 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
         public boolean isEnabled(RecyclerView.ViewHolder holder) {
             int position = holder.getAdapterPosition();
             return position == fingerprintRow || position == autoLockRow || position == captureRow ||
+                    position == screenOffRow || position == eraseRow || position == duressRow ||
                     position == changePasscodeRow || position == disablePasscodeRow || position == walletPasscodeRow || position == walletFingerprintRow;
         }
 
@@ -1172,7 +1315,9 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
             switch (holder.getItemViewType()) {
                 case VIEW_TYPE_CHECK: {
                     TextCheckCell textCell = (TextCheckCell) holder.itemView;
-                    if (position == fingerprintRow) {
+                    if (position == screenOffRow) {
+                        textCell.setTextAndCheck(LocaleController.getString(R.string.PhogramLockScreenOff), org.telegram.cogram.StrongLock.isLockOnScreenOff(), true);
+                    } else if (position == fingerprintRow) {
                         textCell.setTextAndCheck(LocaleController.getString(R.string.UnlockFingerprint), SharedConfig.useFingerprintLock, false);
                     } else if (position == captureRow) {
                         textCell.setTextAndCheck(LocaleController.getString(R.string.ScreenCaptureShowContent), SharedConfig.allowScreenCapture, false);
@@ -1208,6 +1353,15 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
                         textCell.setTextAndValue(LocaleController.getString(R.string.AutoLock), val, true);
                         textCell.setTag(Theme.key_windowBackgroundWhiteBlackText);
                         textCell.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+                    } else if (position == eraseRow) {
+                        textCell.setTextAndValue(LocaleController.getString(R.string.PhogramEraseAfter), eraseName(org.telegram.cogram.StrongLock.eraseAfter()), true);
+                        textCell.setTag(Theme.key_windowBackgroundWhiteBlackText);
+                        textCell.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+                    } else if (position == duressRow) {
+                        textCell.setTextAndValue(LocaleController.getString(R.string.PhogramDuressCode), LocaleController.getString(
+                                org.telegram.cogram.StrongLock.hasDuressCode() ? R.string.PhogramDuressOn : R.string.PhogramDuressOff), false);
+                        textCell.setTag(Theme.key_windowBackgroundWhiteBlackText);
+                        textCell.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
                     } else if (position == disablePasscodeRow) {
                         textCell.setText(LocaleController.getString(R.string.DisablePasscode), false);
                         textCell.setTag(Theme.key_text_RedBold);
@@ -1218,7 +1372,9 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
                 case VIEW_TYPE_HEADER: {
                     HeaderCell cell = (HeaderCell) holder.itemView;
                     cell.setHeight(46);
-                    if (position == captureHeaderRow) {
+                    if (position == protectionHeaderRow) {
+                        cell.setText(LocaleController.getString(R.string.PhogramProtectionHeader));
+                    } else if (position == captureHeaderRow) {
                         cell.setText(LocaleController.getString(R.string.ScreenCaptureHeader));
                     } else if (position == walletHeaderRow) {
                         cell.setText(LocaleController.getString(R.string.WalletLock));
@@ -1243,6 +1399,9 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
                     } else if (position == walletInfoRow) {
                         cell.setText(LocaleController.getString(R.string.WalletLockInfo));
                         cell.getTextView().setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
+                    } else if (position == protectionInfoRow) {
+                        cell.setText(LocaleController.getString(R.string.PhogramProtectionInfo));
+                        cell.getTextView().setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
                     } else if (position == captureDetailRow) {
                         cell.setText(LocaleController.getString(R.string.ScreenCaptureInfo));
                         cell.getTextView().setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
@@ -1254,13 +1413,16 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
 
         @Override
         public int getItemViewType(int position) {
-            if (position == fingerprintRow || position == captureRow || position == walletFingerprintRow || position == walletPasscodeRow) {
+            if (position == fingerprintRow || position == captureRow || position == walletFingerprintRow || position == walletPasscodeRow
+                    || position == screenOffRow) {
                 return VIEW_TYPE_CHECK;
-            } else if (position == changePasscodeRow || position == autoLockRow || position == disablePasscodeRow) {
+            } else if (position == changePasscodeRow || position == autoLockRow || position == disablePasscodeRow
+                    || position == eraseRow || position == duressRow) {
                 return VIEW_TYPE_SETTING;
-            } else if (position == autoLockDetailRow || position == captureDetailRow || position == hintRow || position == walletInfoRow) {
+            } else if (position == autoLockDetailRow || position == captureDetailRow || position == hintRow || position == walletInfoRow
+                    || position == protectionInfoRow) {
                 return VIEW_TYPE_INFO;
-            } else if (position == captureHeaderRow || position == walletHeaderRow) {
+            } else if (position == captureHeaderRow || position == walletHeaderRow || position == protectionHeaderRow) {
                 return VIEW_TYPE_HEADER;
             } else if (position == utyanRow) {
                 return VIEW_TYPE_UTYAN;
