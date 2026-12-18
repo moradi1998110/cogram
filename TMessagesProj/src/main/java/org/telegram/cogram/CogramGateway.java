@@ -546,6 +546,10 @@ public final class CogramGateway {
         if (post != null) {
             return post;
         }
+        TLObject devices = backend.devices(request);
+        if (devices != null) {
+            return devices;
+        }
         if (request instanceof TL_stories.TL_stories_sendStory) {
             return sendStory((TL_stories.TL_stories_sendStory) request);
         }

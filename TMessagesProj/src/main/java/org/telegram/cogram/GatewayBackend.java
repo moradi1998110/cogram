@@ -98,6 +98,11 @@ public interface GatewayBackend {
         return null;
     }
 
+    /** Telegram's devices page (sessions), answered from our own account's devices; null for other requests. */
+    default TLObject devices(TLObject request) {
+        return null;
+    }
+
     /** Posts a story with an uploaded picture or video, or returns null when this backend has no stories. */
     default TLObject sendStory(java.io.File file, String mime, boolean photo, List<TLRPC.DocumentAttribute> attributes,
                                TL_stories.TL_stories_sendStory request) {

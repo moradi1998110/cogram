@@ -11947,7 +11947,7 @@
     <string name="PhogramNoDevicesYet">No devices are known yet. They appear after the first encrypted message.</string>
     <string name="PhogramScanCode">Scan a code</string>
     <string name="PhogramShowMyCode">Show my code</string>
-    <string name="PhogramShowMyCodeInfo">Scan this code on the other phone, from the Verify devices page.</string>
+    <string name="PhogramShowMyCodeInfo">Scan this code with the other phone: from its Devices page if it\'s yours, or from Verify devices in your profile if it\'s a contact\'s.</string>
     <string name="PhogramThisDevice">This device</string>
     <string name="PhogramDeviceVerified">Verified</string>
     <string name="PhogramDeviceNotVerified">Not verified</string>
@@ -11966,6 +11966,14 @@
     <string name="PhogramScanNotCode">This isn\'t a Phogram verification code.</string>
     <string name="PhogramDeviceUnverifiedTitle">New device</string>
     <string name="PhogramDeviceUnverifiedText">**%1$s** now uses a device you haven\'t verified, so your message wasn\'t sent. Verify it, then tap the failed message to send it again.</string>
+    <string name="PhogramDeviceOtherApp">Other app</string>
+    <string name="PhogramDeviceActiveUnknown">Last active: unknown</string>
+    <string name="PhogramDeviceKeyState">Encryption key · %1$s</string>
+    <string name="PhogramDeviceEndPhogram">This device will sign out now, or the next time it connects. New messages won\'t be encrypted for it from now on.</string>
+    <string name="PhogramDeviceEndOther">This app isn\'t Phogram, so it can\'t be signed out from here. New messages won\'t be encrypted for it from now on; to sign it out, change your account\'s password.</string>
+    <string name="PhogramDevicesEndAllHelp">Phogram devices sign out. Other apps stop getting new messages, but stay signed in until you change your password.</string>
+    <string name="PhogramDevicesListInfo">Tap a device to see its encryption key and verify it. Places and IP addresses aren\'t shown: only the server knows them.</string>
+    <string name="PhogramDevicesScanInfo">Scan the code shown on your other device, from its Devices page, to verify that it\'s yours.</string>
     <string name="PhogramForeignFile">A file on another server. It wasn\'t downloaded, so that server can\'t see your device\'s address.</string>
     <string name="PhogramEncryptionGoneTitle">Encryption keys disappeared</string>
     <string name="PhogramEncryptionGoneText">**%1$s** used encryption before, but their keys can\'t be found now. This can happen if they changed apps, or if someone is trying to read your messages. Your message wasn\'t sent.\n\nSend unencrypted only if you\'re sure. Then tap the failed message to send it again.</string>
