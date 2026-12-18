@@ -475,14 +475,16 @@ final class XmppBackend implements GatewayBackend {
         for (Conversation conversation : engine.getConversations()) {
             ArrayList<Message> messages = new ArrayList<>();
             conversation.populateWithMessages(messages);
+            boolean online = conversation.getAccount().isOnlineAndConnected();
             for (Message message : messages) {
                 if (message.decodeStored()) {
                     opened++;
+                    // Left to send, and held back as its text was not readable (see XmppConnectionService.sendMessage);
+                    // only those, so that nothing on its way already goes twice. Offline, the reconnection sends it.
+                    if (online && message.getStatus() == Message.STATUS_WAITING) {
+                        engine.resendMessage(message, false);
+                    }
                 }
-            }
-            // Messages left to send that waited for their text (see XmppConnectionService.sendMessage).
-            if (conversation.getAccount().isOnlineAndConnected()) {
-                engine.sendUnsentMessages(conversation);
             }
         }
         if (BuildVars.LOGS_ENABLED) {

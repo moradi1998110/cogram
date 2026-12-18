@@ -1428,7 +1428,11 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
     public void showPasscodeActivity(boolean fingerprint, boolean animated, int x, int y, Runnable onShow, Runnable onStart) {
         if (drawerLayoutContainer == null || isFinishing()) {
-            // Phogram: no lock screen to show, but the content key leaves memory all the same.
+            // Phogram: no lock screen to show, but the app counts as locked and the content key leaves memory all the same.
+            if (SharedConfig.passcodeHash.length() != 0 && !SharedConfig.appLocked) {
+                SharedConfig.appLocked = true;
+                SharedConfig.saveConfig();
+            }
             org.telegram.cogram.StrongLock.onAppLocked();
             return;
         }

@@ -598,10 +598,11 @@ public final class ContentKey {
     }
 
     /**
-     * A passcode was being set and a copy from {@code from} on was not wrapped by it, though one before was. A copy the
-     * keystore alone still wraps would open the key without the passcode on a rooted phone: it goes, with its keystore
-     * keys, and the copies wrapped by the passcode keep the key; the next unlock makes the missing copy again. The old
-     * keystore keys of the copies already wrapped go too.
+     * A passcode was being set and a copy from {@code from} on was not wrapped by it, though one before was. Such a copy
+     * would open the key without the new passcode: with the keystore alone on a rooted phone, or with the passcode it
+     * replaces, whose unlock would even wrap everything back to it. It goes, with its keystore keys, and the copies
+     * wrapped by the new passcode keep the key; the next unlock makes the missing copy again. The old keystore keys of
+     * the copies already wrapped go too.
      */
     private void dropKeystoreOnlyCopies(int from, int[] oldSlots) {
         for (int copy = 0; copy < COPIES; copy++) {
@@ -611,16 +612,14 @@ public final class ContentKey {
                 }
                 continue;
             }
-            byte[] stored = read(copy);
-            if (stored != null && stored[1] == MODE_KEYSTORE) {
-                delete(file(copy));
-                for (int slot = 0; slot < 2; slot++) {
-                    deleteAlias(alias(copy, slot));
-                }
+            // Whatever wraps it: the keystore alone, an earlier passcode, or a new copy that did not open again.
+            delete(file(copy));
+            for (int slot = 0; slot < 2; slot++) {
+                deleteAlias(alias(copy, slot));
             }
         }
         bound = null;
-        Log.w(TAG, "a copy not wrapped by the passcode was deleted; it is made again at the next unlock");
+        Log.w(TAG, "copies not wrapped by the new passcode were deleted; they are made again at the next unlock");
     }
 
     /**
