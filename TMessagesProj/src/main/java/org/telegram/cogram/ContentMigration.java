@@ -34,7 +34,7 @@ final class ContentMigration {
             this(null, table, column, bound, row);
         }
 
-        Column(String keep, String table, String column, String bound, String... row) {
+        private Column(String keep, String table, String column, String bound, String[] row) {
             this.keep = keep;
             this.table = table;
             this.column = column;
@@ -46,7 +46,7 @@ final class ContentMigration {
     // As the engine writes them (Message.TABLENAME, BODY, UUID), written out so that this compiles without the engine.
     static final Column ENGINE_MESSAGES = new Column("messages", "body", "body", "uuid");
     // The earlier text of edited messages (Message.EDITED); "[]", no edits, stays as it is (see Message.editsToStore).
-    static final Column ENGINE_EDITS = new Column("[]", "messages", "edited", "edited", "uuid");
+    static final Column ENGINE_EDITS = new Column("[]", "messages", "edited", "edited", new String[]{"uuid"});
     // As XmppIdMap writes them.
     static final Column[] APP = {
             new Column("comments", "body", "comments.body", "owner", "item", "comment"),
