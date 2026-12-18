@@ -4505,7 +4505,12 @@ public class ThemePreviewActivity extends BaseFragment implements DownloadContro
                     } else {
                         patternColor = MotionBackgroundDrawable.getPatternColor(wallPaper.color, wallPaper.gradientColor1, wallPaper.gradientColor2, wallPaper.gradientColor3);
                     }
-                    backgroundImage.setImageBitmap(SvgHelper.getBitmap(R.raw.default_pattern, w, h, patternColor));
+                    Bitmap pattern = SvgHelper.getBitmap(R.raw.default_pattern, w, h, patternColor);
+                    if (pattern != null) {
+                        // SvgHelper strokes lines opaque, so patternColor's alpha is put back here
+                        new Canvas(pattern).drawColor(patternColor, PorterDuff.Mode.SRC_IN);
+                    }
+                    backgroundImage.setImageBitmap(pattern);
                 }
             } else if (currentWallpaper instanceof WallpapersListActivity.FileWallpaper) {
                 if (currentWallpaperBitmap != null) {

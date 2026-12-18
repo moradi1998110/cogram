@@ -307,13 +307,13 @@ public class ThemeColors {
         defaultColors[key_chat_inBubble] = 0xffffffff;
         defaultColors[key_chat_inBubbleSelected] = 0xffecf7fd;
         defaultColors[key_chat_inBubbleShadow] = 0xff1d3753;
-        defaultColors[key_chat_outBubble] = 0xffefffde;
+        defaultColors[key_chat_outBubble] = 0xffdcf5c6;
         defaultColors[key_chat_outBubbleGradientSelectedOverlay] = 0x14000000;
-        defaultColors[key_chat_outBubbleSelected] = 0xffd9f7c5;
+        defaultColors[key_chat_outBubbleSelected] = 0xffcbebb1;
         defaultColors[key_chat_outBubbleShadow] = 0xff1e750c;
         defaultColors[key_chat_inMediaIcon] = 0xffffffff;
         defaultColors[key_chat_inMediaIconSelected] = 0xffeff8fe;
-        defaultColors[key_chat_outMediaIcon] = 0xffefffde;
+        defaultColors[key_chat_outMediaIcon] = 0xffdcf5c6;
         defaultColors[key_chat_outMediaIconSelected] = 0xffe1f8cf;
         defaultColors[key_chat_messageTextIn] = 0xff000000;
         defaultColors[key_chat_messageTextOut] = 0xff000000;
@@ -390,7 +390,7 @@ public class ThemeColors {
         defaultColors[key_chat_outContactPhoneSelectedText] = 0xff354234;
         defaultColors[key_chat_mediaProgress] = 0xffffffff;
         defaultColors[key_chat_inAudioProgress] = 0xffffffff;
-        defaultColors[key_chat_outAudioProgress] = 0xffefffde;
+        defaultColors[key_chat_outAudioProgress] = 0xffdcf5c6;
         defaultColors[key_chat_inAudioSelectedProgress] = 0xffeff8fe;
         defaultColors[key_chat_outAudioSelectedProgress] = 0xffe1f8cf;
         defaultColors[key_chat_mediaTimeText] = 0xffffffff;
@@ -476,7 +476,7 @@ public class ThemeColors {
         defaultColors[key_chat_inContactBackground] = TELEGRAM_COLOR;
         defaultColors[key_chat_inContactIcon] = 0xffffffff;
         defaultColors[key_chat_outContactBackground] = 0xff78c272;
-        defaultColors[key_chat_outContactIcon] = 0xffefffde;
+        defaultColors[key_chat_outContactIcon] = 0xffdcf5c6;
         defaultColors[key_chat_searchPanelIcons] = 0xff676a6f;
         defaultColors[key_chat_searchPanelText] = 0xff676a6f;
         defaultColors[key_chat_secretChatStatusText] = 0xff7f7f7f;

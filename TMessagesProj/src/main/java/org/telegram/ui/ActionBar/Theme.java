@@ -150,6 +150,12 @@ import java.util.concurrent.CountDownLatch;
 public class Theme {
 
     public static final String DEFAULT_BACKGROUND_SLUG = "d";
+    // Phogram's default wallpaper. By day the sand and reed of the Euphrates, mid-light as Telegram's own colours are, so
+    // the pattern's soft light shows calmly; by night clay and reed seen only through the pattern's lines.
+    public static final int[] DEFAULT_WALLPAPER_COLORS = {0xffe3d3a8, 0xffb5c08d, 0xffd9c38f, 0xffa8bc92};
+    public static final int DEFAULT_WALLPAPER_INTENSITY = 60;
+    private static final int[] DEFAULT_WALLPAPER_COLORS_NIGHT = {0xffd3a15a, 0xff7a5a2c, 0xffa9a155, 0xffb9793f};
+    private static final float DEFAULT_WALLPAPER_INTENSITY_NIGHT = -0.5f;
     public static final String THEME_BACKGROUND_SLUG = "t";
     public static final String COLOR_BACKGROUND_SLUG = "c";
 
@@ -1025,9 +1031,9 @@ public class Theme {
 
         public File getPathToWallpaper() {
             if (id < 100) {
-                return !TextUtils.isEmpty(patternSlug) ? new File(ApplicationLoader.getFilesDirFixed(), String.format(Locale.US, "%s_%d_%s_v5.jpg", parentTheme.getKey(), id, patternSlug)) : null;
+                return !TextUtils.isEmpty(patternSlug) ? new File(ApplicationLoader.getFilesDirFixed(), String.format(Locale.US, "%s_%d_%s_v9.jpg", parentTheme.getKey(), id, patternSlug)) : null;
             } else {
-                return !TextUtils.isEmpty(patternSlug) ? new File(ApplicationLoader.getFilesDirFixed(), String.format(Locale.US, "%s_%d_%s_v8_debug.jpg", parentTheme.getKey(), id, patternSlug)) : null;
+                return !TextUtils.isEmpty(patternSlug) ? new File(ApplicationLoader.getFilesDirFixed(), String.format(Locale.US, "%s_%d_%s_v9_debug.jpg", parentTheme.getKey(), id, patternSlug)) : null;
             }
         }
 
@@ -1574,7 +1580,7 @@ public class Theme {
 
         public int getPreviewOutColor() {
             if (firstAccentIsDefault && currentAccentId == DEFALT_THEME_ACCENT_ID) {
-                return 0xfff0fee0;
+                return 0xffdcf5c6;
             }
             return previewOutColor;
         }
@@ -1785,6 +1791,13 @@ public class Theme {
                         themeAccent.backgroundGradientOverrideColor2 = 0xff7874a7;
                         themeAccent.backgroundGradientOverrideColor3 = 0xff333258;
                     }
+                }
+                if (isHome(themeAccent) && (name.equals("Dark Blue") || name.equals("Night"))) {
+                    themeAccent.patternIntensity = DEFAULT_WALLPAPER_INTENSITY_NIGHT;
+                    themeAccent.backgroundOverrideColor = DEFAULT_WALLPAPER_COLORS_NIGHT[0];
+                    themeAccent.backgroundGradientOverrideColor1 = DEFAULT_WALLPAPER_COLORS_NIGHT[1];
+                    themeAccent.backgroundGradientOverrideColor2 = DEFAULT_WALLPAPER_COLORS_NIGHT[2];
+                    themeAccent.backgroundGradientOverrideColor3 = DEFAULT_WALLPAPER_COLORS_NIGHT[3];
                 }
                 themeAccentsMap.put(themeAccent.id, themeAccent);
                 themeAccents.add(themeAccent);
@@ -9620,12 +9633,12 @@ public class Theme {
     }
 
     public static Drawable createDefaultWallpaper(int w, int h) {
-        MotionBackgroundDrawable motionBackgroundDrawable = new MotionBackgroundDrawable(0xffdbddbb, 0xff6ba587, 0xffd5d88d, 0xff88b884, w != 0);
+        MotionBackgroundDrawable motionBackgroundDrawable = new MotionBackgroundDrawable(DEFAULT_WALLPAPER_COLORS[0], DEFAULT_WALLPAPER_COLORS[1], DEFAULT_WALLPAPER_COLORS[2], DEFAULT_WALLPAPER_COLORS[3], w != 0);
         if (w <= 0 || h <= 0) {
             w = Math.min(AndroidUtilities.displaySize.x, AndroidUtilities.displaySize.y);
             h = Math.max(AndroidUtilities.displaySize.x, AndroidUtilities.displaySize.y);
         }
-        motionBackgroundDrawable.setPatternBitmap(34, SvgHelper.getBitmap(R.raw.default_pattern, w, h, Color.BLACK, 1f, SvgHelper.ScaleMode.ByWidth));
+        motionBackgroundDrawable.setPatternBitmap(DEFAULT_WALLPAPER_INTENSITY, SvgHelper.getBitmap(R.raw.default_pattern, w, h, Color.BLACK, 1f, SvgHelper.ScaleMode.ByWidth));
         motionBackgroundDrawable.setPatternColorFilter(motionBackgroundDrawable.getPatternColor());
         return motionBackgroundDrawable;
     }
