@@ -507,8 +507,10 @@ if [ "$(as_app head -c 15 databases/history-encrypted 2> /dev/null)" = "SQLite f
   echo "DATA FAILED: the encrypted database is plain" | tee -a "$OUT/steps.txt"
 fi
 check_data "settings encrypted" phogram_settings.db-encrypted yes
-if as_app ls shared_prefs files 2> /dev/null | grep -qE '(cogram_(xmpp|scheduled|maps_recent)|userconfing|userconfig[0-9]+|drafts[0-9]*|webhistory|web_recent_search|hashtag_search_history[0-9]+)\.xml|assistant\.json'; then
-  echo "DATA FAILED: settings left in plain files"
+# Whole names only: bot_drafts.xml, say, is another file than drafts.xml.
+LEFT=$(as_app ls shared_prefs files 2> /dev/null | tr -d '\r' | grep -xE '(cogram_(xmpp|scheduled|maps_recent)|userconfing|userconfig[0-9]+|drafts[0-9]*|webhistory|web_recent_search|hashtag_search_history[0-9]+)\.xml|assistant\.json' | tr '\n' ' ')
+if [ -n "$LEFT" ]; then
+  echo "DATA FAILED: settings left in plain files: $LEFT"
 else
   echo "Data: no settings in plain files: ok"
 fi | tee -a "$OUT/steps.txt"

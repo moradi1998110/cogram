@@ -3,8 +3,8 @@ name: SQLCipher source
 # Stage 3 of the database encryption: Telegram's cache4.db moves from the SQLite in TMessagesProj/jni/sqlite to SQLCipher,
 # the same release as the net.zetetic library the app's own databases use. Its single-file source (the amalgamation) needs
 # tools that are not on the developers' machines, so it is made here, from the release's commit, and then committed by hand
-# with the checksum this run prints. The run also compiles it against the BoringSSL that the app links, to find any
-# difference from OpenSSL before the whole app is built.
+# with the checksum this run prints. Tools/sqlcipher/boringssl.py adapts its HMAC to BoringSSL, which the app links, and
+# the run compiles the result against BoringSSL to find any other difference before the whole app is built.
 on:
   workflow_dispatch:
   push:
@@ -43,6 +43,7 @@ jobs:
           "$RUNNER_TEMP/sqlcipher/configure" --with-tempstore=yes \
             CFLAGS="-DSQLITE_HAS_CODEC -DSQLITE_EXTRA_INIT=sqlcipher_extra_init -DSQLITE_EXTRA_SHUTDOWN=sqlcipher_extra_shutdown" > /dev/null
           make sqlite3.c > /dev/null
+          python3 "$GITHUB_WORKSPACE/Tools/sqlcipher/boringssl.py" sqlite3.c
           mkdir -p "$GITHUB_WORKSPACE/dist"
           cp sqlite3.c sqlite3.h "$GITHUB_WORKSPACE/dist/"
           cp "$RUNNER_TEMP/sqlcipher/LICENSE.md" "$GITHUB_WORKSPACE/dist/LICENSE-sqlcipher.md"
