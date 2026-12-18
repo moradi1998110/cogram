@@ -232,7 +232,9 @@ public class SessionCell extends FrameLayout {
                 timeText = getString(R.string.Online);
             } else {
                 setTag(Theme.key_windowBackgroundWhiteGrayText3);
-                timeText = LocaleController.stringForMessageListDate(session.date_active);
+                // Phogram knows when another app was last active only while it is connected.
+                timeText = org.telegram.cogram.CogramGateway.ENABLED && session.date_active == 0
+                        ? getString(R.string.PhogramDeviceActiveUnknown) : LocaleController.stringForMessageListDate(session.date_active);
             }
 
             SpannableStringBuilder spannableStringBuilder = new SpannableStringBuilder();
