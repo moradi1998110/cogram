@@ -6484,6 +6484,47 @@ public class MessagesController extends BaseController implements NotificationCe
         }
     }
 
+    /**
+     * Phogram: the app locked with the strict lock. The dialogs and their last messages leave memory, as the database
+     * they came from closed; the passcode loads them again (MessagesStorage.reopenForContentKey). Only what holds
+     * messages' text: users, chats and settings stay, so calls ring and the account goes on as it was.
+     */
+    public void forgetDialogsOnLock() {
+        dialogs_dict.clear();
+        dialogsByFolder.clear();
+        dialogsByCommunity.clear();
+        dialogsServerOnly.clear();
+        dialogsForward.clear();
+        allDialogs.clear();
+        dialogsCanAddUsers.clear();
+        dialogsMyChannels.clear();
+        dialogsMyGroups.clear();
+        dialogsChannelsOnly.clear();
+        dialogsGroupsOnly.clear();
+        dialogsUsersOnly.clear();
+        dialogsForBlock.clear();
+        dialogMessage.clear();
+        dialogMessagesByIds.clear();
+        dialogMessagesByRandomIds.clear();
+        printingUsers.clear();
+        printingStrings.clear();
+        printingStringsTypes.clear();
+        lastPrintingStringCount = 0;
+        dialogsLoadedTillDate = Integer.MAX_VALUE;
+        dialogsLoaded = false;
+        nextDialogsCacheOffset.clear();
+        loadingDialogs.clear();
+        dialogsEndReached.clear();
+        serverDialogsEndReached.clear();
+        DialogsActivity.dialogsLoaded[currentAccount] = false;
+        getNotificationCenter().postNotificationName(NotificationCenter.dialogsNeedReload);
+    }
+
+    /** Phogram: how many dialogs and last messages are held in memory; for the strict lock's check. */
+    public int dialogsInMemory() {
+        return allDialogs.size() + dialogMessage.size();
+    }
+
     public void cleanup() {
         getContactsController().cleanup();
         MediaController.getInstance().cleanup();

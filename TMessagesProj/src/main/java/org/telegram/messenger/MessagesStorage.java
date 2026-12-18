@@ -2278,6 +2278,8 @@ public class MessagesStorage extends BaseController {
                     }
                     if (org.telegram.cogram.DataVault.CACHE_LOCKED.equals(wanted)) {
                         // The app locked: this one is closed, kept as it is, and the empty one opened until the passcode.
+                        // What was read from it leaves memory first, before the reset below asks for the dialogs again.
+                        AndroidUtilities.runOnUIThread(() -> storage.getMessagesController().forgetDialogsOnLock());
                         storage.cleanupInternal(false);
                         storage.reset();
                         storage.openDatabase(1);

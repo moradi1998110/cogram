@@ -240,6 +240,28 @@ public final class StrongLock {
         });
     }
 
+    /**
+     * The check after a lock, once Telegram let go of what it read: no account holds dialogs or last messages in
+     * memory while the app stays locked. On the main thread.
+     */
+    public static void checkForgotten() {
+        ContentKey key = ContentKey.of(context());
+        if (!SharedConfig.appLocked || !key.needsPasscode() || key.isOpen()) {
+            return;
+        }
+        int held = 0;
+        for (int account = 0; account < UserConfig.MAX_ACCOUNT_COUNT; account++) {
+            if (UserConfig.getInstance(account).isClientActivated()) {
+                held += org.telegram.messenger.MessagesController.getInstance(account).dialogsInMemory();
+            }
+        }
+        if (held > 0) {
+            LockLog.problem(held + " chats or last messages stayed in memory after locking");
+        } else {
+            LockLog.event("check: no chats or last messages left in memory");
+        }
+    }
+
     /** Runs as the app locks, on a worker thread, before the content key leaves memory. */
     public static void addLockingListener(Runnable listener) {
         LOCKING.add(listener);
@@ -276,6 +298,8 @@ public final class StrongLock {
             LockedNotice.startCounting();
             // Its databases are opened again as the key now asks: the empty one, until the passcode.
             MessagesStorage.reopenForContentKey();
+            // Checked once the databases closed and Telegram let go of the dialogs, which their queues do soon after.
+            AndroidUtilities.runOnUIThread(StrongLock::checkForgotten, 3000);
             Log.i(TAG, "locked: the content key left memory");
         });
     }

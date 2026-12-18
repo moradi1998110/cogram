@@ -1426,6 +1426,39 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         termsOfServiceView.animate().alpha(1f).setDuration(150).setInterpolator(AndroidUtilities.decelerateInterpolator).setListener(null).start();
     }
 
+    /**
+     * Phogram: with the strict lock, the screens opened above the main one close as the app locks, so that no chat's
+     * messages stay in memory behind the lock screen; decoded images leave memory too. Calls keep their own screen.
+     * After the passcode the app opens on the chats.
+     */
+    private void forgetScreensOnLock() {
+        if (!org.telegram.cogram.ContentKey.of(this).needsPasscode()) {
+            return;
+        }
+        int closed = 0;
+        for (INavigationLayout layout : new INavigationLayout[]{actionBarLayout, layersActionBarLayout, rightActionBarLayout}) {
+            if (layout == null || layout.getFragmentStack() == null) {
+                continue;
+            }
+            // The phone's own stack keeps its first screen, the main one; a tablet's side stacks keep none.
+            int keep = layout == actionBarLayout ? 1 : 0;
+            List<BaseFragment> stack = layout.getFragmentStack();
+            for (int i = stack.size() - 1; i >= keep && i < stack.size(); i--) {
+                layout.removeFragmentFromStack(stack.get(i), true);
+                closed++;
+            }
+        }
+        org.telegram.messenger.ImageLoader.getInstance().clearMemory();
+        int left = actionBarLayout == null || actionBarLayout.getFragmentStack() == null ? 0
+                : actionBarLayout.getFragmentStack().size();
+        if (closed > 0) {
+            org.telegram.cogram.LockLog.event("locking: " + closed + " open screens closed");
+        }
+        if (left > 1) {
+            org.telegram.cogram.LockLog.problem(left - 1 + " screens stayed open above the chats after locking");
+        }
+    }
+
     public void showPasscodeActivity(boolean fingerprint, boolean animated, int x, int y, Runnable onShow, Runnable onStart) {
         if (drawerLayoutContainer == null || isFinishing()) {
             // Phogram: no lock screen to show, but the app counts as locked and the content key leaves memory all the same.
@@ -1459,6 +1492,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             MediaController.getInstance().cleanupPlayer(true, true);
         }
         passcodeDialog.show();
+        forgetScreensOnLock();
         passcodeDialog.passcodeView.onShow(overlayPasscodeViews.isEmpty() && fingerprint, animated, x, y, () -> {
             actionBarLayout.getView().setVisibility(View.INVISIBLE);
             if (AndroidUtilities.isTablet()) {
