@@ -330,7 +330,7 @@ final class AccountDevices {
         for (XmppAxolotlSession session : axolotl.findOwnSessions()) {
             FingerprintStatus status = session.getFingerprint() == null ? null : session.getTrust();
             if (status != null && status.isActive()) {
-                sessions.put(session.getRemoteAddress().getDeviceId(), session);
+                sessions.put(session.getDeviceId(), session);
             }
         }
         Set<Integer> deviceIds = new TreeSet<>(sessions.keySet());
@@ -495,7 +495,7 @@ final class AccountDevices {
             deviceIds.addAll(listed);
         }
         for (XmppAxolotlSession session : axolotl.findOwnSessions()) {
-            deviceIds.add(session.getRemoteAddress().getDeviceId());
+            deviceIds.add(session.getDeviceId());
         }
         deviceIds.remove(own);
         for (int deviceId : deviceIds) {
@@ -516,7 +516,7 @@ final class AccountDevices {
         AxolotlService axolotl = account.getAxolotlService();
         axolotl.removeOwnDevice(deviceId);
         for (XmppAxolotlSession session : axolotl.findOwnSessions()) {
-            if (session.getRemoteAddress().getDeviceId() == deviceId && session.getFingerprint() != null) {
+            if (session.getDeviceId() == deviceId && session.getFingerprint() != null) {
                 FingerprintStatus status = session.getTrust();
                 if (status != null) {
                     axolotl.setFingerprintTrust(session.getFingerprint(), status.toUntrusted());
