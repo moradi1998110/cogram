@@ -1416,9 +1416,13 @@ public class PasscodeView extends FrameLayout implements NotificationCenter.Noti
                     final Executor executor = ContextCompat.getMainExecutor(getContext());
                     // Phogram: while the content key is shut, the fingerprint unlocks the keystore's key that opens it.
                     org.telegram.cogram.ContentKey contentKey = org.telegram.cogram.ContentKey.of(ApplicationLoader.applicationContext);
-                    final boolean opensKey = contentKey.isShut();
-                    final javax.crypto.Cipher keyCipher = opensKey ? contentKey.biometricCipher() : null;
-                    if (opensKey && keyCipher == null) {
+                    // Also while it is still open, as the app may be locking: the fingerprint then opens it anew, which
+                    // lets that lock go (StrongLock.onAppLocked).
+                    final boolean shut = contentKey.isShut();
+                    final javax.crypto.Cipher keyCipher = shut || (contentKey.needsPasscode() && contentKey.hasBiometric())
+                            ? contentKey.biometricCipher() : null;
+                    final boolean opensKey = keyCipher != null;
+                    if (shut && keyCipher == null) {
                         // Fingerprints changed, or the copy is gone: the passcode only.
                         org.telegram.cogram.LockLog.event("fingerprint not offered: its copy of the key does not open (fingerprints changed?)");
                         showPin(true);

@@ -87,6 +87,8 @@ public final class ContentKey {
     /** The key while open; null while shut. */
     // Read without the lock, so that asking whether it is open never waits for an unlock's Argon2id.
     private volatile byte[] key;
+    /** How many times the key was opened since the app started: a lock asked before the last one is let go. */
+    private long opens;
     private AsymmetricCipherKeyPair pair;
     /** Whether a copy needs the passcode, read once from the files and then kept as they change. */
     private volatile Boolean bound;
@@ -400,6 +402,28 @@ public final class ContentKey {
         return true;
     }
 
+    /** How many times the key was opened; give it to {@link #lockUnlessOpenedSince}. */
+    public synchronized long opens() {
+        return opens;
+    }
+
+    /**
+     * Forgets the key, unless it was opened again after {@code since} was read from {@link #opens}: a passcode or a
+     * fingerprint that came while the app was locking wins over that lock.
+     */
+    public synchronized boolean lockUnlessOpenedSince(long since) {
+        if (opens != since) {
+            return false;
+        }
+        lock();
+        return true;
+    }
+
+    /** Tells again that the key is open, after a lock that was let go had put away what it keeps. */
+    public static void notifyStillOpen() {
+        notifyOpened();
+    }
+
     /** Forgets the key from memory; it opens again with {@link #unlock} or {@link #openWithoutPasscode}. */
     public synchronized void lock() {
         wipe(key);
@@ -545,6 +569,7 @@ public final class ContentKey {
         }
         key = opened;
         pair = loaded;
+        opens++;
         return true;
     }
 

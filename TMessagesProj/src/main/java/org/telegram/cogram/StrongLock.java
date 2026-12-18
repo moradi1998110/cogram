@@ -58,6 +58,8 @@ public final class StrongLock {
 
     private static final Executor WORKER = Executors.newSingleThreadExecutor();
     private static final java.util.List<Runnable> LOCKING = new java.util.concurrent.CopyOnWriteArrayList<>();
+    /** How many times the app was unlocked: a lock that began before the last one does not take the key. */
+    private static final java.util.concurrent.atomic.AtomicLong unlocks = new java.util.concurrent.atomic.AtomicLong();
     // Whether the phone was plugged into a computer as the app was last unlocked: unlocking while plugged in is
     // allowed, and only a new connection locks again.
     private static volatile boolean usbAtUnlock;
@@ -181,6 +183,7 @@ public final class StrongLock {
 
     /** The app was unlocked: plugged into a computer then, it stays open until a new connection. */
     public static void onUnlocked() {
+        unlocks.incrementAndGet();
         usbAtUnlock = usbConnectedNow();
         ContentKey key = ContentKey.of(context());
         LockLog.event("unlocked; content key " + (key.isOpen() ? "open" : "shut") + ", plugged into a computer: "
@@ -295,7 +298,15 @@ public final class StrongLock {
             return;
         }
         LockLog.event("lock screen shown, putting text away");
+        // Putting text away takes a moment, and the passcode or a fingerprint may come meanwhile: then the app is open,
+        // and the key must stay, or the engine and Telegram would wait for a passcode already entered.
+        final long opened = key.opens();
+        final long unlocked = unlocks.get();
         WORKER.execute(() -> {
+            if (unlocks.get() != unlocked || key.opens() != opened || !key.isOpen()) {
+                // Unlocked before this began, or locked already by an earlier call.
+                return;
+            }
             // What holds text read with the key puts it away first, while the key can still encrypt it.
             for (Runnable listener : LOCKING) {
                 try {
@@ -304,11 +315,24 @@ public final class StrongLock {
                     LockLog.problem("putting text away as the app locked failed: " + e.getClass().getSimpleName());
                 }
             }
-            key.lock();
+            if (unlocks.get() != unlocked || !key.lockUnlessOpenedSince(opened)) {
+                // What was put away is read again, and what waited goes on.
+                LockLog.event("unlocked while locking: the content key stays, the text is read again");
+                ContentKey.notifyStillOpen();
+                return;
+            }
             if (key.isOpen()) {
                 LockLog.problem("the content key is still in memory after locking");
             } else {
                 LockLog.event("locked: the content key left memory");
+            }
+            if (unlocks.get() != unlocked) {
+                // Unlocked in the moment the key left: the lock screen comes back, and the passcode opens the key.
+                LockLog.problem("unlocked as the content key left memory: the lock screen is shown again");
+                AndroidUtilities.runOnUIThread(() -> {
+                    SharedConfig.appLocked = false;
+                    lockNow("unlocked as the content key left memory");
+                });
             }
             LockedNotice.startCounting();
             // Its databases are opened again as the key now asks: the empty one, until the passcode.
