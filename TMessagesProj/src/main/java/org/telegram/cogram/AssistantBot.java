@@ -130,10 +130,19 @@ final class AssistantBot {
 
     private Stream stream;
 
+    private static String storeName(int account) {
+        return "assistant_" + account;
+    }
+
+    /** Deletes the account's conversations, as signing out does. */
+    static void forget(int account) {
+        SettingsDatabase.of(ApplicationLoader.applicationContext).write(storeName(account), true, java.util.Collections.emptyMap());
+    }
+
     AssistantBot(Host host, int account) {
         this.host = host;
         this.database = SettingsDatabase.of(ApplicationLoader.applicationContext);
-        this.name = "assistant_" + account;
+        this.name = storeName(account);
         importOld(new File(ApplicationLoader.getFilesDirFixed(), account == 0 ? OLD_FILE : account + "_" + OLD_FILE));
         this.replies = AssistantReplySource.forAccount(account);
         load();

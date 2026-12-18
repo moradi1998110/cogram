@@ -421,6 +421,10 @@ public final class CogramGateway {
         assistant = null;
         current.signOut();
         preferences().edit().remove(KEY_DEMO).apply();
+        if (scheduled != null) {
+            scheduled.clear();
+        }
+        SignOutCleanup.run(ApplicationLoader.applicationContext, account);
         return new TLRPC.TL_auth_loggedOut();
     }
 

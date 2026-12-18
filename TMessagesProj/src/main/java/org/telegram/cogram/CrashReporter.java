@@ -22,6 +22,8 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 /**
  * Keeps the reason for the last crash where {@link CrashReportActivity} can read it, because the
@@ -38,6 +40,10 @@ public final class CrashReporter {
     private static final int MAX_TRACE_CHARS = 20000;
     private static final int MIN_TRACE_RUN = 6;
     private static final String LOGCAT_LINES = "800";
+    /** A crash's text may quote what the person had open; it is kept no longer than a report is likely needed. */
+    private static final long MAX_CRASH_AGE_MILLIS = TimeUnit.DAYS.toMillis(7);
+    /** Whose address it was is not needed to find a fault; the server's part is. */
+    private static final Pattern ADDRESS = Pattern.compile("[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,})");
 
     private static Boolean reportProcess;
 
@@ -66,6 +72,10 @@ public final class CrashReporter {
     }
 
     public static void install(Context context) {
+        File crash = new File(context.getFilesDir(), CRASH_FILE);
+        if (crash.exists() && System.currentTimeMillis() - crash.lastModified() > MAX_CRASH_AGE_MILLIS && !crash.delete()) {
+            android.util.Log.w("CrashReporter", "an old crash was not deleted");
+        }
         // BuildVars sets its own handler when it loads, and that one must not replace this one.
         final boolean logsEnabled = BuildVars.LOGS_ENABLED;
         Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
@@ -99,6 +109,7 @@ public final class CrashReporter {
         StringBuilder report = new StringBuilder();
         appendDevice(context, report);
         report.append("Data key: ").append(DataKey.of(context).describe()).append('\n');
+        report.append("Data files: ").append(DataVault.describeFiles(context)).append('\n');
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             report.append("\n== Process exits ==\n");
             appendExitInfos(context, report);
@@ -107,7 +118,7 @@ public final class CrashReporter {
         appendCrashFile(context, report);
         report.append("\n== Logcat ==\n");
         appendLogcat(report);
-        return report.toString();
+        return ADDRESS.matcher(report).replaceAll("...@$1");
     }
 
     private static void appendDevice(Context context, StringBuilder report) {

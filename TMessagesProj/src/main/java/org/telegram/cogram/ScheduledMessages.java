@@ -88,6 +88,13 @@ public final class ScheduledMessages {
         arm();
     }
 
+    /** Forgets every scheduled message, as signing out leaves no one to send them. */
+    synchronized void clear() {
+        entries.clear();
+        preferences.edit().clear().apply();
+        arm();
+    }
+
     /** A scheduled message's request, answered here, or null when it is not one. */
     synchronized TLObject handle(TLObject request, GatewayBackend backend) {
         if (request instanceof TLRPC.TL_messages_sendMessage && ((TLRPC.TL_messages_sendMessage) request).schedule_date != 0) {

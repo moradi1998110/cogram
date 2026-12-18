@@ -126,7 +126,7 @@ public class MapsActivity extends BaseFragment implements MainTabsActivity.TabFr
     /** A search that has not answered by then says it found nothing, so the sheet never waits for good. */
     private static final long SEARCH_TIMEOUT_MS = 15000;
     private static final int MAX_RECENT_PLACES = 10;
-    private static final String RECENT_PREFERENCES = "cogram_maps_recent";
+    static final String RECENT_PREFERENCES = "cogram_maps_recent";
     private static final String RECENT_KEY = "places";
     private static final int SEARCH_BAR_HEIGHT = 48;
     /** The search bar's row, the place's card and the measure bar sit this close above the tab bar. */

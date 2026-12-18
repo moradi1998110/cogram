@@ -86,6 +86,20 @@ public final class DataVault {
         return true;
     }
 
+    /** For the crash report: how each database is kept now. */
+    static String describeFiles(Context context) {
+        StringBuilder text = new StringBuilder();
+        for (String name : DATABASES) {
+            boolean plain = context.getDatabasePath(name).exists();
+            boolean encrypted = context.getDatabasePath(EncryptedOpenHelper.encryptedName(name)).exists();
+            if (text.length() > 0) {
+                text.append(", ");
+            }
+            text.append(name).append(' ').append(encrypted ? (plain ? "encrypted, plain copy left" : "encrypted") : plain ? "plain" : "none");
+        }
+        return text.toString();
+    }
+
     /** Opens the screen that must come before the app's, if there is one; the caller then finishes. */
     public static boolean redirect(Activity activity) {
         if (locked) {
