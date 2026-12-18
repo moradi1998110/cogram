@@ -1177,7 +1177,7 @@ public class WallpapersListActivity extends BaseFragment implements Notification
         }
         if (catsWallpaper == null) {
             catsWallpaper = new ColorWallpaper(Theme.DEFAULT_BACKGROUND_SLUG, Theme.DEFAULT_WALLPAPER_COLORS[0], Theme.DEFAULT_WALLPAPER_COLORS[1], Theme.DEFAULT_WALLPAPER_COLORS[2], Theme.DEFAULT_WALLPAPER_COLORS[3]);
-            catsWallpaper.intensity = 0.34f;
+            catsWallpaper.intensity = Theme.DEFAULT_WALLPAPER_INTENSITY / 100f;
             //catsWallpaper.slug = "fqv01SQemVIBAAAApND8LDRUhRU";
         } else {
             wallPapers.remove(catsWallpaper);
