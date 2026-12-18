@@ -20,6 +20,14 @@ public interface GatewayBackend {
     /** Runs the task once the backend can answer requests. */
     void whenReady(Runnable runnable);
 
+    /**
+     * Runs a task that reads no stored text, such as a call's, once the backend is connected, also while the app's
+     * lock keeps that text shut.
+     */
+    default void whenConnected(Runnable runnable) {
+        whenReady(runnable);
+    }
+
     void setUpdatesListener(UpdatesListener listener);
 
     TLRPC.User selfUser();

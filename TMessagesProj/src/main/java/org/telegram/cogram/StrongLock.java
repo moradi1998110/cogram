@@ -58,7 +58,9 @@ public final class StrongLock {
 
     private static final Executor WORKER = Executors.newSingleThreadExecutor();
     private static final java.util.List<Runnable> LOCKING = new java.util.concurrent.CopyOnWriteArrayList<>();
-    private static boolean usbConnected;
+    // Whether the phone was plugged into a computer as the app was last unlocked: unlocking while plugged in is
+    // allowed, and only a new connection locks again.
+    private static volatile boolean usbAtUnlock;
     private static boolean listening;
 
     private StrongLock() {
@@ -78,23 +80,27 @@ public final class StrongLock {
             return;
         }
         listening = true;
+        // Broadcasts to an app in the background may come late, merged or not at all (Android 14+, and some phones'
+        // own freezers), so none is taken for a change: each says only how it is now, as does checkUsb.
         BroadcastReceiver usb = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
-                boolean connected = intent.getBooleanExtra(EXTRA_USB_CONNECTED, false);
-                boolean wasConnected = usbConnected;
-                usbConnected = connected;
-                // Only as it connects: the first, sticky, answer says only how it is now.
-                if (connected && !wasConnected && !isInitialStickyBroadcast()) {
-                    lockNow();
+                if (Intent.ACTION_POWER_DISCONNECTED.equals(intent.getAction())) {
+                    onUsbState(false, "power");
+                } else {
+                    onUsbState(intent.getBooleanExtra(EXTRA_USB_CONNECTED, false), "usb");
                 }
             }
         };
         try {
             ContextCompat.registerReceiver(context, usb, new IntentFilter(ACTION_USB_STATE), ContextCompat.RECEIVER_NOT_EXPORTED);
+            ContextCompat.registerReceiver(context, usb, new IntentFilter(Intent.ACTION_POWER_DISCONNECTED),
+                    ContextCompat.RECEIVER_NOT_EXPORTED);
         } catch (RuntimeException e) {
             Log.w(TAG, "no USB state: " + e.getClass().getSimpleName());
         }
+        // The content key opens with the passcode or the fingerprint, which is an unlock as well.
+        ContentKey.addOpenListener(StrongLock::onUnlocked);
         BroadcastReceiver autoLock = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
@@ -156,6 +162,41 @@ public final class StrongLock {
     /** The screen turned off. */
     public static void onScreenOff() {
         if (!DataVault.isLocked() && isLockOnScreenOff()) {
+            lockNow();
+        }
+    }
+
+    /** Whether the phone is plugged into a computer now, as the system last said. */
+    private static boolean usbConnectedNow() {
+        try {
+            Intent state = ContextCompat.registerReceiver(context(), null, new IntentFilter(ACTION_USB_STATE),
+                    ContextCompat.RECEIVER_NOT_EXPORTED);
+            return state != null && state.getBooleanExtra(EXTRA_USB_CONNECTED, false);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** The app was unlocked: plugged into a computer then, it stays open until a new connection. */
+    public static void onUnlocked() {
+        usbAtUnlock = usbConnectedNow();
+        Log.i(TAG, "unlocked, plugged into a computer: " + usbAtUnlock);
+    }
+
+    /** Called as the app comes to the screen: a connection whose broadcast was missed locks it all the same. */
+    public static void checkUsb() {
+        onUsbState(usbConnectedNow(), "resume");
+    }
+
+    /**
+     * Plugged into a computer, and not as the app was last unlocked: it locks. Unplugged: the next connection locks.
+     * Already locked, nothing changes (lockNow).
+     */
+    private static void onUsbState(boolean connected, String from) {
+        Log.i(TAG, "USB " + (connected ? "connected" : "not connected") + " (" + from + "), at unlock: " + usbAtUnlock);
+        if (!connected) {
+            usbAtUnlock = false;
+        } else if (!usbAtUnlock && !SharedConfig.appLocked) {
             lockNow();
         }
     }

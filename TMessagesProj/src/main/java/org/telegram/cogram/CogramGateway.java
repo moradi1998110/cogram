@@ -445,7 +445,10 @@ public final class CogramGateway {
         java.util.function.Consumer<Runnable> target = isPostMediaRequest(request) ? POST_MEDIA::execute
                 : isMediaRequest(request) ? mediaQueue::postRunnable : queue::postRunnable;
         final long received = System.currentTimeMillis();
-        current.whenReady(() -> {
+        // A call rings while the app is locked: Telegram rings only once the call is acknowledged, and calls read no
+        // stored text. Everything else waits for the passcode.
+        java.util.function.Consumer<Runnable> when = isCallRequest(request) ? current::whenConnected : current::whenReady;
+        when.accept(() -> {
             final long ready = System.currentTimeMillis();
             target.accept(() -> {
             final long started = System.currentTimeMillis();
@@ -840,6 +843,13 @@ public final class CogramGateway {
             return new TLRPC.TL_boolTrue();
         }
         return null;
+    }
+
+    private static boolean isCallRequest(TLObject request) {
+        return request instanceof TL_phone.requestCall || request instanceof TL_phone.acceptCall
+                || request instanceof TL_phone.receivedCall || request instanceof TL_phone.discardCall
+                || request instanceof TL_phone.setCallRating || request instanceof TL_phone.saveCallDebug
+                || request instanceof TL_phone.sendSignalingData;
     }
 
     private TLObject call(TLObject request) {

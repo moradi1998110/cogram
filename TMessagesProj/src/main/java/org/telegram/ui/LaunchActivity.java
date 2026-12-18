@@ -1480,6 +1480,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         SharedConfig.isWaitingForPasscodeEnter = true;
         PasscodeView.PasscodeViewDelegate delegate = view -> {
             SharedConfig.isWaitingForPasscodeEnter = false;
+            org.telegram.cogram.StrongLock.onUnlocked();
             if (passcodeSaveIntent != null) {
                 handleIntent(passcodeSaveIntent, passcodeSaveIntentIsNew, passcodeSaveIntentIsRestore, true, null, false, true);
                 passcodeSaveIntent = null;
@@ -8310,6 +8311,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
     private void onPasscodeResume() {
         org.telegram.cogram.StrongLock.cancelScheduledLock();
+        // Phogram: plugged into a computer while the app was away, and the broadcast missed.
+        org.telegram.cogram.StrongLock.checkUsb();
         if (lockRunnable != null) {
             if (BuildVars.LOGS_ENABLED) {
                 FileLog.d("cancel lockRunnable onPasscodeResume");

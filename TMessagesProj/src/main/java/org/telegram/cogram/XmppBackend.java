@@ -3772,6 +3772,15 @@ final class XmppBackend implements GatewayBackend {
     }
 
     @Override
+    public synchronized void whenConnected(Runnable runnable) {
+        if (service == null) {
+            waiting.add(runnable);
+        } else {
+            runnable.run();
+        }
+    }
+
+    @Override
     public synchronized void setUpdatesListener(UpdatesListener listener) {
         this.listener = listener;
     }
