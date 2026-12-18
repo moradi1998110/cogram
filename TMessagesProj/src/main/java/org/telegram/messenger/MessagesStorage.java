@@ -2285,6 +2285,9 @@ public class MessagesStorage extends BaseController {
                         storage.openDatabase(1);
                     } else {
                         // The empty one goes with what it held, or one on another key that the content key replaces.
+                        // Loads asked while locked may still be waiting (the gateway holds requests until the passcode);
+                        // they are let go first, so the dialogs load again from the database that opens now.
+                        AndroidUtilities.runOnUIThread(() -> storage.getMessagesController().forgetDialogsOnLock());
                         storage.fullReset();
                     }
                 });

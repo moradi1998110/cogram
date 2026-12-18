@@ -6485,9 +6485,10 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     /**
-     * Phogram: the app locked with the strict lock. The dialogs and their last messages leave memory, as the database
-     * they came from closed; the passcode loads them again (MessagesStorage.reopenForContentKey). Only what holds
-     * messages' text: users, chats and settings stay, so calls ring and the account goes on as it was.
+     * Phogram: the app locked with the strict lock, or opened again. The dialogs and their last messages leave memory,
+     * as the database they came from closed, and loads still waiting are let go; the database that opens next loads
+     * them again (MessagesStorage.reopenForContentKey). Only the chat list: users, chats and settings stay, so calls
+     * ring and the account goes on as it was. Topics, saved messages, drafts and notifications are not cleared here.
      */
     public void forgetDialogsOnLock() {
         dialogs_dict.clear();
@@ -6510,6 +6511,7 @@ public class MessagesController extends BaseController implements NotificationCe
         printingStrings.clear();
         printingStringsTypes.clear();
         lastPrintingStringCount = 0;
+        unreadUnmutedDialogs = 0;
         dialogsLoadedTillDate = Integer.MAX_VALUE;
         dialogsLoaded = false;
         nextDialogsCacheOffset.clear();

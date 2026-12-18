@@ -1443,8 +1443,18 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             // The phone's own stack keeps its first screen, the main one; a tablet's side stacks keep none.
             int keep = layout == actionBarLayout ? 1 : 0;
             List<BaseFragment> stack = layout.getFragmentStack();
-            for (int i = stack.size() - 1; i >= keep && i < stack.size(); i--) {
-                layout.removeFragmentFromStack(stack.get(i), true);
+            // Those under the top first, which go at once; the top last, so that nothing is destroyed under a screen
+            // that stays (a transition can keep the top from closing; the check below says so).
+            while (stack.size() > keep + 1) {
+                int before = stack.size();
+                layout.removeFragmentFromStack(stack.get(keep), true);
+                if (stack.size() >= before) {
+                    break;
+                }
+                closed++;
+            }
+            if (stack.size() > keep) {
+                layout.removeFragmentFromStack(stack.get(stack.size() - 1), true);
                 closed++;
             }
         }

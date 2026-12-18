@@ -245,6 +245,14 @@ public final class StrongLock {
      * memory while the app stays locked. On the main thread.
      */
     public static void checkForgotten() {
+        checkForgotten(true);
+    }
+
+    /**
+     * A load that began before the lock may still bring dialogs back, and a busy database may let them go late: the
+     * first time, what is found is let go again and looked at once more, and only then is it a problem.
+     */
+    private static void checkForgotten(boolean first) {
         ContentKey key = ContentKey.of(context());
         if (!SharedConfig.appLocked || !key.needsPasscode() || key.isOpen()) {
             return;
@@ -252,13 +260,20 @@ public final class StrongLock {
         int held = 0;
         for (int account = 0; account < UserConfig.MAX_ACCOUNT_COUNT; account++) {
             if (UserConfig.getInstance(account).isClientActivated()) {
-                held += org.telegram.messenger.MessagesController.getInstance(account).dialogsInMemory();
+                org.telegram.messenger.MessagesController controller = org.telegram.messenger.MessagesController.getInstance(account);
+                int found = controller.dialogsInMemory();
+                if (found > 0 && first) {
+                    controller.forgetDialogsOnLock();
+                }
+                held += found;
             }
         }
-        if (held > 0) {
-            LockLog.problem(held + " chats or last messages stayed in memory after locking");
+        if (held > 0 && first) {
+            AndroidUtilities.runOnUIThread(() -> checkForgotten(false), 3000);
+        } else if (held > 0) {
+            LockLog.problem(held + " dialogs or last messages of the chat list stayed in memory after locking");
         } else {
-            LockLog.event("check: no chats or last messages left in memory");
+            LockLog.event("check: the chat list holds no dialogs or last messages");
         }
     }
 
