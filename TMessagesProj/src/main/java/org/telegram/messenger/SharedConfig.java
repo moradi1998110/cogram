@@ -521,6 +521,10 @@ public class SharedConfig {
             SharedPreferences preferences = org.telegram.cogram.EncryptedPreferences.of(ApplicationLoader.applicationContext, "userconfing");
             saveIncomingPhotos = preferences.getBoolean("saveIncomingPhotos", false);
             passcodeHash = preferences.getString("passcodeHash1", "");
+            if (passcodeHash.isEmpty() && org.telegram.cogram.ContentKey.of(ApplicationLoader.applicationContext).needsPasscode()) {
+                // Phogram: the passcode was set but its settings were not saved; the content key still asks for it.
+                passcodeHash = PASSCODE_IN_CONTENT_KEY;
+            }
             appLocked = preferences.getBoolean("appLocked", false);
             passcodeType = preferences.getInt("passcodeType", 0);
             passcodeRetryInMs = preferences.getLong("passcodeRetryInMs", 0);
@@ -834,9 +838,20 @@ public class SharedConfig {
     }
 
     public static boolean checkPasscode(String passcode) {
-        // Phogram: the passcode is kept with Argon2id; an older hash is replaced the first time the passcode is right.
+        // Phogram: once the content key is wrapped by the passcode, the passcode is right exactly when it opens the key,
+        // which also opens the key, with a single Argon2id.
+        org.telegram.cogram.ContentKey contentKey = org.telegram.cogram.ContentKey.of(ApplicationLoader.applicationContext);
+        if (contentKey.needsPasscode()) {
+            return contentKey.unlock(passcode);
+        }
+        // Otherwise the passcode is kept with Argon2id; an older hash is replaced the first time the passcode is right,
+        // and the content key is then wrapped by it (a passcode set before this version, or a removal that stopped).
         if (org.telegram.cogram.PasscodeHash.isCurrent(passcodeHash)) {
-            return org.telegram.cogram.PasscodeHash.matches(passcode, passcodeSalt, passcodeHash);
+            boolean right = org.telegram.cogram.PasscodeHash.matches(passcode, passcodeSalt, passcodeHash);
+            if (right && !contentKey.bind(passcode)) {
+                FileLog.e("cogram: the content key is not wrapped by the passcode yet");
+            }
+            return right;
         }
         boolean result = false;
         if (passcodeSalt.length == 0) {
@@ -860,6 +875,9 @@ public class SharedConfig {
         return result;
     }
 
+    /** Phogram: marks a passcode set while the content key needs one but the settings lost it, so the lock still shows. */
+    private static final String PASSCODE_IN_CONTENT_KEY = "content-key";
+
     /**
      * Phogram: keeps the passcode as an Argon2id hash with a new salt, without saving. Answers false, and changes
      * nothing, when the hash could not be made.
@@ -869,6 +887,13 @@ public class SharedConfig {
             byte[] salt = new byte[org.telegram.cogram.PasscodeHash.SALT_LENGTH];
             Utilities.random.nextBytes(salt);
             String hash = org.telegram.cogram.PasscodeHash.make(passcode, salt);
+            // The content key is wrapped by the new passcode first: the settings never name a passcode it does not take.
+            org.telegram.cogram.ContentKey contentKey = org.telegram.cogram.ContentKey.of(ApplicationLoader.applicationContext);
+            if (!contentKey.bind(passcode) && contentKey.needsPasscode() && !contentKey.unlock(passcode)) {
+                // An earlier passcode wraps it and it is shut, or the keystore failed: the passcode stays as it was.
+                FileLog.e("cogram: the content key was not wrapped by the new passcode");
+                return false;
+            }
             passcodeSalt = salt;
             passcodeHash = hash;
             return true;
@@ -887,6 +912,8 @@ public class SharedConfig {
         badPasscodeTries = 0;
         passcodeHash = "";
         passcodeSalt = new byte[0];
+        // Phogram: the last account signed out, and what the content key encrypted went with it.
+        org.telegram.cogram.ContentKey.of(ApplicationLoader.applicationContext).reset();
         autoLockIn = 60 * 60;
         lastPauseTime = 0;
         useFingerprintLock = true;

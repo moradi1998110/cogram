@@ -289,6 +289,13 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
                                 .setMessage(LocaleController.getString(R.string.DisablePasscodeConfirmMessage))
                                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                                 .setPositiveButton(LocaleController.getString(R.string.DisablePasscodeTurnOff), (dialog, which) -> {
+                                    // Phogram: the content key goes back to the keystore alone first; should that fail,
+                                    // the passcode stays, so that it never wraps a key the settings no longer ask for.
+                                    org.telegram.cogram.ContentKey contentKey = org.telegram.cogram.ContentKey.of(ApplicationLoader.applicationContext);
+                                    if (contentKey.needsPasscode() && !contentKey.unbind()) {
+                                        Toast.makeText(getParentActivity(), LocaleController.getString(R.string.ErrorOccurred), Toast.LENGTH_SHORT).show();
+                                        return;
+                                    }
                                     SharedConfig.passcodeHash = "";
                                     SharedConfig.appLocked = false;
                                     SharedConfig.saveConfig();

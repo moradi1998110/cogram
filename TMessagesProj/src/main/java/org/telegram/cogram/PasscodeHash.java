@@ -50,7 +50,8 @@ public final class PasscodeHash {
         return expected != null && MessageDigest.isEqual(expected, actual);
     }
 
-    private static byte[] derive(String passcode, byte[] salt) {
+    /** The passcode made into {@link #LENGTH} bytes with Argon2id; also the key {@link ContentKey} wraps with it. */
+    static byte[] derive(String passcode, byte[] salt) {
         if (salt.length != SALT_LENGTH) {
             throw new IllegalArgumentException("a salt of " + salt.length + " bytes");
         }

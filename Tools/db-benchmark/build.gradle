@@ -48,7 +48,7 @@ def appSources = tasks.register('copyAppSources', Copy) {
     from('../../TMessagesProj/src/main/java') {
         include 'org/telegram/cogram/DataKey.java', 'org/telegram/cogram/DataMove.java',
                 'org/telegram/cogram/SettingsDatabase.java', 'org/telegram/cogram/EncryptedPreferences.java',
-                'org/telegram/cogram/PasscodeHash.java'
+                'org/telegram/cogram/PasscodeHash.java', 'org/telegram/cogram/ContentKey.java'
     }
     from('../../xmpp-core/src/main/java') {
         include 'eu/siacs/conversations/persistance/EncryptedOpenHelper.java'

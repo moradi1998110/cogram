@@ -125,6 +125,7 @@ public final class DataVault {
         boolean plain = new File(context.getFilesDir(), "cache4.db").exists();
         boolean encrypted = new File(context.getFilesDir(), "cache4.db-encrypted").exists();
         text.append(", cache4.db ").append(encrypted ? (plain ? "encrypted, plain copy left" : "encrypted") : plain ? "plain" : "none");
+        text.append(", content key ").append(ContentKey.of(context).describe());
         return text.toString();
     }
 
