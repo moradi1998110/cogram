@@ -388,6 +388,11 @@ final class XmppBackend implements GatewayBackend {
     /** Phogram's content key: while it is shut, the engine receives and stores, and nothing reaches Telegram. */
     private final ContentKey contentKey = ContentKey.of(context);
     private final AtomicBoolean contentListening = new AtomicBoolean();
+    // From the moment the app locks until the passcode: requests wait and Telegram hears nothing, as while the content
+    // key is shut, so that nothing reads the text the engine keeps encrypted meanwhile.
+    private volatile boolean locking;
+    // The work that keeps the engine's text encrypted as the app locks, until it ended.
+    private java.util.concurrent.Future<?> lockingWork;
 
     private void onServiceReady(XmppConnectionService connected) {
         // Before the engine connects, so no caption that comes while it catches up is missed.
@@ -421,13 +426,14 @@ final class XmppBackend implements GatewayBackend {
             service = connected;
             ready = new ArrayList<>();
             // Requests read messages' text, which waits for the passcode while the content key is shut.
-            if (!contentKey.isShut()) {
+            if (!contentClosed()) {
                 ready.addAll(waiting);
                 waiting.clear();
             }
         }
         if (contentListening.compareAndSet(false, true)) {
             ContentKey.addOpenListener(this::onContentOpened);
+            StrongLock.addLockingListener(this::onContentLocking);
         }
         if (contentKey.needsPasscode() && contentKey.isOpen()) {
             // The passcode came while the engine read its storage, before this listened: what it read is read again.
@@ -460,17 +466,89 @@ final class XmppBackend implements GatewayBackend {
      * The passcode opened the content key: the messages the engine read from storage while it was shut are read again,
      * the requests that waited go on, Telegram catches up, and text written plain before the passcode is encrypted.
      */
+    /**
+     * The app is locking, and the content key is still open: the text of the messages the engine holds is kept in
+     * memory as it is stored, encrypted, until the passcode opens it again (onContentOpened). Messages still on their
+     * way out keep theirs. What arrives while locked is held as it came until then.
+     */
+    private void onContentLocking() {
+        XmppConnectionService engine;
+        synchronized (this) {
+            // Requests run holding this lock, so none is reading as it is set.
+            locking = true;
+            engine = service;
+        }
+        if (engine == null) {
+            return;
+        }
+        // On the queue that syncs with Telegram, so that no sync is reading meanwhile; waited for, as the key must
+        // still be open.
+        java.util.concurrent.Future<?> done;
+        done = events.submit(() -> {
+            int closed = 0;
+            for (Conversation conversation : engine.getConversations()) {
+                ArrayList<Message> messages = new ArrayList<>();
+                conversation.populateWithMessages(messages);
+                for (Message message : messages) {
+                    if (message.encodeLoaded()) {
+                        closed++;
+                    }
+                }
+            }
+            if (BuildVars.LOGS_ENABLED) {
+                FileLog.d("cogram: locking, " + closed + " messages kept encrypted in memory");
+            }
+        });
+        synchronized (this) {
+            lockingWork = done;
+        }
+        try {
+            done.get(10, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+            FileLog.e("cogram: messages not all kept encrypted as the app locked: " + e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * The key opened again: the work of an earlier lock that did not end in time either never starts or is waited
+     * for, so that it encrypts nothing after it is read again.
+     */
+    private void finishLockingWork() {
+        java.util.concurrent.Future<?> work;
+        synchronized (this) {
+            work = lockingWork;
+            lockingWork = null;
+        }
+        if (work == null || work.cancel(false)) {
+            return;
+        }
+        try {
+            work.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.CancellationException e) {
+            FileLog.e("cogram: the lock's work failed: " + e.getClass().getSimpleName());
+        }
+    }
+
+    /** Whether text read with the content key is out of reach: shut, or put away as the app locked. */
+    private boolean contentClosed() {
+        return locking || contentKey.isShut();
+    }
+
     private void onContentOpened() {
         XmppConnectionService engine;
         ArrayList<Runnable> ready;
         synchronized (this) {
             engine = service;
-            if (engine == null) {
-                return;
-            }
-            ready = new ArrayList<>(waiting);
-            waiting.clear();
         }
+        if (engine == null) {
+            locking = false;
+            return;
+        }
+        finishLockingWork();
         int opened = 0;
         for (Conversation conversation : engine.getConversations()) {
             ArrayList<Message> messages = new ArrayList<>();
@@ -487,6 +565,12 @@ final class XmppBackend implements GatewayBackend {
                 }
             }
         }
+        synchronized (this) {
+            // Read again before anything asks for text: only now do requests and syncs go on.
+            locking = false;
+            ready = new ArrayList<>(waiting);
+            waiting.clear();
+        }
         if (BuildVars.LOGS_ENABLED) {
             FileLog.d("cogram: content opened, " + opened + " messages read again, " + ready.size() + " requests go on");
         }
@@ -499,7 +583,8 @@ final class XmppBackend implements GatewayBackend {
             try {
                 ContentColumns columns = DataVault.columns(context);
                 int moved = ContentMigration.run(engine.databaseBackend.getWritableDatabase(), contentKey, columns,
-                        ContentMigration.ENGINE_MESSAGES, ContentMigration.ENGINE_EDITS);
+                        ContentMigration.ENGINE_MESSAGES);
+                moved += ContentMigration.runEdits(engine.databaseBackend.getWritableDatabase(), contentKey, columns);
                 moved += ContentMigration.run(ids.getWritableDatabase(), contentKey, columns, ContentMigration.APP);
                 if (org.telegram.cogram.drawings.DrawingsStore.exists()) {
                     net.zetetic.database.sqlcipher.SQLiteDatabase drawings = org.telegram.cogram.drawings.DrawingsStore.get().getWritableDatabase();
@@ -633,7 +718,7 @@ final class XmppBackend implements GatewayBackend {
 
     /** Passes on what the engine has that Telegram has not seen. */
     private void sync() {
-        if (contentKey.isShut()) {
+        if (contentClosed()) {
             // Stored but not readable until the passcode: Telegram hears of it then, and now only a notice without text.
             XmppConnectionService engine;
             synchronized (this) {
@@ -3649,7 +3734,7 @@ final class XmppBackend implements GatewayBackend {
 
     @Override
     public synchronized void whenReady(Runnable runnable) {
-        if (service == null || contentKey.isShut()) {
+        if (service == null || contentClosed()) {
             waiting.add(runnable);
             if (BuildVars.LOGS_ENABLED) {
                 FileLog.d("cogram: request waits for the engine, waiting = " + waiting.size());

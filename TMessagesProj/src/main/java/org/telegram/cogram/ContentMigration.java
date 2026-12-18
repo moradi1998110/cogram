@@ -25,17 +25,10 @@ final class ContentMigration {
         final String column;
         final String bound;
         final String[] row;
-        /** A value left as it is, as one that says nothing; null for none. A constant of this class, never input. */
-        final String keep;
         /** Bytes, which are encoded as Base64 text; see XmppIdMap.putSentMedia. */
         boolean blob;
 
         Column(String table, String column, String bound, String... row) {
-            this(null, table, column, bound, row);
-        }
-
-        private Column(String keep, String table, String column, String bound, String[] row) {
-            this.keep = keep;
             this.table = table;
             this.column = column;
             this.bound = bound;
@@ -45,8 +38,6 @@ final class ContentMigration {
 
     // As the engine writes them (Message.TABLENAME, BODY, UUID), written out so that this compiles without the engine.
     static final Column ENGINE_MESSAGES = new Column("messages", "body", "body", "uuid");
-    // The earlier text of edited messages (Message.EDITED); "[]", no edits, stays as it is (see Message.editsToStore).
-    static final Column ENGINE_EDITS = new Column("[]", "messages", "edited", "edited", new String[]{"uuid"});
     // As XmppIdMap writes them.
     static final Column[] APP = {
             new Column("comments", "body", "comments.body", "owner", "item", "comment"),
@@ -121,9 +112,6 @@ final class ContentMigration {
         }
         select.append(" FROM ").append(target.table).append(" WHERE ").append(target.column).append(" IS NOT NULL AND ")
                 .append(target.column).append(" != '' AND ").append(condition);
-        if (target.keep != null) {
-            select.append(" AND ").append(target.column).append(" != '").append(target.keep).append('\'');
-        }
         // In order of rows, from after the last one seen: rows left as they are are not read again.
         select.append(" AND rowid > ? ORDER BY rowid LIMIT ").append(BATCH);
         String update = target.column + " = ? AND rowid = ?";
@@ -185,6 +173,98 @@ final class ContentMigration {
             }
         }
         return moved;
+    }
+
+    /**
+     * The earlier texts of edited messages (Message.EDITED, a JSON list of edits), as Message.editsToStore keeps them:
+     * each body encoded like a message's text, bound to the row the edit names, or to the message's uuid where it
+     * names none, which it then does. Texts sealed while the key was shut are encrypted with the open key.
+     */
+    static int runEdits(SQLiteDatabase db, ContentKey key, ContentColumns columns) {
+        String select = "SELECT rowid, uuid, edited FROM messages WHERE edited LIKE '%\"body\"%' AND rowid > ? ORDER BY rowid LIMIT "
+                + BATCH;
+        String update = "rowid = ? AND edited = ?";
+        int moved = 0;
+        long last = -1;
+        while (key.needsPasscode() && key.isOpen()) {
+            ArrayList<String[]> batch = new ArrayList<>();
+            try (Cursor cursor = db.rawQuery(select, new String[]{String.valueOf(last)})) {
+                while (cursor.moveToNext()) {
+                    batch.add(new String[]{cursor.getString(0), cursor.getString(1), cursor.getString(2)});
+                }
+            }
+            if (batch.isEmpty()) {
+                break;
+            }
+            last = Long.parseLong(batch.get(batch.size() - 1)[0]);
+            int changed = 0;
+            db.beginTransaction();
+            try {
+                for (String[] found : batch) {
+                    String edits;
+                    try {
+                        edits = encodeEdits(found[2], found[1], columns);
+                    } catch (org.json.JSONException e) {
+                        // Not edits as the engine writes them: left as they are.
+                        continue;
+                    }
+                    if (edits == null) {
+                        continue;
+                    }
+                    ContentValues values = new ContentValues();
+                    values.put("edited", edits);
+                    changed += db.update("messages", values, update, new String[]{found[0], found[2]});
+                }
+                db.setTransactionSuccessful();
+            } catch (IllegalStateException e) {
+                Log.w(TAG, "stopped: the key did not encrypt");
+                return moved;
+            } finally {
+                db.endTransaction();
+            }
+            moved += changed;
+            if (batch.size() < BATCH) {
+                break;
+            }
+        }
+        return moved;
+    }
+
+    /** The edits with every body encrypted with the open key; null when none needed it. */
+    static String encodeEdits(String stored, String uuid, ContentColumns columns) throws org.json.JSONException {
+        org.json.JSONArray edits = new org.json.JSONArray(stored);
+        boolean changed = false;
+        for (int i = 0; i < edits.length(); i++) {
+            org.json.JSONObject edit = edits.optJSONObject(i);
+            if (edit == null || edit.isNull("body")) {
+                continue;
+            }
+            String body = edit.getString("body");
+            String row = edit.isNull("row") ? uuid : edit.getString("row");
+            String plain;
+            if (!ContentColumns.isEncodedValue(body)) {
+                plain = body;
+            } else if (body.startsWith(ContentColumns.PREFIX + ContentColumns.SEALED)) {
+                plain = columns.decode("body", row, body);
+                if (plain.equals(body)) {
+                    // Not opened: it stays as it is.
+                    continue;
+                }
+            } else {
+                continue;
+            }
+            if (plain.isEmpty()) {
+                continue;
+            }
+            String encoded = columns.encode("body", row, plain, false);
+            if (encoded == null) {
+                throw new IllegalStateException("not encrypted");
+            }
+            edit.put("body", encoded);
+            edit.put("row", row);
+            changed = true;
+        }
+        return changed ? edits.toString() : null;
     }
 
     /** Encodes bytes stored before the passcode, as Base64 text through the codec, as the app writes them now. */

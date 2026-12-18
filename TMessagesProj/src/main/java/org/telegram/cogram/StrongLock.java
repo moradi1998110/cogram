@@ -43,6 +43,10 @@ public final class StrongLock {
     private static final String ERASE_AFTER = "erase_after_tries";
     private static final String DURESS_SALT = "duress_salt";
     private static final String DURESS_HASH = "duress_hash";
+    // The duress code is kept as an HMAC, by a keystore key that works only while the phone is unlocked, of its
+    // Argon2id hash: a copy of the settings alone, or a phone taken while locked, gives no way to test codes.
+    private static final String DURESS_ALIAS = "phogram-duress";
+    private static final String DURESS_FORMAT = "k1:";
     // The broadcast Android sends as USB connects and disconnects; not in the public API, though long stable.
     private static final String ACTION_USB_STATE = "android.hardware.usb.action.USB_STATE";
     private static final String EXTRA_USB_CONNECTED = "connected";
@@ -53,6 +57,7 @@ public final class StrongLock {
     public static final int[] ERASE_CHOICES = {0, 5, 10, 15};
 
     private static final Executor WORKER = Executors.newSingleThreadExecutor();
+    private static final java.util.List<Runnable> LOCKING = new java.util.concurrent.CopyOnWriteArrayList<>();
     private static boolean usbConnected;
     private static boolean listening;
 
@@ -181,6 +186,11 @@ public final class StrongLock {
         });
     }
 
+    /** Runs as the app locks, on a worker thread, before the content key leaves memory. */
+    public static void addLockingListener(Runnable listener) {
+        LOCKING.add(listener);
+    }
+
     /**
      * The app locked: the content key leaves memory and Telegram's databases close, until the passcode. Nothing changes
      * without a Phogram passcode, or once it is locked already.
@@ -194,6 +204,14 @@ public final class StrongLock {
             return;
         }
         WORKER.execute(() -> {
+            // What holds text read with the key puts it away first, while the key can still encrypt it.
+            for (Runnable listener : LOCKING) {
+                try {
+                    listener.run();
+                } catch (RuntimeException e) {
+                    Log.e(TAG, "a locking listener failed: " + e.getClass().getSimpleName());
+                }
+            }
             key.lock();
             LockedNotice.startCounting();
             // Its databases are opened again as the key now asks: the empty one, until the passcode.
@@ -282,15 +300,78 @@ public final class StrongLock {
         }
         byte[] salt = new byte[PasscodeHash.SALT_LENGTH];
         new SecureRandom().nextBytes(salt);
+        String hash;
+        try {
+            makeDuressKey();
+            hash = duressHash(code, salt);
+        } catch (java.security.GeneralSecurityException | java.io.IOException | RuntimeException e) {
+            Log.e(TAG, "no duress code: " + e.getClass().getSimpleName());
+            return false;
+        }
         preferences().edit()
                 .putString(DURESS_SALT, Base64.encodeToString(salt, Base64.NO_WRAP))
-                .putString(DURESS_HASH, PasscodeHash.make(code, salt))
+                .putString(DURESS_HASH, hash)
                 .apply();
         return true;
     }
 
     public static void removeDuressCode() {
         preferences().edit().remove(DURESS_SALT).remove(DURESS_HASH).apply();
+        deleteDuressKey();
+    }
+
+    /** A new keystore key for the duress code, in place of any earlier one. */
+    private static void makeDuressKey() throws java.security.GeneralSecurityException {
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            try {
+                generateDuressKey(true);
+                return;
+            } catch (java.security.GeneralSecurityException | RuntimeException e) {
+                // Some phones refuse it, as without a screen lock.
+                Log.w(TAG, "duress key not bound to an unlocked phone: " + e.getClass().getSimpleName());
+            }
+        }
+        generateDuressKey(false);
+    }
+
+    private static void generateDuressKey(boolean unlockedDevice) throws java.security.GeneralSecurityException {
+        android.security.keystore.KeyGenParameterSpec.Builder spec = new android.security.keystore.KeyGenParameterSpec.Builder(
+                DURESS_ALIAS, android.security.keystore.KeyProperties.PURPOSE_SIGN);
+        if (unlockedDevice && android.os.Build.VERSION.SDK_INT >= 28) {
+            spec.setUnlockedDeviceRequired(true);
+        }
+        javax.crypto.KeyGenerator generator = javax.crypto.KeyGenerator.getInstance(
+                android.security.keystore.KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore");
+        generator.init(spec.build());
+        generator.generateKey();
+    }
+
+    private static void deleteDuressKey() {
+        try {
+            java.security.KeyStore store = java.security.KeyStore.getInstance("AndroidKeyStore");
+            store.load(null);
+            store.deleteEntry(DURESS_ALIAS);
+        } catch (java.security.GeneralSecurityException | java.io.IOException | RuntimeException e) {
+            Log.w(TAG, "the duress key was not deleted: " + e.getClass().getSimpleName());
+        }
+    }
+
+    /** The stored form of a code: the keystore's HMAC of its Argon2id hash. */
+    private static String duressHash(String code, byte[] salt) throws java.security.GeneralSecurityException, java.io.IOException {
+        java.security.KeyStore store = java.security.KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        java.security.Key key = store.getKey(DURESS_ALIAS, null);
+        if (key == null) {
+            throw new java.security.UnrecoverableKeyException("no duress key");
+        }
+        byte[] derived = PasscodeHash.derive(code, salt);
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(key);
+            return DURESS_FORMAT + Base64.encodeToString(mac.doFinal(derived), Base64.NO_WRAP);
+        } finally {
+            java.util.Arrays.fill(derived, (byte) 0);
+        }
     }
 
     /**
@@ -313,13 +394,23 @@ public final class StrongLock {
         if (hash == null || salt == null) {
             return false;
         }
-        byte[] saltBytes;
-        try {
-            saltBytes = Base64.decode(salt, Base64.NO_WRAP);
-        } catch (IllegalArgumentException e) {
+        if (!hash.startsWith(DURESS_FORMAT)) {
+            // Kept in an earlier form, which a copy of the settings could test: it goes, and is to be set again.
+            removeDuressCode();
             return false;
         }
-        return PasscodeHash.matches(passcode, saltBytes, hash);
+        try {
+            byte[] saltBytes = Base64.decode(salt, Base64.NO_WRAP);
+            if (saltBytes.length != PasscodeHash.SALT_LENGTH) {
+                return false;
+            }
+            return java.security.MessageDigest.isEqual(hash.getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                    duressHash(passcode, saltBytes).getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        } catch (java.security.GeneralSecurityException | java.io.IOException | RuntimeException e) {
+            // The keystore lost its key, or the phone is locked: no code is taken for the duress code.
+            Log.w(TAG, "the duress code was not checked: " + e.getClass().getSimpleName());
+            return false;
+        }
     }
 
     /** A new passcode that is the duress code takes its place: the duress code goes, so the passcode erases nothing. */
@@ -332,6 +423,7 @@ public final class StrongLock {
     /** The passcode was removed: what it protected with goes with it. */
     public static void clearSettings() {
         preferences().edit().remove(SCREEN_OFF).remove(ERASE_AFTER).remove(DURESS_SALT).remove(DURESS_HASH).apply();
+        deleteDuressKey();
     }
 
     /**

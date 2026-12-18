@@ -182,17 +182,38 @@ public final class ContentMigrationCheck {
         expect("migration_media_second_run_none", ContentMigration.run(db, key, columns, sent) == 0, "moved again");
     }
 
-    /** The earlier text of an edited message, as the engine keeps it; no edits ("[]") stay as they are. */
+    /**
+     * The earlier texts of an edited message, as the engine keeps them: each body encrypted, bound to the row its edit
+     * names (the uuid the message had then) or to the message's; ids and times stay as they are, and so do no edits.
+     */
     private void runEdits(SQLiteDatabase db, ContentKey key, ContentColumns columns) {
-        String edits = "[{\"id\":\"a\",\"body\":\"before " + WORD + "\"}]";
+        String sealedEarlier = columns.encode("body", "old-uuid", "first " + WORD, true);
+        String edits = "[{\"id\":\"a\",\"sentAt\":1700000000000,\"body\":\"" + sealedEarlier + "\",\"row\":\"old-uuid\"},"
+                + "{\"id\":\"b\",\"sentAt\":1700000001000,\"body\":\"before " + WORD + "\"},"
+                + "{\"id\":\"c\",\"sentAt\":1700000002000}]";
         ContentValues edited = new ContentValues();
         edited.put("edited", edits);
         db.update("messages", edited, "uuid = ?", new String[]{"row-5"});
-        int moved = ContentMigration.run(db, key, columns, ContentMigration.ENGINE_EDITS);
+        int moved = ContentMigration.runEdits(db, key, columns);
         expect("migration_edits_moved", moved == 1, "moved " + moved);
-        String stored = text(db, "SELECT edited FROM messages WHERE uuid = 'row-5'");
-        expect("migration_edits_read", ContentColumns.isEncodedValue(stored) && edits.equals(columns.decode("edited", "row-5", stored)),
-                "the edits read differently");
+        boolean read = false;
+        try {
+            org.json.JSONArray stored = new org.json.JSONArray(text(db, "SELECT edited FROM messages WHERE uuid = 'row-5'"));
+            org.json.JSONObject first = stored.getJSONObject(0);
+            org.json.JSONObject second = stored.getJSONObject(1);
+            String firstBody = first.getString("body");
+            String secondBody = second.getString("body");
+            read = stored.length() == 3 && "a".equals(first.getString("id")) && first.getLong("sentAt") == 1700000000000L
+                    && firstBody.startsWith(ContentColumns.PREFIX + ContentColumns.SYMMETRIC)
+                    && ("first " + WORD).equals(columns.decode("body", "old-uuid", firstBody))
+                    && "row-5".equals(second.getString("row")) && ContentColumns.isEncodedValue(secondBody)
+                    && ("before " + WORD).equals(columns.decode("body", "row-5", secondBody))
+                    && stored.getJSONObject(2).isNull("body");
+        } catch (org.json.JSONException e) {
+            read = false;
+        }
+        expect("migration_edits_read", read, "the edits read differently");
+        expect("migration_edits_second_run_none", ContentMigration.runEdits(db, key, columns) == 0, "moved again");
         expect("migration_edits_none_kept", "[]".equals(text(db, "SELECT edited FROM messages WHERE uuid = 'row-6'")),
                 "no edits changed");
     }

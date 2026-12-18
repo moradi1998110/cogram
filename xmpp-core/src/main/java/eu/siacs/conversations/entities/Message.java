@@ -32,6 +32,7 @@ import im.conversations.android.json.Services;
 import java.io.File;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
@@ -120,8 +121,6 @@ public class Message extends AbstractEntity
     protected boolean carbon = false;
     protected boolean oob = false;
     protected List<Edit> edits = Collections.emptyList();
-    // The stored edits when they could not be decoded as the message was read; kept as they are until they can be.
-    protected String undecodedEdits = null;
     protected StorageLocation storageLocation;
     protected boolean read = true;
     protected String remoteMsgId = null;
@@ -271,14 +270,55 @@ public class Message extends AbstractEntity
     }
 
     /**
-     * The edits as stored: no edits say only that, and stay as they are; edits hold earlier text, which goes through the
-     * codec. Edits that could not be decoded are written back as they were read, unless the message was edited since.
+     * The edits as stored. Each earlier text goes through the codec as the message's text did when it was current,
+     * bound to the uuid the message had then, which the edit keeps: text that could not be decoded moves into the
+     * history as it is, and reads once the codec can decode it. The rest (ids, times) stays as it is, so that
+     * corrections and duplicates are told apart at every moment.
      */
     private String editsToStore() {
-        if (edits.isEmpty()) {
-            return undecodedEdits != null ? undecodedEdits : Services.GSON.toJson(edits);
+        return Services.GSON.toJson(transformEdits(edits, uuid, true));
+    }
+
+    /**
+     * Each edit's body encoded (when stored) or decoded (when read) by the codec, bound to the edit's row, or to the
+     * message's uuid for an edit that names none yet. Answers the same list when nothing changed.
+     */
+    /**
+     * The edits as stored, each body decoded where the codec can. Edits that a test build kept encoded as one value
+     * are decoded as such first.
+     */
+    protected static List<Edit> readEdits(final String uuid, final String stored) {
+        final String edits = ColumnCodec.decode(EDITED, uuid, stored);
+        if (ColumnCodec.isEncoded(edits)) {
+            return Collections.emptyList();
         }
-        return ColumnCodec.encode(EDITED, uuid, Services.GSON.toJson(edits));
+        return transformEdits(Edit.ofString(edits), uuid, false);
+    }
+
+    protected static List<Edit> transformEdits(final List<Edit> edits, final String uuid, final boolean encode) {
+        if (edits.isEmpty()) {
+            return edits;
+        }
+        final List<Edit> result = new ArrayList<>(edits.size());
+        boolean changed = false;
+        for (final Edit edit : edits) {
+            if (edit == null || edit.body() == null) {
+                result.add(edit);
+                continue;
+            }
+            final String row = edit.row() != null ? edit.row() : uuid;
+            final String body =
+                    encode
+                            ? ColumnCodec.encode(BODY, row, edit.body())
+                            : ColumnCodec.decode(BODY, row, edit.body());
+            if (body.equals(edit.body()) && row.equals(edit.row())) {
+                result.add(edit);
+            } else {
+                result.add(edit.withStoredBody(body, row));
+                changed = true;
+            }
+        }
+        return changed ? Collections.unmodifiableList(result) : edits;
     }
 
     /**
@@ -294,13 +334,35 @@ public class Message extends AbstractEntity
                 changed = true;
             }
         }
-        if (undecodedEdits != null && edits.isEmpty()) {
-            final String plain = ColumnCodec.decode(EDITED, uuid, undecodedEdits);
-            if (!ColumnCodec.isEncoded(plain)) {
-                edits = Edit.ofString(plain);
-                undecodedEdits = null;
+        final List<Edit> read = transformEdits(edits, uuid, false);
+        if (read != edits) {
+            edits = read;
+            changed = true;
+        }
+        return changed;
+    }
+
+    /**
+     * Keeps the text in memory as it is stored, encoded, so that only the codec reads it again (see decodeStored): for
+     * when the app locks. Messages still on their way out keep their text, which is still to be sent. Answers whether
+     * anything changed; nothing does where the codec does not encode.
+     */
+    public synchronized boolean encodeLoaded() {
+        if (status == STATUS_UNSEND || status == STATUS_WAITING || status == STATUS_OFFERED) {
+            return false;
+        }
+        boolean changed = false;
+        if (body != null && !body.isEmpty() && !ColumnCodec.isEncoded(body)) {
+            final String encoded = ColumnCodec.encode(BODY, uuid, body);
+            if (ColumnCodec.isEncoded(encoded)) {
+                setBody(encoded);
                 changed = true;
             }
+        }
+        final List<Edit> encoded = transformEdits(edits, uuid, true);
+        if (encoded != edits) {
+            edits = encoded;
+            changed = true;
         }
         return changed;
     }
@@ -308,8 +370,6 @@ public class Message extends AbstractEntity
     public static Message fromCursor(
             final Context context, final Cursor cursor, final Conversation conversation) {
         final String uuid = cursor.getString(cursor.getColumnIndexOrThrow(UUID));
-        final String storedEdits = cursor.getString(cursor.getColumnIndexOrThrow(EDITED));
-        final String edits = ColumnCodec.decode(EDITED, uuid, storedEdits);
         final Message message = new Message(
                 conversation,
                 cursor.getString(cursor.getColumnIndexOrThrow(UUID)),
@@ -330,7 +390,7 @@ public class Message extends AbstractEntity
                 cursor.getString(cursor.getColumnIndexOrThrow(SERVER_MSG_ID)),
                 cursor.getString(cursor.getColumnIndexOrThrow(FINGERPRINT)),
                 cursor.getInt(cursor.getColumnIndexOrThrow(READ)) > 0,
-                Edit.ofString(ColumnCodec.isEncoded(edits) ? null : edits),
+                readEdits(uuid, cursor.getString(cursor.getColumnIndexOrThrow(EDITED))),
                 cursor.getInt(cursor.getColumnIndexOrThrow(OOB)) > 0,
                 cursor.getString(cursor.getColumnIndexOrThrow(ERROR_MESSAGE)),
                 ReadByMarker.fromJsonString(
@@ -340,7 +400,6 @@ public class Message extends AbstractEntity
                 cursor.getString(cursor.getColumnIndexOrThrow(BODY_LANGUAGE)),
                 cursor.getString(cursor.getColumnIndexOrThrow(OCCUPANT_ID)),
                 Reaction.fromString(cursor.getString(cursor.getColumnIndexOrThrow(REACTIONS))));
-        message.undecodedEdits = ColumnCodec.isEncoded(edits) ? storedEdits : null;
         return message;
     }
 
@@ -657,7 +716,14 @@ public class Message extends AbstractEntity
         if (withoutLegacy.isEmpty()) {
             final var id = getMessageId();
             return Collections.singletonList(
-                    new Edit(id, serverMsgId, getSentAt(), body, encryption, axolotlFingerprint));
+                    new Edit(
+                            id,
+                            serverMsgId,
+                            getSentAt(),
+                            body,
+                            encryption,
+                            axolotlFingerprint,
+                            uuid));
         } else {
             final var body = BodyVersion.of(this);
             return ImmutableList.copyOf(
@@ -666,7 +732,7 @@ public class Message extends AbstractEntity
                             e -> {
                                 Preconditions.checkNotNull(e);
                                 if (e.body() == null || e.encryption() == null) {
-                                    return e.withBody(body);
+                                    return e.withBody(body, uuid);
                                 } else {
                                     return e;
                                 }
