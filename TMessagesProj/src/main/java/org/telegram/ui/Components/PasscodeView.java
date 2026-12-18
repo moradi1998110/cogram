@@ -1118,6 +1118,9 @@ public class PasscodeView extends FrameLayout implements NotificationCenter.Noti
                 if (backgroundDrawable instanceof MotionBackgroundDrawable) {
                     rotateBackgroundBack((MotionBackgroundDrawable) backgroundDrawable);
                 }
+                if (SharedConfig.passcodeUnreadable) {
+                    showDataUnreadable();
+                }
                 return;
             }
         }
@@ -1258,6 +1261,29 @@ public class PasscodeView extends FrameLayout implements NotificationCenter.Noti
                 }
             }
         }
+    }
+
+    /** Phogram: the passcode cannot be checked any more (see SharedConfig.passcodeUnreadable); erasing is the way on. */
+    private void showDataUnreadable() {
+        org.telegram.ui.ActionBar.AlertDialog.Builder builder = new org.telegram.ui.ActionBar.AlertDialog.Builder(getContext());
+        builder.setTitle(LocaleController.getString(R.string.PhogramDataUnreadableTitle));
+        builder.setMessage(LocaleController.getString(R.string.PhogramDataUnreadableText));
+        builder.setPositiveButton(LocaleController.getString(R.string.PhogramDataUnreadableErase), (dialog, which) -> {
+            // Asked once more: nothing of it comes back.
+            org.telegram.ui.ActionBar.AlertDialog.Builder confirm = new org.telegram.ui.ActionBar.AlertDialog.Builder(getContext());
+            confirm.setTitle(LocaleController.getString(R.string.PhogramDataUnreadableErase));
+            confirm.setMessage(LocaleController.getString(R.string.PhogramDataUnreadableConfirm));
+            confirm.setPositiveButton(LocaleController.getString(R.string.PhogramDataUnreadableErase),
+                    (d, w) -> org.telegram.messenger.Utilities.globalQueue.postRunnable(org.telegram.cogram.StrongLock::erase));
+            confirm.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+            org.telegram.ui.ActionBar.AlertDialog shown = confirm.show();
+            android.widget.TextView button = (android.widget.TextView) shown.getButton(android.content.DialogInterface.BUTTON_POSITIVE);
+            if (button != null) {
+                button.setTextColor(Theme.getColor(Theme.key_text_RedBold));
+            }
+        });
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        builder.show();
     }
 
     private void onPasscodeError() {
@@ -1450,6 +1476,10 @@ public class PasscodeView extends FrameLayout implements NotificationCenter.Noti
         // Phogram: while the content key is shut, the fingerprint unlocks only if it can open the key too.
         org.telegram.cogram.ContentKey contentKey = org.telegram.cogram.ContentKey.of(ApplicationLoader.applicationContext);
         if (contentKey.isShut() && !contentKey.hasBiometric()) {
+            return false;
+        }
+        // Phogram: nor when the passcode can no longer be checked; only erasing goes on from there.
+        if (SharedConfig.isPasscodeOnlyInContentKey() && !contentKey.needsPasscode()) {
             return false;
         }
         if (Build.VERSION.SDK_INT >= 23 && parentActivity != null && SharedConfig.useFingerprintLock) {

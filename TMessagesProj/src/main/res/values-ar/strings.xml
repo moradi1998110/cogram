@@ -1668,6 +1668,10 @@
     <string name="PhogramProtectionHeader">حماية فوكرام</string>
     <string name="PhogramLockScreenOff">القفل عند إطفاء الشاشة</string>
     <string name="PhogramEraseAfter">مسح كل البيانات</string>
+    <string name="PhogramDataUnreadableTitle">لا يمكن قراءة البيانات</string>
+    <string name="PhogramDataUnreadableText">المفتاح الذي يفتحه رمز القفل تالف أو مفقود على هذا الهاتف، فلم يعد أي رمز يفتح رسائلك، ولن يُقبل أي رمز. لاستعمال فوكرام من جديد امسح بياناته وسجّل الدخول مرة أخرى.</string>
+    <string name="PhogramDataUnreadableErase">مسح والبدء من جديد</string>
+    <string name="PhogramDataUnreadableConfirm">ستُمسح كل بيانات فوكرام على هذا الهاتف نهائيًا. يبقى حسابك، ويمكنك تسجيل الدخول مرة أخرى.</string>
     <string name="PhogramEraseNever">أبدًا</string>
     <string name="PhogramEraseAfterTries">بعد %1$d محاولات خاطئة</string>
     <string name="PhogramEraseConfirm">ستُمسح كل بيانات فوكرام نهائيًا بعد %1$d محاولات خاطئة لرمز القفل، ولا يمكن استرجاعها.</string>

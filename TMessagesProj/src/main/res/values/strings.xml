@@ -12045,6 +12045,10 @@
     <string name="PhogramProtectionHeader">Phogram protection</string>
     <string name="PhogramLockScreenOff">Lock when the screen turns off</string>
     <string name="PhogramEraseAfter">Erase all data</string>
+    <string name="PhogramDataUnreadableTitle">Data cannot be read</string>
+    <string name="PhogramDataUnreadableText">The key that the passcode opened is lost or damaged on this phone, so no passcode can open your messages any more, and none is accepted. To use Phogram again, erase its data and sign in again.</string>
+    <string name="PhogramDataUnreadableErase">Erase and start again</string>
+    <string name="PhogramDataUnreadableConfirm">All of Phogram\'s data on this phone will be erased for good. Your account stays, and you can sign in again.</string>
     <string name="PhogramEraseNever">Never</string>
     <string name="PhogramEraseAfterTries">After %1$d wrong passcodes</string>
     <string name="PhogramEraseConfirm">All of Phogram\'s data will be erased for good after %1$d wrong passcodes. It cannot be recovered.</string>

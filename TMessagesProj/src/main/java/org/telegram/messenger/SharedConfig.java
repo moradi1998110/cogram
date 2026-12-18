@@ -849,6 +849,23 @@ public class SharedConfig {
         if (org.telegram.cogram.StrongLock.checkDuress(passcode)) {
             return false;
         }
+        passcodeUnreadable = false;
+        if (PASSCODE_IN_CONTENT_KEY.equals(passcodeHash) && !contentKey.needsPasscode()) {
+            // Only the content key knew the passcode, and no copy wrapped by it is left.
+            if (contentKey.openWithoutPasscode()) {
+                // A removal of the passcode stopped after the key was wrapped without it: it is finished. Nothing is
+                // let in that the key did not already open by itself.
+                passcodeHash = "";
+                passcodeSalt = new byte[0];
+                appLocked = false;
+                saveConfig();
+                org.telegram.cogram.DataVault.updateContentWriting(ApplicationLoader.applicationContext);
+                return true;
+            }
+            // Lost or damaged: no passcode can be checked any more, and none is let in. The lock screen offers erasing.
+            passcodeUnreadable = true;
+            return false;
+        }
         if (contentKey.needsPasscode()) {
             boolean opened = contentKey.unlock(passcode);
             if (opened) {
@@ -900,6 +917,17 @@ public class SharedConfig {
 
     /** Phogram: marks a passcode set while the content key needs one but the settings lost it, so the lock still shows. */
     private static final String PASSCODE_IN_CONTENT_KEY = "content-key";
+
+    /**
+     * Phogram: the last passcode could not be checked at all, as the content key's copies wrapped by it are lost or
+     * damaged; the data they kept cannot be read, and only erasing lets the app be used again.
+     */
+    public static volatile boolean passcodeUnreadable;
+
+    /** Phogram: whether no hash of the passcode is kept, as only the content key checks it. */
+    public static boolean isPasscodeOnlyInContentKey() {
+        return PASSCODE_IN_CONTENT_KEY.equals(passcodeHash);
+    }
 
     /**
      * Phogram: once the content key is wrapped by the passcode, the passcode is checked by opening the key alone, and
