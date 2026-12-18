@@ -984,7 +984,7 @@ public class AddressBarList extends FrameLayout {
     }
 
     public static ArrayList<String> getRecentSearches(Context context) {
-        final SharedPreferences pref = context.getSharedPreferences("webhistory", Activity.MODE_PRIVATE);
+        final SharedPreferences pref = org.telegram.cogram.EncryptedPreferences.of(context, "webhistory");
         final ArrayList<String> queries = new ArrayList<>();
         final String json = pref.getString("queries_json", null);
         if (json != null) {
@@ -1011,7 +1011,7 @@ public class AddressBarList extends FrameLayout {
     }
 
     public static void pushRecentSearch(Context context, String query) {
-        final SharedPreferences pref = context.getSharedPreferences("webhistory", Activity.MODE_PRIVATE);
+        final SharedPreferences pref = org.telegram.cogram.EncryptedPreferences.of(context, "webhistory");
         final String json = pref.getString("queries_json", null);
         final ArrayList<QueryEntry> entries = new ArrayList<>();
         if (json != null) {
@@ -1065,7 +1065,7 @@ public class AddressBarList extends FrameLayout {
     }
 
     public static void clearRecentSearches(Context context) {
-        final SharedPreferences pref = context.getSharedPreferences("webhistory", Activity.MODE_PRIVATE);
+        final SharedPreferences pref = org.telegram.cogram.EncryptedPreferences.of(context, "webhistory");
         pref.edit().remove("queries_json").apply();
     }
 

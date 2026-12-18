@@ -54,7 +54,7 @@ public class HashtagSearchController {
         channelPostsSearch = new SearchResult(currentAccount);
         localPostsSearch = new SearchResult(currentAccount);
 
-        historyPreferences = ApplicationLoader.applicationContext.getSharedPreferences("hashtag_search_history" + currentAccount, Activity.MODE_PRIVATE);
+        historyPreferences = org.telegram.cogram.EncryptedPreferences.of(ApplicationLoader.applicationContext, "hashtag_search_history" + currentAccount);
         loadHistoryFromPref();
     }
 

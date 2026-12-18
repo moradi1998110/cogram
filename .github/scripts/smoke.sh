@@ -507,7 +507,7 @@ if [ "$(as_app head -c 15 databases/history-encrypted 2> /dev/null)" = "SQLite f
   echo "DATA FAILED: the encrypted database is plain" | tee -a "$OUT/steps.txt"
 fi
 check_data "settings encrypted" phogram_settings.db-encrypted yes
-if as_app ls shared_prefs files 2> /dev/null | grep -qE 'cogram_(xmpp|scheduled|maps_recent)\.xml|assistant\.json'; then
+if as_app ls shared_prefs files 2> /dev/null | grep -qE '(cogram_(xmpp|scheduled|maps_recent)|userconfing|userconfig[0-9]+|drafts[0-9]*|webhistory|web_recent_search|hashtag_search_history[0-9]+)\.xml|assistant\.json'; then
   echo "DATA FAILED: settings left in plain files"
 else
   echo "Data: no settings in plain files: ok"

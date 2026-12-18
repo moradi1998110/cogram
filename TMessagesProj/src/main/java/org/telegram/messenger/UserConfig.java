@@ -443,9 +443,9 @@ public class UserConfig extends BaseController {
 
     public SharedPreferences getPreferences() {
         if (currentAccount == 0) {
-            return ApplicationLoader.applicationContext.getSharedPreferences("userconfing", Context.MODE_PRIVATE);
+            return org.telegram.cogram.EncryptedPreferences.of(ApplicationLoader.applicationContext, "userconfing");
         } else {
-            return ApplicationLoader.applicationContext.getSharedPreferences("userconfig" + currentAccount, Context.MODE_PRIVATE);
+            return org.telegram.cogram.EncryptedPreferences.of(ApplicationLoader.applicationContext, "userconfig" + currentAccount);
         }
     }
 

@@ -161,9 +161,9 @@ public class MediaDataController extends BaseController {
         super(num);
 
         if (currentAccount == 0) {
-            draftPreferences = ApplicationLoader.applicationContext.getSharedPreferences("drafts", Activity.MODE_PRIVATE);
+            draftPreferences = org.telegram.cogram.EncryptedPreferences.of(ApplicationLoader.applicationContext, "drafts");
         } else {
-            draftPreferences = ApplicationLoader.applicationContext.getSharedPreferences("drafts" + currentAccount, Activity.MODE_PRIVATE);
+            draftPreferences = org.telegram.cogram.EncryptedPreferences.of(ApplicationLoader.applicationContext, "drafts" + currentAccount);
         }
         final ArrayList<TLRPC.Message> replyMessageOwners = new ArrayList<>();
         Map<String, ?> values = draftPreferences.getAll();

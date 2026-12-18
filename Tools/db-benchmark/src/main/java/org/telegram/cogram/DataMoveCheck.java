@@ -47,6 +47,7 @@ public final class DataMoveCheck {
         File directory = new File(context.getCacheDir(), "moves");
         directory.mkdirs();
         DataMoveCheck check = new DataMoveCheck(context, directory);
+        EncryptedOpenHelper.setKeys(name -> null);
         try {
             check.key.load();
             check.moves();

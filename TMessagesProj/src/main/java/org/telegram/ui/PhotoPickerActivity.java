@@ -1315,7 +1315,7 @@ public class PhotoPickerActivity extends BaseFragment implements NotificationCen
     }
 
     private void saveRecentSearch() {
-        SharedPreferences.Editor editor = ApplicationLoader.applicationContext.getSharedPreferences("web_recent_search", Activity.MODE_PRIVATE).edit();
+        SharedPreferences.Editor editor = org.telegram.cogram.EncryptedPreferences.of(ApplicationLoader.applicationContext, "web_recent_search").edit();
         editor.clear();
         editor.putInt("count", recentSearches.size());
         for (int a = 0, N = recentSearches.size(); a < N; a++) {
@@ -1325,7 +1325,7 @@ public class PhotoPickerActivity extends BaseFragment implements NotificationCen
     }
 
     private void loadRecentSearch() {
-        SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("web_recent_search", Activity.MODE_PRIVATE);
+        SharedPreferences preferences = org.telegram.cogram.EncryptedPreferences.of(ApplicationLoader.applicationContext, "web_recent_search");
         int count = preferences.getInt("count", 0);
         for (int a = 0; a < count; a++) {
             String str = preferences.getString("recent" + a, null);

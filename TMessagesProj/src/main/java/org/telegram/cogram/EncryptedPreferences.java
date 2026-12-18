@@ -19,7 +19,7 @@ import java.util.concurrent.FutureTask;
  * Android's do: values are read from memory, and a change is seen at once and written in the background. The first use
  * takes over what Android's preferences of the same name hold, and deletes those.
  */
-final class EncryptedPreferences implements SharedPreferences {
+public final class EncryptedPreferences implements SharedPreferences {
 
     private static final String TAG = "EncryptedPreferences";
     private static final Map<String, EncryptedPreferences> OPEN = new HashMap<>();
@@ -30,7 +30,7 @@ final class EncryptedPreferences implements SharedPreferences {
     private final String name;
     private final Map<String, Object> values;
 
-    static EncryptedPreferences of(Context context, String name) {
+    public static EncryptedPreferences of(Context context, String name) {
         synchronized (OPEN) {
             EncryptedPreferences preferences = OPEN.get(name);
             if (preferences == null) {

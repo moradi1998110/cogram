@@ -33,7 +33,14 @@ public abstract class EncryptedOpenHelper extends SQLiteOpenHelper {
                 }
             };
 
-    private static volatile Function<String, byte[]> keys = name -> null;
+    /**
+     * Until the app says, no database opens: opened plain while its encrypted form is the one in use, it would start
+     * empty, and what it holds would seem lost.
+     */
+    private static volatile Function<String, byte[]> keys =
+            name -> {
+                throw new IllegalStateException("opened before the keys were set: " + name);
+            };
 
     /**
      * @param keys gives each database's key by its name, or null where it is not encrypted. Set it before the first

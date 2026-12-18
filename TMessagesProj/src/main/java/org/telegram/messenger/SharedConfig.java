@@ -437,7 +437,7 @@ public class SharedConfig {
     public static void saveConfig() {
         synchronized (sync) {
             try {
-                SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("userconfing", Context.MODE_PRIVATE);
+                SharedPreferences preferences = org.telegram.cogram.EncryptedPreferences.of(ApplicationLoader.applicationContext, "userconfing");
                 SharedPreferences.Editor editor = preferences.edit();
                 editor.putBoolean("saveIncomingPhotos", saveIncomingPhotos);
                 editor.putString("passcodeHash1", passcodeHash);
@@ -518,7 +518,7 @@ public class SharedConfig {
 
             BackgroundActivityPrefs.prefs = ApplicationLoader.applicationContext.getSharedPreferences("background_activity", Context.MODE_PRIVATE);
 
-            SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("userconfing", Context.MODE_PRIVATE);
+            SharedPreferences preferences = org.telegram.cogram.EncryptedPreferences.of(ApplicationLoader.applicationContext, "userconfing");
             saveIncomingPhotos = preferences.getBoolean("saveIncomingPhotos", false);
             passcodeHash = preferences.getString("passcodeHash1", "");
             appLocked = preferences.getBoolean("appLocked", false);
@@ -834,24 +834,13 @@ public class SharedConfig {
     }
 
     public static boolean checkPasscode(String passcode) {
+        // Phogram: the passcode is kept with Argon2id; an older hash is replaced the first time the passcode is right.
+        if (org.telegram.cogram.PasscodeHash.isCurrent(passcodeHash)) {
+            return org.telegram.cogram.PasscodeHash.matches(passcode, passcodeSalt, passcodeHash);
+        }
+        boolean result = false;
         if (passcodeSalt.length == 0) {
-            boolean result = Utilities.MD5(passcode).equals(passcodeHash);
-            if (result) {
-                try {
-                    passcodeSalt = new byte[16];
-                    Utilities.random.nextBytes(passcodeSalt);
-                    byte[] passcodeBytes = passcode.getBytes("UTF-8");
-                    byte[] bytes = new byte[32 + passcodeBytes.length];
-                    System.arraycopy(passcodeSalt, 0, bytes, 0, 16);
-                    System.arraycopy(passcodeBytes, 0, bytes, 16, passcodeBytes.length);
-                    System.arraycopy(passcodeSalt, 0, bytes, passcodeBytes.length + 16, 16);
-                    passcodeHash = Utilities.bytesToHex(Utilities.computeSHA256(bytes, 0, bytes.length));
-                    saveConfig();
-                } catch (Exception e) {
-                    FileLog.e(e);
-                }
-            }
-            return result;
+            result = Utilities.MD5(passcode).equals(passcodeHash);
         } else {
             try {
                 byte[] passcodeBytes = passcode.getBytes("UTF-8");
@@ -860,12 +849,33 @@ public class SharedConfig {
                 System.arraycopy(passcodeBytes, 0, bytes, 16, passcodeBytes.length);
                 System.arraycopy(passcodeSalt, 0, bytes, passcodeBytes.length + 16, 16);
                 String hash = Utilities.bytesToHex(Utilities.computeSHA256(bytes, 0, bytes.length));
-                return passcodeHash.equals(hash);
+                result = passcodeHash.equals(hash);
             } catch (Exception e) {
                 FileLog.e(e);
             }
         }
-        return false;
+        if (result && setPasscode(passcode)) {
+            saveConfig();
+        }
+        return result;
+    }
+
+    /**
+     * Phogram: keeps the passcode as an Argon2id hash with a new salt, without saving. Answers false, and changes
+     * nothing, when the hash could not be made.
+     */
+    public static boolean setPasscode(String passcode) {
+        try {
+            byte[] salt = new byte[org.telegram.cogram.PasscodeHash.SALT_LENGTH];
+            Utilities.random.nextBytes(salt);
+            String hash = org.telegram.cogram.PasscodeHash.make(passcode, salt);
+            passcodeSalt = salt;
+            passcodeHash = hash;
+            return true;
+        } catch (RuntimeException | OutOfMemoryError e) {
+            FileLog.e(e);
+            return false;
+        }
     }
 
     public static void clearConfig() {
@@ -1773,7 +1783,7 @@ public class SharedConfig {
     }
 
     public static SharedPreferences getPreferences() {
-        return ApplicationLoader.applicationContext.getSharedPreferences("userconfing", Context.MODE_PRIVATE);
+        return org.telegram.cogram.EncryptedPreferences.of(ApplicationLoader.applicationContext, "userconfing");
     }
 
     public static boolean deviceIsLow() {

@@ -39,13 +39,16 @@ dependencies {
     implementation 'net.zetetic:sqlcipher-android:4.22.0'
     // The interfaces SQLCipher's classes implement; it declares them for running only, not for compiling.
     implementation 'androidx.sqlite:sqlite:2.7.0'
+    // The app has it through xmpp-core; the passcode's Argon2id comes from it.
+    implementation 'org.bouncycastle:bcprov-jdk18on:1.86'
 }
 
 // The app's own key, move and database opening, compiled here to check them against what can go wrong.
 def appSources = tasks.register('copyAppSources', Copy) {
     from('../../TMessagesProj/src/main/java') {
         include 'org/telegram/cogram/DataKey.java', 'org/telegram/cogram/DataMove.java',
-                'org/telegram/cogram/SettingsDatabase.java', 'org/telegram/cogram/EncryptedPreferences.java'
+                'org/telegram/cogram/SettingsDatabase.java', 'org/telegram/cogram/EncryptedPreferences.java',
+                'org/telegram/cogram/PasscodeHash.java'
     }
     from('../../xmpp-core/src/main/java') {
         include 'eu/siacs/conversations/persistance/EncryptedOpenHelper.java'

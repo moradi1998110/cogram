@@ -64,6 +64,7 @@ public final class DataVault {
         waitForMove(context);
         DataKey key = DataKey.of(context);
         if (!key.isInUse()) {
+            EncryptedOpenHelper.setKeys(name -> null);
             boolean made = key.isMade();
             FutureTask<Boolean> load = new FutureTask<>(() -> key.load() == DataKey.State.READY);
             new Thread(load, TAG).start();
