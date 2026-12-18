@@ -50,7 +50,7 @@ final class ContentColumns implements ColumnCodec.Codec {
     public String encode(String column, String row, String value) {
         // A message read while the key was shut keeps its stored value, which is written back as it is.
         // Empty text stays empty: the app's queries tell rows apart by it.
-        if (!writing || value == null || value.isEmpty() || isEncoded(value)) {
+        if (!writing || value == null || value.isEmpty() || isEncodedValue(value)) {
             return value;
         }
         String encoded = encode(column, row, value, !key.isOpen());
@@ -104,8 +104,13 @@ final class ContentColumns implements ColumnCodec.Codec {
         }
     }
 
+    @Override
+    public boolean isEncoded(String value) {
+        return isEncodedValue(value);
+    }
+
     /** Whether the stored value is encoded, opened or not. */
-    static boolean isEncoded(String stored) {
+    static boolean isEncodedValue(String stored) {
         return stored != null && stored.startsWith(PREFIX);
     }
 

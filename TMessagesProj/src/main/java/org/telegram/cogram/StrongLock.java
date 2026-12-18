@@ -14,6 +14,8 @@ import androidx.core.content.ContextCompat;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.MessagesStorage;
+import org.telegram.messenger.NotificationsController;
+import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.ui.LaunchActivity;
 
@@ -121,6 +123,9 @@ public final class StrongLock {
      * without a Phogram passcode, or once it is locked already.
      */
     public static void onAppLocked() {
+        // Notifications already shown are drawn again without names and text, as Telegram's own auto-lock does. Posted,
+        // so that it runs once the lock screen is up and Telegram counts as waiting for the passcode.
+        AndroidUtilities.runOnUIThread(StrongLock::hideNotificationText);
         ContentKey key = ContentKey.of(context());
         if (!key.needsPasscode() || !key.isOpen()) {
             return;
@@ -156,6 +161,14 @@ public final class StrongLock {
                     androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG) == androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS;
         } catch (RuntimeException e) {
             return false;
+        }
+    }
+
+    private static void hideNotificationText() {
+        for (int account = 0; account < UserConfig.MAX_ACCOUNT_COUNT; account++) {
+            if (UserConfig.getInstance(account).isClientActivated()) {
+                NotificationsController.getInstance(account).showNotifications();
+            }
         }
     }
 

@@ -476,13 +476,8 @@ final class XmppBackend implements GatewayBackend {
             ArrayList<Message> messages = new ArrayList<>();
             conversation.populateWithMessages(messages);
             for (Message message : messages) {
-                String body = message.getBody();
-                if (ContentColumns.isEncoded(body)) {
-                    String plain = eu.siacs.conversations.persistance.ColumnCodec.decode(Message.BODY, message.getUuid(), body);
-                    if (!plain.equals(body)) {
-                        message.setBody(plain);
-                        opened++;
-                    }
+                if (message.decodeStored()) {
+                    opened++;
                 }
             }
         }
@@ -498,8 +493,13 @@ final class XmppBackend implements GatewayBackend {
             try {
                 ContentColumns columns = DataVault.columns(context);
                 int moved = ContentMigration.run(engine.databaseBackend.getWritableDatabase(), contentKey, columns,
-                        ContentMigration.ENGINE_MESSAGES);
+                        ContentMigration.ENGINE_MESSAGES, ContentMigration.ENGINE_EDITS);
                 moved += ContentMigration.run(ids.getWritableDatabase(), contentKey, columns, ContentMigration.APP);
+                if (org.telegram.cogram.drawings.DrawingsStore.exists()) {
+                    net.zetetic.database.sqlcipher.SQLiteDatabase drawings = org.telegram.cogram.drawings.DrawingsStore.get().getWritableDatabase();
+                    moved += ContentMigration.run(drawings, contentKey, columns, ContentMigration.DRAWINGS);
+                    ContentMigration.forgetDrawingBounds(drawings);
+                }
                 if (moved > 0) {
                     FileLog.d("cogram: " + moved + " texts encrypted");
                 }

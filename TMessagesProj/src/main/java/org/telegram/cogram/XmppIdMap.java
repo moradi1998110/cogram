@@ -820,16 +820,40 @@ final class XmppIdMap extends EncryptedOpenHelper {
         db.execSQL("CREATE TABLE sends (random_id INTEGER PRIMARY KEY, uuid TEXT NOT NULL)");
     }
 
+    // Phogram: with a passcode, a sent file's description (its name, title, waveform) is kept with the content key, as
+    // Base64 text through the codec; without one, and in rows written before, it stays bytes.
+    private static final String SENT_MEDIA = "sent_media.media";
+
     synchronized void putSentMedia(int id, byte[] media) {
         ContentValues values = new ContentValues();
         values.put("id", id);
-        values.put("media", media);
+        String encoded = ColumnCodec.encode(SENT_MEDIA, String.valueOf(id), android.util.Base64.encodeToString(media, android.util.Base64.NO_WRAP));
+        if (ColumnCodec.isEncoded(encoded)) {
+            values.put("media", encoded);
+        } else {
+            values.put("media", media);
+        }
         getWritableDatabase().insertWithOnConflict("sent_media", null, values, SQLiteDatabase.CONFLICT_REPLACE);
     }
 
     synchronized byte[] sentMedia(int id) {
         try (Cursor cursor = getReadableDatabase().rawQuery("SELECT media FROM sent_media WHERE id = ?", new String[]{String.valueOf(id)})) {
-            return cursor.moveToFirst() ? cursor.getBlob(0) : null;
+            if (!cursor.moveToFirst()) {
+                return null;
+            }
+            if (cursor.getType(0) == Cursor.FIELD_TYPE_BLOB) {
+                return cursor.getBlob(0);
+            }
+            String media = ColumnCodec.decode(SENT_MEDIA, String.valueOf(id), cursor.getString(0));
+            if (ColumnCodec.isEncoded(media)) {
+                // The content key is shut: as if there were none, which the callers handle.
+                return null;
+            }
+            try {
+                return android.util.Base64.decode(media, android.util.Base64.NO_WRAP);
+            } catch (IllegalArgumentException e) {
+                return null;
+            }
         }
     }
 

@@ -120,6 +120,8 @@ public class Message extends AbstractEntity
     protected boolean carbon = false;
     protected boolean oob = false;
     protected List<Edit> edits = Collections.emptyList();
+    // The stored edits when they could not be decoded as the message was read; kept as they are until they can be.
+    protected String undecodedEdits = null;
     protected StorageLocation storageLocation;
     protected boolean read = true;
     protected String remoteMsgId = null;
@@ -268,9 +270,47 @@ public class Message extends AbstractEntity
         this.reactions = reactions;
     }
 
+    /**
+     * The edits as stored: no edits say only that, and stay as they are; edits hold earlier text, which goes through the
+     * codec. Edits that could not be decoded are written back as they were read, unless the message was edited since.
+     */
+    private String editsToStore() {
+        if (edits.isEmpty()) {
+            return undecodedEdits != null ? undecodedEdits : Services.GSON.toJson(edits);
+        }
+        return ColumnCodec.encode(EDITED, uuid, Services.GSON.toJson(edits));
+    }
+
+    /**
+     * Reads again the text that stayed encoded as the message was read, once the codec can decode it. Answers whether
+     * anything changed.
+     */
+    public synchronized boolean decodeStored() {
+        boolean changed = false;
+        if (ColumnCodec.isEncoded(body)) {
+            final String plain = ColumnCodec.decode(BODY, uuid, body);
+            if (!ColumnCodec.isEncoded(plain)) {
+                setBody(plain);
+                changed = true;
+            }
+        }
+        if (undecodedEdits != null && edits.isEmpty()) {
+            final String plain = ColumnCodec.decode(EDITED, uuid, undecodedEdits);
+            if (!ColumnCodec.isEncoded(plain)) {
+                edits = Edit.ofString(plain);
+                undecodedEdits = null;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
     public static Message fromCursor(
             final Context context, final Cursor cursor, final Conversation conversation) {
-        return new Message(
+        final String uuid = cursor.getString(cursor.getColumnIndexOrThrow(UUID));
+        final String storedEdits = cursor.getString(cursor.getColumnIndexOrThrow(EDITED));
+        final String edits = ColumnCodec.decode(EDITED, uuid, storedEdits);
+        final Message message = new Message(
                 conversation,
                 cursor.getString(cursor.getColumnIndexOrThrow(UUID)),
                 cursor.getString(cursor.getColumnIndexOrThrow(CONVERSATION)),
@@ -290,7 +330,7 @@ public class Message extends AbstractEntity
                 cursor.getString(cursor.getColumnIndexOrThrow(SERVER_MSG_ID)),
                 cursor.getString(cursor.getColumnIndexOrThrow(FINGERPRINT)),
                 cursor.getInt(cursor.getColumnIndexOrThrow(READ)) > 0,
-                Edit.ofString(cursor.getString(cursor.getColumnIndexOrThrow(EDITED))),
+                Edit.ofString(ColumnCodec.isEncoded(edits) ? null : edits),
                 cursor.getInt(cursor.getColumnIndexOrThrow(OOB)) > 0,
                 cursor.getString(cursor.getColumnIndexOrThrow(ERROR_MESSAGE)),
                 ReadByMarker.fromJsonString(
@@ -300,6 +340,8 @@ public class Message extends AbstractEntity
                 cursor.getString(cursor.getColumnIndexOrThrow(BODY_LANGUAGE)),
                 cursor.getString(cursor.getColumnIndexOrThrow(OCCUPANT_ID)),
                 Reaction.fromString(cursor.getString(cursor.getColumnIndexOrThrow(REACTIONS))));
+        message.undecodedEdits = ColumnCodec.isEncoded(edits) ? storedEdits : null;
+        return message;
     }
 
     protected static StorageLocation storageLocationFromCursor(
@@ -380,7 +422,7 @@ public class Message extends AbstractEntity
         values.put(SERVER_MSG_ID, serverMsgId);
         values.put(FINGERPRINT, axolotlFingerprint);
         values.put(READ, read ? 1 : 0);
-        values.put(EDITED, Services.GSON.toJson(edits));
+        values.put(EDITED, editsToStore());
         values.put(OOB, oob ? 1 : 0);
         values.put(ERROR_MESSAGE, errorMessage);
         values.put(READ_BY_MARKERS, Services.GSON.toJson(readByMarkers));

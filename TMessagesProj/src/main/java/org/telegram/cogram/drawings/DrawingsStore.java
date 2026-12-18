@@ -15,6 +15,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 
+import eu.siacs.conversations.persistance.ColumnCodec;
 import eu.siacs.conversations.persistance.EncryptedOpenHelper;
 import net.zetetic.database.sqlcipher.SQLiteDatabase;
 
@@ -36,7 +37,32 @@ public final class DrawingsStore extends EncryptedOpenHelper {
     private static DrawingsStore instance;
     private final List<Runnable> listeners = new ArrayList<>();
 
-    public static DrawingsStore get() {
+    // Phogram: with a passcode, what tells where and what was drawn is kept with the content key, each value bound to
+    // its column and row: names, notes, shapes, properties and sources. The bounding box and measures, which would tell
+    // the place too, are then not kept; nothing reads them back.
+    static final String LAYER_NAME = "layers.name";
+    static final String[] FEATURE_TEXT = {"name", "note", "geometry", "properties", "source"};
+
+    private static String bound(String column) {
+        return "features." + column;
+    }
+
+    private static String encode(String column, String row, String value) {
+        return ColumnCodec.encode(column, row, value);
+    }
+
+    private static String decode(String column, String row, String stored) {
+        return ColumnCodec.decode(column, row, stored);
+    }
+
+    /** Whether the drawings' database was made, so that encrypting what it holds does not make one. */
+    public static boolean exists() {
+        final android.content.Context context = ApplicationLoader.applicationContext;
+        return context.getDatabasePath(EncryptedOpenHelper.encryptedName("phogram_drawings.db")).exists()
+                || context.getDatabasePath("phogram_drawings.db").exists();
+    }
+
+    public static synchronized DrawingsStore get() {
         if (instance == null) instance = new DrawingsStore();
         return instance;
     }
@@ -83,7 +109,7 @@ public final class DrawingsStore extends EncryptedOpenHelper {
             while (c.moveToNext()) {
                 final Layer layer = new Layer();
                 layer.id = c.getLong(0);
-                layer.name = c.getString(1);
+                layer.name = decode(LAYER_NAME, String.valueOf(layer.id), c.getString(1));
                 layer.visible = c.getInt(2) != 0;
                 layer.count = c.getInt(3);
                 out.add(layer);
@@ -99,17 +125,29 @@ public final class DrawingsStore extends EncryptedOpenHelper {
     }
 
     public long addLayer(String name) {
-        final ContentValues values = new ContentValues();
-        values.put("name", name);
-        values.put("created", System.currentTimeMillis());
-        final long id = getWritableDatabase().insert("layers", null, values);
+        final SQLiteDatabase db = getWritableDatabase();
+        final long id;
+        db.beginTransaction();
+        try {
+            final ContentValues values = new ContentValues();
+            // The name is bound to the row's id, which the insert gives.
+            values.put("name", "");
+            values.put("created", System.currentTimeMillis());
+            id = db.insert("layers", null, values);
+            final ContentValues named = new ContentValues();
+            named.put("name", encode(LAYER_NAME, String.valueOf(id), name));
+            db.update("layers", named, "id = ?", new String[] { String.valueOf(id) });
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
         changed();
         return id;
     }
 
     public void renameLayer(long id, String name) {
         final ContentValues values = new ContentValues();
-        values.put("name", name);
+        values.put("name", encode(LAYER_NAME, String.valueOf(id), name));
         getWritableDatabase().update("layers", values, "id = ?", new String[] { String.valueOf(id) });
         changed();
     }
@@ -161,18 +199,25 @@ public final class DrawingsStore extends EncryptedOpenHelper {
                 values.put("id", drawing.id);
                 values.put("layer_id", drawing.layerId);
                 values.put("kind", Drawing.KINDS[drawing.kind]);
-                values.put("name", drawing.name);
-                values.put("note", drawing.note);
+                values.put("name", encode(bound("name"), drawing.id, drawing.name));
+                values.put("note", encode(bound("note"), drawing.id, drawing.note));
                 values.put("color", drawing.color);
-                values.put("geometry", DrawingFormats.geometry(drawing).toString());
-                values.put("min_lat", bounds[0]);
-                values.put("min_lon", bounds[1]);
-                values.put("max_lat", bounds[2]);
-                values.put("max_lon", bounds[3]);
-                values.put("length_m", measure[0]);
-                values.put("area_m2", measure[1]);
-                values.put("properties", drawing.properties.toString());
-                values.put("source", drawing.source);
+                final String geometry = encode(bound("geometry"), drawing.id, DrawingFormats.geometry(drawing).toString());
+                values.put("geometry", geometry);
+                if (ColumnCodec.isEncoded(geometry)) {
+                    for (String plain : new String[] { "min_lat", "min_lon", "max_lat", "max_lon", "length_m", "area_m2" }) {
+                        values.putNull(plain);
+                    }
+                } else {
+                    values.put("min_lat", bounds[0]);
+                    values.put("min_lon", bounds[1]);
+                    values.put("max_lat", bounds[2]);
+                    values.put("max_lon", bounds[3]);
+                    values.put("length_m", measure[0]);
+                    values.put("area_m2", measure[1]);
+                }
+                values.put("properties", encode(bound("properties"), drawing.id, drawing.properties.toString()));
+                values.put("source", encode(bound("source"), drawing.id, drawing.source));
                 values.put("created", drawing.created);
                 values.put("updated", drawing.updated);
                 values.put("hidden", drawing.hidden ? 1 : 0);
@@ -231,12 +276,12 @@ public final class DrawingsStore extends EncryptedOpenHelper {
                     drawing.id = c.getString(0);
                     drawing.layerId = c.getLong(1);
                     drawing.kind = java.util.Arrays.asList(Drawing.KINDS).indexOf(c.getString(2));
-                    drawing.name = c.getString(3);
-                    drawing.note = c.getString(4);
+                    drawing.name = decode(bound("name"), drawing.id, c.getString(3));
+                    drawing.note = decode(bound("note"), drawing.id, c.getString(4));
                     drawing.color = c.getInt(5);
-                    drawing.coordinates = DrawingFormats.coordinates(new JSONObject(c.getString(6)));
-                    drawing.properties = new JSONObject(c.isNull(7) ? "{}" : c.getString(7));
-                    drawing.source = c.getString(8);
+                    drawing.coordinates = DrawingFormats.coordinates(new JSONObject(decode(bound("geometry"), drawing.id, c.getString(6))));
+                    drawing.properties = new JSONObject(c.isNull(7) ? "{}" : decode(bound("properties"), drawing.id, c.getString(7)));
+                    drawing.source = decode(bound("source"), drawing.id, c.getString(8));
                     drawing.created = c.getLong(9);
                     drawing.updated = c.getLong(10);
                     drawing.hidden = c.getInt(11) != 0;

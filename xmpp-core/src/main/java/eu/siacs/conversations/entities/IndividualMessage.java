@@ -147,7 +147,10 @@ public class IndividualMessage extends Message {
         } catch (IllegalArgumentException e) {
             trueCounterpart = null;
         }
-        return new IndividualMessage(
+        final String uuid = cursor.getString(cursor.getColumnIndexOrThrow(UUID));
+        final String storedEdits = cursor.getString(cursor.getColumnIndexOrThrow(EDITED));
+        final String edits = ColumnCodec.decode(EDITED, uuid, storedEdits);
+        final IndividualMessage message = new IndividualMessage(
                 conversation,
                 cursor.getString(cursor.getColumnIndexOrThrow(UUID)),
                 cursor.getString(cursor.getColumnIndexOrThrow(CONVERSATION)),
@@ -167,7 +170,7 @@ public class IndividualMessage extends Message {
                 cursor.getString(cursor.getColumnIndexOrThrow(SERVER_MSG_ID)),
                 cursor.getString(cursor.getColumnIndexOrThrow(FINGERPRINT)),
                 cursor.getInt(cursor.getColumnIndexOrThrow(READ)) > 0,
-                Edit.ofString(cursor.getString(cursor.getColumnIndexOrThrow(EDITED))),
+                Edit.ofString(ColumnCodec.isEncoded(edits) ? null : edits),
                 cursor.getInt(cursor.getColumnIndexOrThrow(OOB)) > 0,
                 cursor.getString(cursor.getColumnIndexOrThrow(ERROR_MESSAGE)),
                 ReadByMarker.fromJsonString(
@@ -177,5 +180,7 @@ public class IndividualMessage extends Message {
                 cursor.getString(cursor.getColumnIndexOrThrow(BODY_LANGUAGE)),
                 cursor.getString(cursor.getColumnIndexOrThrow(OCCUPANT_ID)),
                 Reaction.fromString(cursor.getString(cursor.getColumnIndexOrThrow(REACTIONS))));
+        message.undecodedEdits = ColumnCodec.isEncoded(edits) ? storedEdits : null;
+        return message;
     }
 }

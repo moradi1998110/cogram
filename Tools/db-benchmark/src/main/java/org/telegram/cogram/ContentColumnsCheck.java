@@ -47,7 +47,7 @@ public final class ContentColumnsCheck {
         expect("columns_off_writes_plain", TEXT.equals(columns.encode("body", "row-1", TEXT)), "written encoded while off");
 
         String symmetric = columns.encode("body", "row-1", TEXT, false);
-        expect("columns_symmetric_hidden", symmetric != null && ContentColumns.isEncoded(symmetric) && !symmetric.contains("example"),
+        expect("columns_symmetric_hidden", symmetric != null && ContentColumns.isEncodedValue(symmetric) && !symmetric.contains("example"),
                 "not encoded");
         expect("columns_symmetric_reads", TEXT.equals(columns.decode("body", "row-1", symmetric)), "not the same text");
         expect("columns_other_row_refused", symmetric.equals(columns.decode("body", "row-2", symmetric)), "read in another row");

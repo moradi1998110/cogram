@@ -58,7 +58,7 @@ public final class ContentMigrationCheck {
 
     private void run(File directory, SQLiteDatabase db, ContentKey key) {
         // As in the engine's DatabaseBackend.
-        db.execSQL("CREATE TABLE messages (uuid TEXT, body TEXT)");
+        db.execSQL("CREATE TABLE messages (uuid TEXT, body TEXT, edited TEXT DEFAULT '[]')");
         db.execSQL("CREATE VIRTUAL TABLE messages_index USING fts4 (uuid,body,notindexed=\"uuid\",content=\"messages\",tokenize='unicode61')");
         db.execSQL("CREATE TRIGGER after_message_insert AFTER INSERT ON messages BEGIN INSERT INTO messages_index(rowid,uuid,body) VALUES(NEW.rowid,NEW.uuid,NEW.body); END;");
         db.execSQL("CREATE TRIGGER before_message_update BEFORE UPDATE OF uuid,body ON messages BEGIN DELETE FROM messages_index WHERE rowid=OLD.rowid; END;");
@@ -112,7 +112,7 @@ public final class ContentMigrationCheck {
                 String uuid = cursor.getString(0);
                 String stored = cursor.getString(1);
                 int row = Integer.parseInt(uuid.substring(4));
-                if (!ContentColumns.isEncoded(stored) || !text(row).equals(columns.decode("body", uuid, stored))) {
+                if (!ContentColumns.isEncodedValue(stored) || !text(row).equals(columns.decode("body", uuid, stored))) {
                     same = false;
                 }
             }
@@ -130,6 +130,71 @@ public final class ContentMigrationCheck {
                 "read while the key was shut");
         expect("migration_time_" + took + "ms", took < 5000, ROWS + " messages took " + took + " ms");
         runApp(db, key, columns);
+        runEdits(db, key, columns);
+        runSentMedia(db, key, columns);
+        runDrawings(db, key, columns);
+    }
+
+    /** A map drawing, as DrawingsStore keeps it: its text is encrypted and its bounding box dropped. */
+    private void runDrawings(SQLiteDatabase db, ContentKey key, ContentColumns columns) {
+        db.execSQL("CREATE TABLE layers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, visible INTEGER NOT NULL DEFAULT 1, created INTEGER)");
+        db.execSQL("CREATE TABLE features (id TEXT PRIMARY KEY, layer_id INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT, note TEXT,"
+                + " color INTEGER, geometry TEXT NOT NULL, min_lat REAL, min_lon REAL, max_lat REAL, max_lon REAL,"
+                + " length_m REAL, area_m2 REAL, properties TEXT, source TEXT, created INTEGER, updated INTEGER,"
+                + " hidden INTEGER NOT NULL DEFAULT 0)");
+        db.execSQL("INSERT INTO layers (id, name) VALUES (3, 'places " + WORD + "')");
+        String geometry = "{\"type\":\"Point\",\"coordinates\":[44.36,33.31]}";
+        db.execSQL("INSERT INTO features (id, layer_id, kind, name, note, geometry, min_lat, min_lon, max_lat, max_lon, properties)"
+                + " VALUES ('f-1', 3, 'point', 'home " + WORD + "', '', '" + geometry + "', 33.31, 44.36, 33.31, 44.36, '{}')");
+        int moved = ContentMigration.run(db, key, columns, ContentMigration.DRAWINGS);
+        ContentMigration.forgetDrawingBounds(db);
+        // name, geometry and properties of the drawing, and the layer's name; the empty note stays empty.
+        expect("migration_drawings_moved", moved == 4, "moved " + moved);
+        String storedGeometry = text(db, "SELECT geometry FROM features WHERE id = 'f-1'");
+        expect("migration_drawings_shape_reads", ContentColumns.isEncodedValue(storedGeometry)
+                && geometry.equals(columns.decode("features.geometry", "f-1", storedGeometry)), "the shape reads differently");
+        String layer = text(db, "SELECT name FROM layers WHERE id = 3");
+        expect("migration_drawings_layer_reads", ("places " + WORD).equals(columns.decode("layers.name", "3", layer)), "the layer reads differently");
+        expect("migration_drawings_bounds_dropped", text(db, "SELECT min_lat FROM features WHERE id = 'f-1'") == null,
+                "the bounding box is still there");
+    }
+
+    /** A sent file's description, kept as bytes before the passcode, becomes Base64 text through the codec. */
+    private void runSentMedia(SQLiteDatabase db, ContentKey key, ContentColumns columns) {
+        db.execSQL("CREATE TABLE sent_media (id INTEGER PRIMARY KEY, media BLOB NOT NULL)");
+        byte[] media = ("file " + WORD + ".pdf").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        ContentValues row = new ContentValues();
+        row.put("id", 77);
+        row.put("media", media);
+        db.insert("sent_media", null, row);
+        ContentMigration.Column sent = null;
+        for (ContentMigration.Column column : ContentMigration.APP) {
+            if (column.table.equals("sent_media")) {
+                sent = column;
+            }
+        }
+        int moved = ContentMigration.run(db, key, columns, sent);
+        expect("migration_media_moved", moved == 1, "moved " + moved);
+        String stored = text(db, "SELECT media FROM sent_media WHERE id = 77");
+        String decoded = columns.decode("sent_media.media", "77", stored);
+        expect("migration_media_reads", ContentColumns.isEncodedValue(stored) && java.util.Arrays.equals(media,
+                android.util.Base64.decode(decoded, android.util.Base64.NO_WRAP)), "the description reads differently");
+        expect("migration_media_second_run_none", ContentMigration.run(db, key, columns, sent) == 0, "moved again");
+    }
+
+    /** The earlier text of an edited message, as the engine keeps it; no edits ("[]") stay as they are. */
+    private void runEdits(SQLiteDatabase db, ContentKey key, ContentColumns columns) {
+        String edits = "[{\"id\":\"a\",\"body\":\"before " + WORD + "\"}]";
+        ContentValues edited = new ContentValues();
+        edited.put("edited", edits);
+        db.update("messages", edited, "uuid = ?", new String[]{"row-5"});
+        int moved = ContentMigration.run(db, key, columns, ContentMigration.ENGINE_EDITS);
+        expect("migration_edits_moved", moved == 1, "moved " + moved);
+        String stored = text(db, "SELECT edited FROM messages WHERE uuid = 'row-5'");
+        expect("migration_edits_read", ContentColumns.isEncodedValue(stored) && edits.equals(columns.decode("edited", "row-5", stored)),
+                "the edits read differently");
+        expect("migration_edits_none_kept", "[]".equals(text(db, "SELECT edited FROM messages WHERE uuid = 'row-6'")),
+                "no edits changed");
     }
 
     /** The app's own tables, as XmppIdMap makes and names them: a caption and stories, one of them emptied. */
@@ -151,9 +216,9 @@ public final class ContentMigrationCheck {
         expect("migration_app_moved", moved == 2, "moved " + moved);
         String caption = text(db, "SELECT text FROM captions WHERE uuid = 'cap-1'");
         String story = text(db, "SELECT body FROM stories WHERE story = 'story-1'");
-        expect("migration_app_caption_reads", ContentColumns.isEncoded(caption)
+        expect("migration_app_caption_reads", ContentColumns.isEncodedValue(caption)
                 && ("caption " + WORD).equals(columns.decode("captions.text", "cap-1", caption)), "the caption reads differently");
-        expect("migration_app_story_reads", ContentColumns.isEncoded(story)
+        expect("migration_app_story_reads", ContentColumns.isEncodedValue(story)
                 && ("story " + WORD).equals(columns.decode("stories.body", "42/story-1", story)), "the story reads differently");
         expect("migration_app_bound_to_table", story.equals(columns.decode("captions.text", "42/story-1", story)),
                 "read as another table's");

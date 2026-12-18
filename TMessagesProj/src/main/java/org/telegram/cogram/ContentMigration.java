@@ -25,8 +25,17 @@ final class ContentMigration {
         final String column;
         final String bound;
         final String[] row;
+        /** A value left as it is, as one that says nothing; null for none. A constant of this class, never input. */
+        final String keep;
+        /** Bytes, which are encoded as Base64 text; see XmppIdMap.putSentMedia. */
+        boolean blob;
 
         Column(String table, String column, String bound, String... row) {
+            this(null, table, column, bound, row);
+        }
+
+        Column(String keep, String table, String column, String bound, String... row) {
+            this.keep = keep;
             this.table = table;
             this.column = column;
             this.bound = bound;
@@ -36,13 +45,41 @@ final class ContentMigration {
 
     // As the engine writes them (Message.TABLENAME, BODY, UUID), written out so that this compiles without the engine.
     static final Column ENGINE_MESSAGES = new Column("messages", "body", "body", "uuid");
+    // The earlier text of edited messages (Message.EDITED); "[]", no edits, stays as it is (see Message.editsToStore).
+    static final Column ENGINE_EDITS = new Column("[]", "messages", "edited", "edited", "uuid");
     // As XmppIdMap writes them.
     static final Column[] APP = {
             new Column("comments", "body", "comments.body", "owner", "item", "comment"),
             new Column("posts", "body", "posts.body", "owner", "item"),
             new Column("stories", "body", "stories.body", "owner", "story"),
             new Column("captions", "text", "captions.text", "uuid"),
+            blob(new Column("sent_media", "media", "sent_media.media", "id")),
     };
+
+    // As DrawingsStore writes them.
+    static final Column[] DRAWINGS = {
+            new Column("features", "name", "features.name", "id"),
+            new Column("features", "note", "features.note", "id"),
+            new Column("features", "geometry", "features.geometry", "id"),
+            new Column("features", "properties", "features.properties", "id"),
+            new Column("features", "source", "features.source", "id"),
+            new Column("layers", "name", "layers.name", "id"),
+    };
+
+    /**
+     * Drops the bounding box and measures of drawings whose shape is encrypted: they would tell the place, and nothing
+     * reads them back (see DrawingsStore.saveAll).
+     */
+    static void forgetDrawingBounds(SQLiteDatabase db) {
+        db.execSQL("UPDATE features SET min_lat = NULL, min_lon = NULL, max_lat = NULL, max_lon = NULL, length_m = NULL,"
+                + " area_m2 = NULL WHERE min_lat IS NOT NULL AND substr(geometry, 1, " + ContentColumns.PREFIX.length() + ") = ?",
+                new Object[]{ContentColumns.PREFIX});
+    }
+
+    private static Column blob(Column column) {
+        column.blob = true;
+        return column;
+    }
 
     private ContentMigration() {
     }
@@ -65,8 +102,10 @@ final class ContentMigration {
     }
 
     private static int run(SQLiteDatabase db, ContentKey key, ContentColumns columns, Column target) {
+        // Bytes written before the passcode; once encoded they are text, and go on as text below.
+        int moved = target.blob ? runBlob(db, key, columns, target) : 0;
         // Text written plain before the passcode.
-        int moved = run(db, key, columns, target, "substr(" + target.column + ", 1, " + ContentColumns.PREFIX.length() + ") != ?",
+        moved += target.blob ? 0 : run(db, key, columns, target, "substr(" + target.column + ", 1, " + ContentColumns.PREFIX.length() + ") != ?",
                 ContentColumns.PREFIX, false);
         // Text sealed while the key was shut, which reads a hundred times slower than encrypted with the open key.
         moved += run(db, key, columns, target, "substr(" + target.column + ", 1, " + (ContentColumns.PREFIX.length() + 1) + ") = ?",
@@ -81,7 +120,11 @@ final class ContentMigration {
             select.append(", ").append(part);
         }
         select.append(" FROM ").append(target.table).append(" WHERE ").append(target.column).append(" IS NOT NULL AND ")
-                .append(target.column).append(" != '' AND ").append(condition).append(" LIMIT ").append(BATCH);
+                .append(target.column).append(" != '' AND ").append(condition);
+        if (target.keep != null) {
+            select.append(" AND ").append(target.column).append(" != '").append(target.keep).append('\'');
+        }
+        select.append(" LIMIT ").append(BATCH);
         String update = target.column + " = ? AND rowid = ?";
         int moved = 0;
         while (key.needsPasscode() && key.isOpen()) {
@@ -137,6 +180,48 @@ final class ContentMigration {
                 db.execSQL("INSERT INTO messages_index(messages_index) VALUES('optimize')");
             } catch (RuntimeException e) {
                 Log.w(TAG, "the search index was not merged: " + e.getClass().getSimpleName());
+            }
+        }
+        return moved;
+    }
+
+    /** Encodes bytes stored before the passcode, as Base64 text through the codec, as the app writes them now. */
+    private static int runBlob(SQLiteDatabase db, ContentKey key, ContentColumns columns, Column target) {
+        String select = "SELECT rowid, " + target.column + ", " + target.row[0] + " FROM " + target.table
+                + " WHERE typeof(" + target.column + ") = 'blob' LIMIT " + BATCH;
+        String update = "rowid = ? AND typeof(" + target.column + ") = 'blob'";
+        int moved = 0;
+        while (key.needsPasscode() && key.isOpen()) {
+            ArrayList<Object[]> batch = new ArrayList<>();
+            try (Cursor cursor = db.rawQuery(select, new String[0])) {
+                while (cursor.moveToNext()) {
+                    batch.add(new Object[]{cursor.getString(0), cursor.getBlob(1), cursor.getString(2)});
+                }
+            }
+            if (batch.isEmpty()) {
+                break;
+            }
+            int changed = 0;
+            db.beginTransaction();
+            try {
+                for (Object[] found : batch) {
+                    String text = android.util.Base64.encodeToString((byte[]) found[1], android.util.Base64.NO_WRAP);
+                    String encoded = columns.encode(target.bound, (String) found[2], text, false);
+                    if (encoded == null) {
+                        Log.w(TAG, "stopped: the key did not encrypt");
+                        return moved;
+                    }
+                    ContentValues values = new ContentValues();
+                    values.put(target.column, encoded);
+                    changed += db.update(target.table, values, update, new String[]{(String) found[0]});
+                }
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
+            moved += changed;
+            if (changed == 0 || batch.size() < BATCH) {
+                break;
             }
         }
         return moved;
