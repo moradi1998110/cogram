@@ -150,10 +150,10 @@ import java.util.concurrent.CountDownLatch;
 public class Theme {
 
     public static final String DEFAULT_BACKGROUND_SLUG = "d";
-    // Phogram's default wallpaper. By day one calm, still colour with the pattern faint behind the messages (four equal
-    // colours, so the gradient neither shows nor moves); by night clay and reed seen only through the pattern's lines.
-    public static final int[] DEFAULT_WALLPAPER_COLORS = {0xffefeae2, 0xffefeae2, 0xffefeae2, 0xffefeae2};
-    public static final int DEFAULT_WALLPAPER_INTENSITY = 50;
+    // Phogram's default wallpaper. By day the sand and reed of the Euphrates, mid-light as Telegram's own colours are, so
+    // the pattern's soft light shows calmly; by night clay and reed seen only through the pattern's lines.
+    public static final int[] DEFAULT_WALLPAPER_COLORS = {0xffe3d3a8, 0xffb5c08d, 0xffd9c38f, 0xffa8bc92};
+    public static final int DEFAULT_WALLPAPER_INTENSITY = 60;
     private static final int[] DEFAULT_WALLPAPER_COLORS_NIGHT = {0xffd3a15a, 0xff7a5a2c, 0xffa9a155, 0xffb9793f};
     private static final float DEFAULT_WALLPAPER_INTENSITY_NIGHT = -0.5f;
     public static final String THEME_BACKGROUND_SLUG = "t";
@@ -1031,9 +1031,9 @@ public class Theme {
 
         public File getPathToWallpaper() {
             if (id < 100) {
-                return !TextUtils.isEmpty(patternSlug) ? new File(ApplicationLoader.getFilesDirFixed(), String.format(Locale.US, "%s_%d_%s_v8.jpg", parentTheme.getKey(), id, patternSlug)) : null;
+                return !TextUtils.isEmpty(patternSlug) ? new File(ApplicationLoader.getFilesDirFixed(), String.format(Locale.US, "%s_%d_%s_v9.jpg", parentTheme.getKey(), id, patternSlug)) : null;
             } else {
-                return !TextUtils.isEmpty(patternSlug) ? new File(ApplicationLoader.getFilesDirFixed(), String.format(Locale.US, "%s_%d_%s_v8_debug.jpg", parentTheme.getKey(), id, patternSlug)) : null;
+                return !TextUtils.isEmpty(patternSlug) ? new File(ApplicationLoader.getFilesDirFixed(), String.format(Locale.US, "%s_%d_%s_v9_debug.jpg", parentTheme.getKey(), id, patternSlug)) : null;
             }
         }
 
