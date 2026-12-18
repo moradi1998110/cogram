@@ -60,6 +60,8 @@ public final class StrongLock {
     private static final java.util.List<Runnable> LOCKING = new java.util.concurrent.CopyOnWriteArrayList<>();
     /** How many times the app was unlocked: a lock that began before the last one does not take the key. */
     private static final java.util.concurrent.atomic.AtomicLong unlocks = new java.util.concurrent.atomic.AtomicLong();
+    /** The settings' line last written to the log in this run. */
+    private static String loggedSettings;
     // Whether the phone was plugged into a computer as the app was last unlocked: unlocking while plugged in is
     // allowed, and only a new connection locks again.
     private static volatile boolean usbAtUnlock;
@@ -191,6 +193,7 @@ public final class StrongLock {
         if (key.needsPasscode() && !key.isOpen()) {
             LockLog.problem("the app opened while the content key stayed shut");
         }
+        logSettings();
     }
 
     /** Called as the app comes to the screen: a connection whose broadcast was missed locks it all the same. */
@@ -382,6 +385,7 @@ public final class StrongLock {
 
     public static void setLockOnScreenOff(boolean value) {
         preferences().edit().putBoolean(SCREEN_OFF, value).apply();
+        logSettings();
     }
 
     /** The number of wrong passcodes everything is erased after; 0 for never. */
@@ -391,6 +395,32 @@ public final class StrongLock {
 
     public static void setEraseAfter(int tries) {
         preferences().edit().putInt(ERASE_AFTER, tries).apply();
+        logSettings();
+    }
+
+    /**
+     * The settings as they are now, written to the lock's log: the report's process cannot open the encrypted settings,
+     * and reads them there. Whether each is on, never a code.
+     */
+    private static synchronized void logSettings() {
+        try {
+            String line = settingsLine(ContentKey.of(context()), preferences());
+            // Once per change: each unlock is told twice (the key's listener and the lock screen).
+            if (!line.equals(loggedSettings)) {
+                loggedSettings = line;
+                LockLog.event("settings: " + line);
+            }
+        } catch (RuntimeException e) {
+            LockLog.problem("the settings were not read for the log: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private static String settingsLine(ContentKey key, SharedPreferences preferences) {
+        int erase = preferences.getInt(ERASE_AFTER, 0);
+        return "lock on screen off " + (preferences.getBoolean(SCREEN_OFF, false) ? "on" : "off")
+                + ", erase after " + (erase == 0 ? "never" : erase + " wrong passcodes")
+                + ", duress code " + (preferences.getString(DURESS_HASH, null) == null ? "none" : "set")
+                + ", fingerprint copy of the key " + (key.hasBiometric() ? "kept" : "none");
     }
 
     /**
@@ -402,20 +432,28 @@ public final class StrongLock {
         boolean on = key.needsPasscode();
         report.append("Strict lock: ").append(on ? "on (the passcode wraps the content key)" : "off (no Phogram passcode)")
                 .append('\n');
-        SharedPreferences preferences = preferences();
-        String duress = preferences.getString(DURESS_HASH, null);
-        int erase = eraseAfter();
-        report.append("Settings: lock on screen off ").append(preferences.getBoolean(SCREEN_OFF, false) ? "on" : "off")
-                .append(", erase after ").append(erase == 0 ? "never" : erase + " wrong passcodes")
-                .append(", duress code ").append(duress == null ? "none" : "set")
-                .append(", fingerprint copy of the key ").append(key.hasBiometric() ? "kept" : "none")
-                .append('\n');
+        // The report is made in a process of its own, which opens no database (CrashReporter): the encrypted settings
+        // are read in the app only, and the log below has them as of the last unlock or change.
+        boolean inApp = !CrashReporter.isReportProcess();
+        SharedPreferences preferences = inApp ? preferences() : null;
+        String duress = inApp ? preferences.getString(DURESS_HASH, null) : null;
+        int erase = inApp ? preferences.getInt(ERASE_AFTER, 0) : 0;
+        if (inApp) {
+            report.append("Settings: ").append(settingsLine(key, preferences)).append('\n');
+        } else {
+            report.append("Settings: see the last \"settings:\" line of the log; fingerprint copy of the key ")
+                    .append(key.hasBiometric() ? "kept" : "none").append('\n');
+            report.append("Content key: shut in this report's process, which never opens it; the log tells the app's\n");
+        }
         java.util.List<String> problems = new java.util.ArrayList<>();
         if (on && key.describe().contains("keystore only")) {
             problems.add("a copy of the content key is kept without the passcode");
         }
         if (on && !key.describe().contains(", pair")) {
             problems.add("no key pair: what comes while locked cannot be sealed");
+        }
+        if (!inApp && hasDuressKey() && !on) {
+            problems.add("a duress code's keystore key is kept without a passcode");
         }
         if (duress != null && !duress.startsWith(DURESS_FORMAT)) {
             problems.add("the duress code is kept in an earlier form");
@@ -502,12 +540,14 @@ public final class StrongLock {
                 .putString(DURESS_SALT, Base64.encodeToString(salt, Base64.NO_WRAP))
                 .putString(DURESS_HASH, hash)
                 .apply();
+        logSettings();
         return true;
     }
 
     public static void removeDuressCode() {
         preferences().edit().remove(DURESS_SALT).remove(DURESS_HASH).apply();
         deleteDuressKey();
+        logSettings();
     }
 
     /** A new keystore key for the duress code, in place of any earlier one. */
