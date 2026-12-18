@@ -43,7 +43,10 @@ import javax.crypto.spec.SecretKeySpec;
  * The key of what people write and receive, kept apart from {@link DataKey}, which the connection needs at every moment.
  * It is 32 random bytes that never change, in two copies, each wrapped by a key of Android's keystore that never leaves
  * it, and, once the app lock has a passcode, also by a key made of the passcode with Argon2id. So with a passcode
- * neither the keystore alone (a rooted phone) nor the files alone (a copy) open it. Setting, changing or removing the
+ * neither the keystore alone nor the files alone (a copy) open it, and on Android 9 and later the keystore keys of
+ * those copies work only while the phone is unlocked. What is left: someone who has the phone unlocked and rooted can
+ * use the keystore and then try passcodes away from the phone, as fast as Argon2id allows; a four-digit PIN falls in
+ * minutes that way, a long password does not. Setting, changing or removing the
  * passcode wraps the same key anew and deletes the keystore's old keys; what was encrypted with it is never touched.
  *
  * <p>With it comes a pair of X25519 keys: the public one is kept plain, so that what arrives while the key is shut can
@@ -490,6 +493,20 @@ public final class ContentKey {
         return new File(directory, name + "-pair");
     }
 
+    /** A new keystore key to wrap a copy with; see seal. */
+    private static javax.crypto.SecretKey wrappingKey(String alias, boolean unlockedDevice) throws GeneralSecurityException {
+        KeyGenParameterSpec.Builder spec = new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(KEY_BYTES * 8);
+        if (unlockedDevice && android.os.Build.VERSION.SDK_INT >= 28) {
+            spec.setUnlockedDeviceRequired(true);
+        }
+        KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE);
+        generator.init(spec.build());
+        return generator.generateKey();
+    }
+
     String alias(int copy, int slot) {
         return name + "-" + copy + "-" + slot;
     }
@@ -559,6 +576,9 @@ public final class ContentKey {
                 oldSlots[copy] = stored == null ? -1 : stored[2];
                 int slot = oldSlots[copy] == 0 ? 1 : 0;
                 if (!seal(copy, slot, salt, derived)) {
+                    if (derived != null && copy > 0) {
+                        dropKeystoreOnlyCopies(copy, oldSlots);
+                    }
                     return false;
                 }
             }
@@ -577,8 +597,51 @@ public final class ContentKey {
         return true;
     }
 
-    /** Writes a copy under a new keystore key in the slot, and says whether it opens again to the same key. */
+    /**
+     * A passcode was being set and a copy from {@code from} on was not wrapped by it, though one before was. A copy the
+     * keystore alone still wraps would open the key without the passcode on a rooted phone: it goes, with its keystore
+     * keys, and the copies wrapped by the passcode keep the key; the next unlock makes the missing copy again. The old
+     * keystore keys of the copies already wrapped go too.
+     */
+    private void dropKeystoreOnlyCopies(int from, int[] oldSlots) {
+        for (int copy = 0; copy < COPIES; copy++) {
+            if (copy < from) {
+                if (oldSlots[copy] >= 0) {
+                    deleteAlias(alias(copy, oldSlots[copy]));
+                }
+                continue;
+            }
+            byte[] stored = read(copy);
+            if (stored != null && stored[1] == MODE_KEYSTORE) {
+                delete(file(copy));
+                for (int slot = 0; slot < 2; slot++) {
+                    deleteAlias(alias(copy, slot));
+                }
+            }
+        }
+        bound = null;
+        Log.w(TAG, "a copy not wrapped by the passcode was deleted; it is made again at the next unlock");
+    }
+
+    /**
+     * Writes a copy under a new keystore key in the slot, and says whether it opens again to the same key. A copy the
+     * passcode wraps too is opened only as the passcode is typed, so its keystore key works only while the phone is
+     * unlocked (Android 9 and later): a phone taken while locked does not peel even the outer layer off, rooted or
+     * not, and gives no way to test passcodes. Where the phone does not make or use such a key, as some do without a
+     * screen lock, it is made as before. Copies the keystore alone wraps stay usable while the phone is locked, as
+     * the engine needs them.
+     */
     private boolean seal(int copy, int slot, byte[] salt, byte[] derived) {
+        if (derived != null && android.os.Build.VERSION.SDK_INT >= 28) {
+            if (seal(copy, slot, salt, derived, true)) {
+                return true;
+            }
+            Log.w(TAG, "copy " + copy + " is not bound to an unlocked phone");
+        }
+        return seal(copy, slot, salt, derived, false);
+    }
+
+    private boolean seal(int copy, int slot, byte[] salt, byte[] derived, boolean unlockedDevice) {
         // The files change here; what they say is read again when next asked.
         bound = null;
         byte[] header = new byte[HEADER_BYTES];
@@ -601,14 +664,8 @@ public final class ContentKey {
                 System.arraycopy(iv, 0, inner, 0, IV_BYTES);
                 System.arraycopy(encrypted, 0, inner, IV_BYTES, encrypted.length);
             }
-            KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE);
-            generator.init(new KeyGenParameterSpec.Builder(alias(copy, slot), KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(KEY_BYTES * 8)
-                    .build());
             Cipher outer = Cipher.getInstance(CIPHER);
-            outer.init(Cipher.ENCRYPT_MODE, generator.generateKey());
+            outer.init(Cipher.ENCRYPT_MODE, wrappingKey(alias(copy, slot), unlockedDevice));
             outer.updateAAD(header);
             byte[] encrypted = outer.doFinal(inner);
             byte[] iv = outer.getIV();

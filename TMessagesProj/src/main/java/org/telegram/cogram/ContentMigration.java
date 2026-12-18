@@ -124,12 +124,14 @@ final class ContentMigration {
         if (target.keep != null) {
             select.append(" AND ").append(target.column).append(" != '").append(target.keep).append('\'');
         }
-        select.append(" LIMIT ").append(BATCH);
+        // In order of rows, from after the last one seen: rows left as they are are not read again.
+        select.append(" AND rowid > ? ORDER BY rowid LIMIT ").append(BATCH);
         String update = target.column + " = ? AND rowid = ?";
         int moved = 0;
+        long last = -1;
         while (key.needsPasscode() && key.isOpen()) {
             ArrayList<String[]> batch = new ArrayList<>();
-            try (Cursor cursor = db.rawQuery(select.toString(), new String[]{argument})) {
+            try (Cursor cursor = db.rawQuery(select.toString(), new String[]{argument, String.valueOf(last)})) {
                 while (cursor.moveToNext()) {
                     StringBuilder row = new StringBuilder();
                     for (int part = 0; part < target.row.length; part++) {
@@ -144,6 +146,7 @@ final class ContentMigration {
             if (batch.isEmpty()) {
                 break;
             }
+            last = Long.parseLong(batch.get(batch.size() - 1)[0]);
             int changed = 0;
             db.beginTransaction();
             try {
@@ -169,8 +172,7 @@ final class ContentMigration {
                 db.endTransaction();
             }
             moved += changed;
-            if (changed == 0 || batch.size() < BATCH) {
-                // Rows the update could not take; trying again would only repeat them.
+            if (batch.size() < BATCH) {
                 break;
             }
         }

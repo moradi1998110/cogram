@@ -480,6 +480,10 @@ final class XmppBackend implements GatewayBackend {
                     opened++;
                 }
             }
+            // Messages left to send that waited for their text (see XmppConnectionService.sendMessage).
+            if (conversation.getAccount().isOnlineAndConnected()) {
+                engine.sendUnsentMessages(conversation);
+            }
         }
         if (BuildVars.LOGS_ENABLED) {
             FileLog.d("cogram: content opened, " + opened + " messages read again, " + ready.size() + " requests go on");

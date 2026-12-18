@@ -46,6 +46,8 @@ public final class StrongLock {
     // The broadcast Android sends as USB connects and disconnects; not in the public API, though long stable.
     private static final String ACTION_USB_STATE = "android.hardware.usb.action.USB_STATE";
     private static final String EXTRA_USB_CONNECTED = "connected";
+    // The app's own alarm for the auto-lock, which comes also when the activity has finished.
+    private static final String ACTION_AUTO_LOCK = "app.phogram.action.AUTO_LOCK";
 
     /** The numbers of wrong passcodes one can choose to erase after; 0 is never. */
     public static final int[] ERASE_CHOICES = {0, 5, 10, 15};
@@ -88,6 +90,62 @@ public final class StrongLock {
         } catch (RuntimeException e) {
             Log.w(TAG, "no USB state: " + e.getClass().getSimpleName());
         }
+        BroadcastReceiver autoLock = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                // Only while the app is still away and its time ran out; coming back cancels the alarm, but one may be on
+                // its way. As needShowPasscode reckons it, without changing what it keeps.
+                int now = (int) (android.os.SystemClock.elapsedRealtime() / 1000);
+                if (SharedConfig.lastPauseTime != 0 && SharedConfig.autoLockIn != 0
+                        && SharedConfig.lastPauseTime + SharedConfig.autoLockIn <= now) {
+                    lockNow();
+                }
+            }
+        };
+        try {
+            ContextCompat.registerReceiver(context, autoLock, new IntentFilter(ACTION_AUTO_LOCK), ContextCompat.RECEIVER_NOT_EXPORTED);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "no auto-lock alarm: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private static android.app.PendingIntent autoLockIntent(Context context) {
+        Intent intent = new Intent(ACTION_AUTO_LOCK).setPackage(context.getPackageName());
+        return android.app.PendingIntent.getBroadcast(context, 0, intent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    /**
+     * The app went away and locks after the delay, with a Phogram passcode: by an alarm on the time since boot, which
+     * goes on while the phone sleeps and comes also after the activity has finished, unlike the activity's own timer.
+     * Not exact (that would need a permission), so it may come somewhat later while the phone sleeps.
+     */
+    public static void scheduleLock(long delayMs) {
+        Context context = context();
+        if (context == null || !ContentKey.of(context).needsPasscode()) {
+            return;
+        }
+        try {
+            android.app.AlarmManager alarms = (android.app.AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+            alarms.set(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, android.os.SystemClock.elapsedRealtime() + delayMs,
+                    autoLockIntent(context));
+        } catch (RuntimeException e) {
+            Log.w(TAG, "the auto-lock alarm was not set: " + e.getClass().getSimpleName());
+        }
+    }
+
+    /** The app came back before it locked. */
+    public static void cancelScheduledLock() {
+        Context context = context();
+        if (context == null) {
+            return;
+        }
+        try {
+            android.app.AlarmManager alarms = (android.app.AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+            alarms.cancel(autoLockIntent(context));
+        } catch (RuntimeException e) {
+            Log.w(TAG, "the auto-lock alarm was not cancelled: " + e.getClass().getSimpleName());
+        }
     }
 
     /** The screen turned off. */
@@ -103,13 +161,18 @@ public final class StrongLock {
             return;
         }
         AndroidUtilities.runOnUIThread(() -> {
-            if (SharedConfig.passcodeHash.length() == 0 || SharedConfig.appLocked) {
+            if (SharedConfig.passcodeHash.length() == 0) {
+                return;
+            }
+            if (SharedConfig.appLocked) {
+                // Locked already; the key leaves memory if it is still there (it returns at once otherwise).
+                onAppLocked();
                 return;
             }
             SharedConfig.appLocked = true;
             SharedConfig.saveConfig();
             LaunchActivity activity = LaunchActivity.instance;
-            if (activity != null) {
+            if (activity != null && !activity.isFinishing() && !activity.isDestroyed()) {
                 // It calls onAppLocked.
                 activity.showPasscodeActivity(false, false, -1, -1, null, null);
             } else {

@@ -854,6 +854,9 @@ public class SharedConfig {
             if (opened) {
                 // The fingerprint opens it too after this, if it is to unlock.
                 org.telegram.cogram.StrongLock.updateBiometric();
+                if (forgetPasscodeHash(contentKey)) {
+                    saveConfig();
+                }
             }
             return opened;
         }
@@ -867,6 +870,9 @@ public class SharedConfig {
             org.telegram.cogram.DataVault.updateContentWriting(ApplicationLoader.applicationContext);
             if (right) {
                 org.telegram.cogram.StrongLock.updateBiometric();
+                if (forgetPasscodeHash(contentKey)) {
+                    saveConfig();
+                }
             }
             return right;
         }
@@ -896,6 +902,20 @@ public class SharedConfig {
     private static final String PASSCODE_IN_CONTENT_KEY = "content-key";
 
     /**
+     * Phogram: once the content key is wrapped by the passcode, the passcode is checked by opening the key alone, and
+     * no hash of it is kept: one in the settings, which the data key opens without the passcode, would let a copy of
+     * them test guesses away from the phone without even the keystore. Answers whether the settings changed.
+     */
+    private static boolean forgetPasscodeHash(org.telegram.cogram.ContentKey contentKey) {
+        if (!contentKey.needsPasscode() || PASSCODE_IN_CONTENT_KEY.equals(passcodeHash)) {
+            return false;
+        }
+        passcodeHash = PASSCODE_IN_CONTENT_KEY;
+        passcodeSalt = new byte[0];
+        return true;
+    }
+
+    /**
      * Phogram: keeps the passcode as an Argon2id hash with a new salt, without saving. Answers false, and changes
      * nothing, when the hash could not be made.
      */
@@ -916,6 +936,7 @@ public class SharedConfig {
             org.telegram.cogram.StrongLock.updateBiometric();
             passcodeSalt = salt;
             passcodeHash = hash;
+            forgetPasscodeHash(contentKey);
             return true;
         } catch (RuntimeException | OutOfMemoryError e) {
             FileLog.e(e);

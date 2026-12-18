@@ -77,6 +77,7 @@ import eu.siacs.conversations.generator.IqGenerator;
 import eu.siacs.conversations.generator.MessageGenerator;
 import eu.siacs.conversations.http.HttpConnectionManager;
 import eu.siacs.conversations.http.ServiceOutageStatus;
+import eu.siacs.conversations.persistance.ColumnCodec;
 import eu.siacs.conversations.persistance.DatabaseBackend;
 import eu.siacs.conversations.persistance.FileBackend;
 import eu.siacs.conversations.persistance.UnifiedPushDatabase;
@@ -1626,6 +1627,11 @@ public class XmppConnectionService extends Service {
             final boolean resend,
             final boolean delay,
             final boolean forceP2P) {
+        if (resend && ColumnCodec.isEncoded(message.getBody())) {
+            // Read while the app's codec could not decode it: it waits, rather than sending what is stored.
+            Log.d(Config.LOGTAG, "not resending " + message.getUuid() + " before its text can be read");
+            return;
+        }
         final Account account = message.getConversation().getAccount();
         if (account.setShowErrorNotification(true)) {
             databaseBackend.updateAccount(account);

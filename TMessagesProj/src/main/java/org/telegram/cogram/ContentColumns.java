@@ -58,8 +58,13 @@ final class ContentColumns implements ColumnCodec.Codec {
             // The key shut as it was asked: sealed instead, which needs only its public half.
             encoded = encode(column, row, value, true);
         }
-        // Losing a message would be worse than keeping it as it was; the next write tries again.
-        return encoded != null ? encoded : value;
+        if (encoded == null) {
+            // Only with a damaged key pair. Losing a message would be worse than keeping it under the data key
+            // alone; the migration encrypts it once the key opens again.
+            Log.e(TAG, "a value was kept unencrypted: the content key could neither encrypt nor seal");
+            return value;
+        }
+        return encoded;
     }
 
     /** The value encrypted with the open key, or sealed to its public key; null where that is not possible. */

@@ -1428,6 +1428,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
     public void showPasscodeActivity(boolean fingerprint, boolean animated, int x, int y, Runnable onShow, Runnable onStart) {
         if (drawerLayoutContainer == null || isFinishing()) {
+            // Phogram: no lock screen to show, but the content key leaves memory all the same.
+            org.telegram.cogram.StrongLock.onAppLocked();
             return;
         }
         if (passcodeDialog == null) {
@@ -8285,6 +8287,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                     FileLog.d("schedule app lock in " + (((long) SharedConfig.autoLockIn) * 1000 + 1000));
                 }
                 AndroidUtilities.runOnUIThread(lockRunnable, ((long) SharedConfig.autoLockIn) * 1000 + 1000);
+                // Phogram: also once the activity has finished, and while the phone sleeps.
+                org.telegram.cogram.StrongLock.scheduleLock(((long) SharedConfig.autoLockIn) * 1000 + 1000);
             }
         } else {
             SharedConfig.lastPauseTime = 0;
@@ -8301,6 +8305,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
     }
 
     private void onPasscodeResume() {
+        org.telegram.cogram.StrongLock.cancelScheduledLock();
         if (lockRunnable != null) {
             if (BuildVars.LOGS_ENABLED) {
                 FileLog.d("cancel lockRunnable onPasscodeResume");
