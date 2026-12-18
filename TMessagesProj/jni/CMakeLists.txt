@@ -151,6 +151,14 @@ set_target_properties(sqlite PROPERTIES
         ANDROID_ARM_MODE arm)
 target_compile_definitions(sqlite PUBLIC
         NULL=0 SOCKLEN_T=socklen_t LOCALE_NOT_USED ANDROID_NDK DISABLE_IMPORTGL AVOID_TABLES ANDROID_TILE_BASED_DECODE HAVE_STRCHRNUL=0 ANDROID_ARMV6_IDCT)
+# Phogram: SQLCipher (see sqlite/README.md), with BoringSSL as its OpenSSL, and temporary tables kept in memory. Private,
+# so that the code using it compiles as before: the key is given by PRAGMA, which needs nothing from the header.
+target_compile_definitions(sqlite PRIVATE
+        SQLITE_HAS_CODEC SQLCIPHER_CRYPTO_OPENSSL SQLITE_TEMP_STORE=2 SQLITE_THREADSAFE=1
+        SQLITE_EXTRA_INIT=sqlcipher_extra_init SQLITE_EXTRA_SHUTDOWN=sqlcipher_extra_shutdown)
+target_include_directories(sqlite PRIVATE
+        third_party/boringssl/include)
+target_link_libraries(sqlite PRIVATE crypto)
 
 # Phogram sends no native crash dumps, so Breakpad is not built.
 #voip

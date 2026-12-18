@@ -514,6 +514,18 @@ if [ -n "$LEFT" ]; then
 else
   echo "Data: no settings in plain files: ok"
 fi | tee -a "$OUT/steps.txt"
+# Telegram's database: encrypted once the key is in use, the plain one deleted and filled again from the engine.
+CACHE=$(as_app ls files 2> /dev/null | tr -d '\r' | grep -E '^cache4\.db' | tr '\n' ' ')
+case " $CACHE " in
+  *" cache4.db "*) echo "DATA FAILED: Telegram's database is still plain: $CACHE" ;;
+  *" cache4.db-encrypted "*)
+    if [ "$(as_app head -c 15 files/cache4.db-encrypted 2> /dev/null)" = "SQLite format 3" ]; then
+      echo "DATA FAILED: Telegram's encrypted database is plain"
+    else
+      echo "Data: Telegram's database encrypted: ok"
+    fi ;;
+  *) echo "DATA FAILED: no Telegram database: $CACHE" ;;
+esac | tee -a "$OUT/steps.txt"
 open_from_launcher
 sleep "$START_SECONDS"
 check_data "plain one deleted after it opened twice" history no

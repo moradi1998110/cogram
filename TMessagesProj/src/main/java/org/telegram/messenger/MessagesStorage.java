@@ -81,6 +81,8 @@ public class MessagesStorage extends BaseController {
     private DispatchQueue storageQueue;
     private SQLiteDatabase database;
     private File cacheFile;
+    /** Phogram: the key of the encrypted cacheFile, or null where it is plain. */
+    private byte[] cacheKey;
     private File walCacheFile;
     private File shmCacheFile;
     private final AtomicLong lastTaskId = new AtomicLong(System.currentTimeMillis());
@@ -312,9 +314,17 @@ public class MessagesStorage extends BaseController {
             filesDir = new File(filesDir, "account" + currentAccount + "/");
             filesDir.mkdirs();
         }
-        cacheFile = new File(filesDir, "cache4.db");
-        walCacheFile = new File(filesDir, "cache4.db-wal");
-        shmCacheFile = new File(filesDir, "cache4.db-shm");
+        // Phogram: encrypted once the app's key is in use. The plain database is then deleted, and Telegram fills the
+        // encrypted one again from the engine, as after a reset.
+        // Without SQLCipher in the native library nothing is deleted, and the database stays as it was.
+        cacheKey = SQLiteDatabase.canEncrypt() ? org.telegram.cogram.DataVault.cacheKey(currentAccount) : null;
+        cacheFile = new File(filesDir, cacheKey == null ? "cache4.db" : "cache4.db-encrypted");
+        walCacheFile = new File(cacheFile.getPath() + "-wal");
+        shmCacheFile = new File(cacheFile.getPath() + "-shm");
+        if (cacheKey != null && org.telegram.cogram.DataVault.deletePlainCache(filesDir)) {
+            reset();
+            clearLoadingDialogsOffsets();
+        }
 
         boolean createTable = false;
 
@@ -323,7 +333,7 @@ public class MessagesStorage extends BaseController {
             createTable = true;
         }
         try {
-            database = new SQLiteDatabase(cacheFile.getPath());
+            database = new SQLiteDatabase(cacheFile.getPath(), cacheKey);
             database.executeFast("PRAGMA secure_delete = ON").stepThis().dispose();
             database.executeFast("PRAGMA temp_store = MEMORY").stepThis().dispose();
             database.executeFast("PRAGMA journal_mode = WAL").stepThis().dispose();
@@ -432,11 +442,12 @@ public class MessagesStorage extends BaseController {
 
     private boolean recoverDatabase() {
         database.close();
-        boolean restored = DatabaseMigrationHelper.recoverDatabase(cacheFile, walCacheFile, shmCacheFile, currentAccount);
+        // Phogram: the recovery copies into a plain file; an encrypted database is filled again from the engine instead.
+        boolean restored = cacheKey == null && DatabaseMigrationHelper.recoverDatabase(cacheFile, walCacheFile, shmCacheFile, currentAccount);
         FileLog.e("Database restored = " + restored);
         if (restored) {
             try {
-                database = new SQLiteDatabase(cacheFile.getPath());
+                database = new SQLiteDatabase(cacheFile.getPath(), cacheKey);
                 database.executeFast("PRAGMA secure_delete = ON").stepThis().dispose();
                 database.executeFast("PRAGMA temp_store = MEMORY").stepThis().dispose();
                 database.executeFast("PRAGMA journal_mode = WAL").stepThis().dispose();

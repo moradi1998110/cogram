@@ -28,6 +28,64 @@ public class SQLiteDatabase {
 		isOpen = true;
 	}
 
+	private static Boolean encrypts;
+
+	/** Phogram: whether the native library is SQLCipher, so that a database can be encrypted. */
+	public static synchronized boolean canEncrypt() {
+		if (encrypts == null) {
+			boolean result = false;
+			try {
+				SQLiteDatabase probe = new SQLiteDatabase(":memory:");
+				try {
+					SQLiteCursor cursor = probe.queryFinalized("PRAGMA cipher_version");
+					try {
+						result = cursor.next();
+					} finally {
+						cursor.dispose();
+					}
+				} finally {
+					probe.close();
+				}
+			} catch (SQLiteException e) {
+				FileLog.e(e);
+			}
+			encrypts = result;
+		}
+		return encrypts;
+	}
+
+	/**
+	 * Phogram: opens the file encrypted with the key, by SQLCipher, or plain where the key is null. Fails, rather than
+	 * use the file, when the library is not SQLCipher or the key is not the file's.
+	 */
+	public SQLiteDatabase(String fileName, byte[] key) throws SQLiteException {
+		this(fileName);
+		if (key == null) {
+			return;
+		}
+		try {
+			StringBuilder hex = new StringBuilder(key.length * 2);
+			for (byte b : key) {
+				hex.append(Character.forDigit((b >> 4) & 0xf, 16)).append(Character.forDigit(b & 0xf, 16));
+			}
+			executeFast("PRAGMA key = \"x'" + hex + "'\"").stepThis().dispose();
+			SQLiteCursor cursor = queryFinalized("PRAGMA cipher_version");
+			try {
+				if (!cursor.next()) {
+					// Plain SQLite takes an unknown pragma without a word, and would write the data as it is.
+					throw new SQLiteException("the library is not SQLCipher");
+				}
+			} finally {
+				cursor.dispose();
+			}
+			// Reads the first page: with another key, "file is not a database".
+			executeInt("SELECT count(*) FROM sqlite_master");
+		} catch (SQLiteException | RuntimeException e) {
+			close();
+			throw e;
+		}
+	}
+
 	public boolean tableExists(String tableName) throws SQLiteException {
 		checkOpened();
 		String s = "SELECT rowid FROM sqlite_master WHERE type='table' AND name=?;";

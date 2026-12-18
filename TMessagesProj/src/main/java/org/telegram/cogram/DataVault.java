@@ -51,6 +51,8 @@ public final class DataVault {
     private static boolean locked;
     /** Answers whether the key that an earlier start of the app made opens; null when there is none to move the data with. */
     private static FutureTask<Boolean> movable;
+    /** The key the databases are opened with, once they are encrypted. */
+    private static volatile DataKey ready;
 
     private DataVault() {
     }
@@ -82,8 +84,31 @@ public final class DataVault {
             return false;
         }
         EncryptedOpenHelper.setKeys(key::derive);
+        ready = key;
         deletePlain(context, key);
         return true;
+    }
+
+    /**
+     * The key of Telegram's database for the account, or null while the data is kept plain. Its name is no database's of
+     * the app's own, so neither is the key.
+     */
+    public static byte[] cacheKey(int account) {
+        DataKey key = ready;
+        return key == null ? null : key.derive("telegram-cache4-" + account);
+    }
+
+    /** Deletes Telegram's plain database in the folder, and answers whether there was one. */
+    public static boolean deletePlainCache(File folder) {
+        File plain = new File(folder, "cache4.db");
+        boolean existed = plain.exists();
+        for (String suffix : new String[]{"", "-wal", "-shm", "-journal"}) {
+            File file = new File(plain.getPath() + suffix);
+            if (file.exists() && !file.delete()) {
+                Log.e(TAG, "not deleted: " + file.getName());
+            }
+        }
+        return existed;
     }
 
     /** For the crash report: how each database is kept now. */
@@ -97,6 +122,9 @@ public final class DataVault {
             }
             text.append(name).append(' ').append(encrypted ? (plain ? "encrypted, plain copy left" : "encrypted") : plain ? "plain" : "none");
         }
+        boolean plain = new File(context.getFilesDir(), "cache4.db").exists();
+        boolean encrypted = new File(context.getFilesDir(), "cache4.db-encrypted").exists();
+        text.append(", cache4.db ").append(encrypted ? (plain ? "encrypted, plain copy left" : "encrypted") : plain ? "plain" : "none");
         return text.toString();
     }
 
