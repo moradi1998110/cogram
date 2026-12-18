@@ -46,10 +46,10 @@ final class ContentColumns implements ColumnCodec.Codec {
         writing = value;
     }
 
-    @Override
     /** How many values were kept unencrypted since the app started, for the lock's log; see encode. */
     static final java.util.concurrent.atomic.AtomicInteger plainKept = new java.util.concurrent.atomic.AtomicInteger();
 
+    @Override
     public String encode(String column, String row, String value) {
         // A message read while the key was shut keeps its stored value, which is written back as it is.
         // Empty text stays empty: the app's queries tell rows apart by it.
