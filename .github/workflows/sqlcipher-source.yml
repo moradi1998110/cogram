@@ -1,0 +1,66 @@
+name: SQLCipher source
+
+# Stage 3 of the database encryption: Telegram's cache4.db moves from the SQLite in TMessagesProj/jni/sqlite to SQLCipher,
+# the same release as the net.zetetic library the app's own databases use. Its single-file source (the amalgamation) needs
+# tools that are not on the developers' machines, so it is made here, from the release's commit, and then committed by hand
+# with the checksum this run prints. The run also compiles it against the BoringSSL that the app links, to find any
+# difference from OpenSSL before the whole app is built.
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'sqlcipher-src*'
+
+permissions:
+  contents: read
+
+env:
+  SQLCIPHER_TAG: v4.22.0
+  SQLCIPHER_COMMIT: 9c847bda1c2a24f1fdec634399529253163766fc
+
+jobs:
+  amalgamation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 1
+
+      - name: BoringSSL, at the commit the app builds with
+        run: git submodule update --init --depth 1 TMessagesProj/jni/third_party/boringssl
+
+      - name: Fetch SQLCipher
+        run: |
+          git clone --depth 1 --branch "$SQLCIPHER_TAG" https://github.com/sqlcipher/sqlcipher.git "$RUNNER_TEMP/sqlcipher"
+          test "$(git -C "$RUNNER_TEMP/sqlcipher" rev-parse HEAD)" = "$SQLCIPHER_COMMIT"
+
+      - name: Make the amalgamation
+        run: |
+          sudo apt-get install -y --no-install-recommends tcl > /dev/null
+          mkdir "$RUNNER_TEMP/build"
+          cd "$RUNNER_TEMP/build"
+          "$RUNNER_TEMP/sqlcipher/configure" --with-tempstore=yes \
+            CFLAGS="-DSQLITE_HAS_CODEC -DSQLITE_EXTRA_INIT=sqlcipher_extra_init -DSQLITE_EXTRA_SHUTDOWN=sqlcipher_extra_shutdown" > /dev/null
+          make sqlite3.c > /dev/null
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp sqlite3.c sqlite3.h "$GITHUB_WORKSPACE/dist/"
+          cp "$RUNNER_TEMP/sqlcipher/LICENSE.md" "$GITHUB_WORKSPACE/dist/LICENSE-sqlcipher.md"
+          cd "$GITHUB_WORKSPACE/dist"
+          grep -m1 'define SQLITE_VERSION ' sqlite3.h
+          sha256sum sqlite3.c sqlite3.h LICENSE-sqlcipher.md | tee SHA256SUMS
+
+      - name: Compile against BoringSSL
+        run: |
+          gcc -c -O1 -o /dev/null dist/sqlite3.c \
+            -DSQLITE_HAS_CODEC -DSQLCIPHER_CRYPTO_OPENSSL -DSQLITE_TEMP_STORE=2 \
+            -DSQLITE_EXTRA_INIT=sqlcipher_extra_init -DSQLITE_EXTRA_SHUTDOWN=sqlcipher_extra_shutdown \
+            -DSQLITE_THREADSAFE=1 \
+            -I TMessagesProj/jni/third_party/boringssl/include \
+            -Werror=implicit-function-declaration -Werror=incompatible-pointer-types -Werror=int-conversion
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sqlcipher-amalgamation
+          path: dist/
+          retention-days: 7
