@@ -296,6 +296,7 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
                                         Toast.makeText(getParentActivity(), LocaleController.getString(R.string.ErrorOccurred), Toast.LENGTH_SHORT).show();
                                         return;
                                     }
+                                    org.telegram.cogram.DataVault.updateContentWriting(ApplicationLoader.applicationContext);
                                     SharedConfig.passcodeHash = "";
                                     SharedConfig.appLocked = false;
                                     SharedConfig.saveConfig();

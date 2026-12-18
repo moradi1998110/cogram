@@ -48,7 +48,8 @@ final class ContentColumns implements ColumnCodec.Codec {
 
     @Override
     public String encode(String column, String row, String value) {
-        if (!writing) {
+        // A message read while the key was shut keeps its stored value, which is written back as it is.
+        if (!writing || isEncoded(value)) {
             return value;
         }
         String encoded = encode(column, row, value, !key.isOpen());

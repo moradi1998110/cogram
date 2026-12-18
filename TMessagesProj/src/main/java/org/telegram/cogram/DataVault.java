@@ -54,6 +54,7 @@ public final class DataVault {
     private static FutureTask<Boolean> movable;
     /** The key the databases are opened with, once they are encrypted. */
     private static volatile DataKey ready;
+    private static ContentColumns columns;
 
     private DataVault() {
     }
@@ -65,8 +66,9 @@ public final class DataVault {
      */
     public static boolean open(Context context) {
         waitForMove(context);
-        // Messages' text is read whether plain or encoded with the content key; it is still written plain.
-        ColumnCodec.set(new ContentColumns(ContentKey.of(context)));
+        // Messages' text is read whether plain or encoded with the content key, and written encoded once a passcode wraps it.
+        ColumnCodec.set(columns(context));
+        updateContentWriting(context);
         DataKey key = DataKey.of(context);
         if (!key.isInUse()) {
             EncryptedOpenHelper.setKeys(name -> null);
@@ -90,6 +92,21 @@ public final class DataVault {
         ready = key;
         deletePlain(context, key);
         return true;
+    }
+
+    static synchronized ContentColumns columns(Context context) {
+        if (columns == null) {
+            columns = new ContentColumns(ContentKey.of(context));
+        }
+        return columns;
+    }
+
+    /**
+     * Messages' text is written encoded while a passcode wraps the content key, as it is set or removed. Without a
+     * passcode it is written plain, as before; text already encoded stays readable either way.
+     */
+    public static void updateContentWriting(Context context) {
+        columns(context).setWriting(ContentKey.of(context).needsPasscode());
     }
 
     /**

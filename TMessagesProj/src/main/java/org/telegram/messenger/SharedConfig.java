@@ -521,11 +521,13 @@ public class SharedConfig {
             SharedPreferences preferences = org.telegram.cogram.EncryptedPreferences.of(ApplicationLoader.applicationContext, "userconfing");
             saveIncomingPhotos = preferences.getBoolean("saveIncomingPhotos", false);
             passcodeHash = preferences.getString("passcodeHash1", "");
-            if (passcodeHash.isEmpty() && org.telegram.cogram.ContentKey.of(ApplicationLoader.applicationContext).needsPasscode()) {
+            org.telegram.cogram.ContentKey contentKey = org.telegram.cogram.ContentKey.of(ApplicationLoader.applicationContext);
+            if (contentKey.needsPasscode() && passcodeHash.isEmpty()) {
                 // Phogram: the passcode was set but its settings were not saved; the content key still asks for it.
                 passcodeHash = PASSCODE_IN_CONTENT_KEY;
             }
-            appLocked = preferences.getBoolean("appLocked", false);
+            // Phogram: the content key is shut at every start and opens only with the passcode, so the app starts locked.
+            appLocked = preferences.getBoolean("appLocked", false) || contentKey.isShut();
             passcodeType = preferences.getInt("passcodeType", 0);
             passcodeRetryInMs = preferences.getLong("passcodeRetryInMs", 0);
             lastUptimeMillis = preferences.getLong("lastUptimeMillis", 0);
@@ -851,6 +853,7 @@ public class SharedConfig {
             if (right && !contentKey.bind(passcode)) {
                 FileLog.e("cogram: the content key is not wrapped by the passcode yet");
             }
+            org.telegram.cogram.DataVault.updateContentWriting(ApplicationLoader.applicationContext);
             return right;
         }
         boolean result = false;
@@ -894,6 +897,7 @@ public class SharedConfig {
                 FileLog.e("cogram: the content key was not wrapped by the new passcode");
                 return false;
             }
+            org.telegram.cogram.DataVault.updateContentWriting(ApplicationLoader.applicationContext);
             passcodeSalt = salt;
             passcodeHash = hash;
             return true;

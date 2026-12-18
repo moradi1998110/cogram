@@ -1427,6 +1427,10 @@ public class PasscodeView extends FrameLayout implements NotificationCenter.Noti
 
     protected boolean hasFingerprint() {
         Activity parentActivity = AndroidUtilities.findActivity(getContext());
+        // Phogram: the fingerprint does not open the content key, so the first unlock after a start takes the passcode.
+        if (org.telegram.cogram.ContentKey.of(ApplicationLoader.applicationContext).isShut()) {
+            return false;
+        }
         if (Build.VERSION.SDK_INT >= 23 && parentActivity != null && SharedConfig.useFingerprintLock) {
             try {
                 FingerprintManagerCompat fingerprintManager = FingerprintManagerCompat.from(ApplicationLoader.applicationContext);

@@ -66,12 +66,18 @@ public final class ContentKey {
     private static final int PAUSE_MILLIS = 50;
 
     private static ContentKey instance;
+    /** Told on a thread of its own each time the passcode opens or wraps the key. */
+    private static volatile Runnable openListener;
+    private static final java.util.concurrent.Executor NOTIFIER = java.util.concurrent.Executors.newSingleThreadExecutor();
 
     private final File directory;
     private final String name;
     /** The key while open; null while shut. */
-    private byte[] key;
+    // Read without the lock, so that asking whether it is open never waits for an unlock's Argon2id.
+    private volatile byte[] key;
     private AsymmetricCipherKeyPair pair;
+    /** Whether a copy needs the passcode, read once from the files and then kept as they change. */
+    private volatile Boolean bound;
 
     /** @param name begins the names of the files and of the keystore's keys */
     ContentKey(File directory, String name) {
@@ -97,18 +103,40 @@ public final class ContentKey {
     }
 
     /** Whether a copy is wrapped by a passcode: then the passcode, and nothing else, opens the key. */
-    public synchronized boolean needsPasscode() {
+    public boolean needsPasscode() {
+        Boolean known = bound;
+        if (known != null) {
+            return known;
+        }
+        synchronized (this) {
+            return readBound();
+        }
+    }
+
+    public boolean isOpen() {
+        return key != null;
+    }
+
+    /** Whether what the key keeps cannot be read now: a passcode wraps it and it was not entered since the app started. */
+    public boolean isShut() {
+        return needsPasscode() && !isOpen();
+    }
+
+    /** Called on a thread of its own each time the passcode opens or wraps the key. */
+    public static void setOpenListener(Runnable listener) {
+        openListener = listener;
+    }
+
+    private boolean readBound() {
+        boolean result = false;
         for (int copy = 0; copy < COPIES; copy++) {
             byte[] stored = read(copy);
             if (stored != null && stored[1] == MODE_PASSCODE) {
-                return true;
+                result = true;
             }
         }
-        return false;
-    }
-
-    public synchronized boolean isOpen() {
-        return key != null;
+        bound = result;
+        return result;
     }
 
     /**
@@ -157,6 +185,7 @@ public final class ContentKey {
         if (!whole && !wrapAll(passcode)) {
             Log.w(TAG, "the copies were not wrapped again");
         }
+        notifyOpened();
         return true;
     }
 
@@ -186,7 +215,11 @@ public final class ContentKey {
         if (passcode == null || passcode.isEmpty() || !ready()) {
             return false;
         }
-        return wrapAll(passcode);
+        if (!wrapAll(passcode)) {
+            return false;
+        }
+        notifyOpened();
+        return true;
     }
 
     /** Wraps the key by the keystore alone, as the passcode is removed. The key must be open. */
@@ -214,6 +247,7 @@ public final class ContentKey {
             }
         }
         delete(pairFile());
+        bound = false;
     }
 
     /** A key of its own for each purpose, made from the open key; null while it is shut. */
@@ -329,6 +363,14 @@ public final class ContentKey {
         return true;
     }
 
+    /** Tells, after the passcode opened or wrapped the key, that what it keeps can be read and encrypted now. */
+    private static void notifyOpened() {
+        Runnable listener = openListener;
+        if (listener != null) {
+            NOTIFIER.execute(listener);
+        }
+    }
+
     /**
      * Writes every copy wrapped as asked, each under a new keystore key, checks it opens, and only then deletes the old
      * keystore keys: should it stop on the way, each copy still opens as before or as asked.
@@ -364,11 +406,14 @@ public final class ContentKey {
                 deleteAlias(alias(copy, oldSlots[copy]));
             }
         }
+        readBound();
         return true;
     }
 
     /** Writes a copy under a new keystore key in the slot, and says whether it opens again to the same key. */
     private boolean seal(int copy, int slot, byte[] salt, byte[] derived) {
+        // The files change here; what they say is read again when next asked.
+        bound = null;
         byte[] header = new byte[HEADER_BYTES];
         header[0] = FORMAT;
         header[1] = derived == null ? MODE_KEYSTORE : MODE_PASSCODE;

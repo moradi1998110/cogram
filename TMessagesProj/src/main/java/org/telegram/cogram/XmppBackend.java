@@ -385,6 +385,9 @@ final class XmppBackend implements GatewayBackend {
         return null;
     }
 
+    /** Phogram's content key: while it is shut, the engine receives and stores, and nothing reaches Telegram. */
+    private final ContentKey contentKey = ContentKey.of(context);
+
     private void onServiceReady(XmppConnectionService connected) {
         // Before the engine connects, so no caption that comes while it catches up is missed.
         eu.siacs.conversations.utils.MessageAttachments.setListener((message, target) -> {
@@ -415,8 +418,17 @@ final class XmppBackend implements GatewayBackend {
         ArrayList<Runnable> ready;
         synchronized (this) {
             service = connected;
-            ready = new ArrayList<>(waiting);
-            waiting.clear();
+            ready = new ArrayList<>();
+            // Requests read messages' text, which waits for the passcode while the content key is shut.
+            if (!contentKey.isShut()) {
+                ready.addAll(waiting);
+                waiting.clear();
+            }
+        }
+        ContentKey.setOpenListener(this::onContentOpened);
+        if (contentKey.needsPasscode() && contentKey.isOpen()) {
+            // The passcode came while the engine read its storage, before this listened: what it read is read again.
+            events.execute(this::onContentOpened);
         }
         connected.setOnConversationListChangedListener(conversationListener);
         connected.setOnRosterUpdateListener(rosterListener);
@@ -439,6 +451,56 @@ final class XmppBackend implements GatewayBackend {
             runnable.run();
         }
         scheduleSync();
+    }
+
+    /**
+     * The passcode opened the content key: the messages the engine read from storage while it was shut are read again,
+     * the requests that waited go on, Telegram catches up, and text written plain before the passcode is encrypted.
+     */
+    private void onContentOpened() {
+        XmppConnectionService engine;
+        ArrayList<Runnable> ready;
+        synchronized (this) {
+            engine = service;
+            if (engine == null) {
+                return;
+            }
+            ready = new ArrayList<>(waiting);
+            waiting.clear();
+        }
+        int opened = 0;
+        for (Conversation conversation : engine.getConversations()) {
+            ArrayList<Message> messages = new ArrayList<>();
+            conversation.populateWithMessages(messages);
+            for (Message message : messages) {
+                String body = message.getBody();
+                if (ContentColumns.isEncoded(body)) {
+                    String plain = eu.siacs.conversations.persistance.ColumnCodec.decode(Message.BODY, message.getUuid(), body);
+                    if (!plain.equals(body)) {
+                        message.setBody(plain);
+                        opened++;
+                    }
+                }
+            }
+        }
+        if (BuildVars.LOGS_ENABLED) {
+            FileLog.d("cogram: content opened, " + opened + " messages read again, " + ready.size() + " requests go on");
+        }
+        LockedNotice.clear(context);
+        for (Runnable runnable : ready) {
+            runnable.run();
+        }
+        scheduleSync();
+        events.execute(() -> {
+            try {
+                int moved = ContentMigration.run(engine.databaseBackend.getWritableDatabase(), contentKey, DataVault.columns(context));
+                if (moved > 0) {
+                    FileLog.d("cogram: " + moved + " messages' text encrypted");
+                }
+            } catch (RuntimeException e) {
+                FileLog.e(e);
+            }
+        });
     }
 
     private void scheduleSync() {
@@ -559,6 +621,17 @@ final class XmppBackend implements GatewayBackend {
 
     /** Passes on what the engine has that Telegram has not seen. */
     private void sync() {
+        if (contentKey.isShut()) {
+            // Stored but not readable until the passcode: Telegram hears of it then, and now only a notice without text.
+            XmppConnectionService engine;
+            synchronized (this) {
+                engine = service;
+            }
+            if (engine != null) {
+                LockedNotice.update(context, engine);
+            }
+            return;
+        }
         if (System.currentTimeMillis() >= nextTimedDeletion) {
             deleteSeenTimedMedia();
         }
@@ -3564,7 +3637,7 @@ final class XmppBackend implements GatewayBackend {
 
     @Override
     public synchronized void whenReady(Runnable runnable) {
-        if (service == null) {
+        if (service == null || contentKey.isShut()) {
             waiting.add(runnable);
             if (BuildVars.LOGS_ENABLED) {
                 FileLog.d("cogram: request waits for the engine, waiting = " + waiting.size());
