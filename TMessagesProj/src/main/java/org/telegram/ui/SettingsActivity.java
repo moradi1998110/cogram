@@ -856,9 +856,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
                 presentSettingFragment(new FiltersSetupActivity());
                 break;
             case 8:
-                // The server has no list of sessions; the account's devices are those with its encryption keys.
-                presentSettingFragment(org.telegram.cogram.CogramGateway.ENABLED
-                        ? org.telegram.cogram.DeviceKeysActivity.own(currentAccount) : new SessionsActivity(0));
+                presentSettingFragment(new SessionsActivity(0));
                 break;
             case 9:
                 presentSettingFragment(new LiteModeSettingsActivity());
