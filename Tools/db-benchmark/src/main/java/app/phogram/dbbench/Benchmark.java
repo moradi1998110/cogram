@@ -5,6 +5,7 @@ import android.content.Context;
 import android.os.Build;
 
 import org.telegram.cogram.DataKeyCheck;
+import org.telegram.cogram.ContentColumnsCheck;
 import org.telegram.cogram.ContentKeyCheck;
 import org.telegram.cogram.PasscodeCheck;
 import org.telegram.cogram.DataMoveCheck;
@@ -104,7 +105,7 @@ final class Benchmark {
         line("passcode hash: %d ms", passcodeMillis);
         // Entering the passcode waits for it; longer than this would feel like the app hung.
         boolean passcodePassed = listChecks(PasscodeCheck.run()) && passcodeMillis < 3_000;
-        boolean contentKeyPassed = listChecks(ContentKeyCheck.run(context));
+        boolean contentKeyPassed = listChecks(ContentKeyCheck.run(context)) & listChecks(ContentColumnsCheck.run(context));
         return settingsPassed && passcodePassed && contentKeyPassed && movePassed && keyPassed;
     }
 

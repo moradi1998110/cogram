@@ -19,6 +19,7 @@ import eu.siacs.conversations.Config;
 import eu.siacs.conversations.crypto.axolotl.AxolotlService;
 import eu.siacs.conversations.crypto.axolotl.FingerprintStatus;
 import eu.siacs.conversations.http.URL;
+import eu.siacs.conversations.persistance.ColumnCodec;
 import eu.siacs.conversations.persistance.FileBackend;
 import eu.siacs.conversations.services.AvatarService;
 import eu.siacs.conversations.utils.CryptoHelper;
@@ -275,7 +276,10 @@ public class Message extends AbstractEntity
                 cursor.getString(cursor.getColumnIndexOrThrow(CONVERSATION)),
                 fromString(cursor.getString(cursor.getColumnIndexOrThrow(COUNTERPART))),
                 fromString(cursor.getString(cursor.getColumnIndexOrThrow(TRUE_COUNTERPART))),
-                cursor.getString(cursor.getColumnIndexOrThrow(BODY)),
+                ColumnCodec.decode(
+                        BODY,
+                        cursor.getString(cursor.getColumnIndexOrThrow(UUID)),
+                        cursor.getString(cursor.getColumnIndexOrThrow(BODY))),
                 cursor.getLong(cursor.getColumnIndexOrThrow(TIME_SENT)),
                 cursor.getInt(cursor.getColumnIndexOrThrow(ENCRYPTION)),
                 cursor.getInt(cursor.getColumnIndexOrThrow(STATUS)),
@@ -355,9 +359,12 @@ public class Message extends AbstractEntity
         }
         values.put(
                 BODY,
-                body.length() > Config.MAX_STORAGE_MESSAGE_CHARS
-                        ? body.substring(0, Config.MAX_STORAGE_MESSAGE_CHARS)
-                        : body);
+                ColumnCodec.encode(
+                        BODY,
+                        uuid,
+                        body.length() > Config.MAX_STORAGE_MESSAGE_CHARS
+                                ? body.substring(0, Config.MAX_STORAGE_MESSAGE_CHARS)
+                                : body));
         values.put(TIME_SENT, timeSent);
         values.put(ENCRYPTION, encryption);
         values.put(STATUS, status);

@@ -20,6 +20,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+import eu.siacs.conversations.persistance.ColumnCodec;
 import eu.siacs.conversations.persistance.EncryptedOpenHelper;
 import eu.siacs.conversations.services.XmppConnectionService;
 
@@ -64,6 +65,8 @@ public final class DataVault {
      */
     public static boolean open(Context context) {
         waitForMove(context);
+        // Messages' text is read whether plain or encoded with the content key; it is still written plain.
+        ColumnCodec.set(new ContentColumns(ContentKey.of(context)));
         DataKey key = DataKey.of(context);
         if (!key.isInUse()) {
             EncryptedOpenHelper.setKeys(name -> null);

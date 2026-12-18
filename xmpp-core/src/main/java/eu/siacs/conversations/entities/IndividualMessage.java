@@ -31,6 +31,7 @@ package eu.siacs.conversations.entities;
 
 import android.content.Context;
 import android.database.Cursor;
+import eu.siacs.conversations.persistance.ColumnCodec;
 import eu.siacs.conversations.ui.adapter.MessageAdapter;
 import eu.siacs.conversations.xmpp.Jid;
 import java.util.Collection;
@@ -152,7 +153,10 @@ public class IndividualMessage extends Message {
                 cursor.getString(cursor.getColumnIndexOrThrow(CONVERSATION)),
                 jid,
                 trueCounterpart,
-                cursor.getString(cursor.getColumnIndexOrThrow(BODY)),
+                ColumnCodec.decode(
+                        BODY,
+                        cursor.getString(cursor.getColumnIndexOrThrow(UUID)),
+                        cursor.getString(cursor.getColumnIndexOrThrow(BODY))),
                 cursor.getLong(cursor.getColumnIndexOrThrow(TIME_SENT)),
                 cursor.getInt(cursor.getColumnIndexOrThrow(ENCRYPTION)),
                 cursor.getInt(cursor.getColumnIndexOrThrow(STATUS)),
