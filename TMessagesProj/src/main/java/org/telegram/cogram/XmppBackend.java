@@ -11,12 +11,14 @@ import android.os.IBinder;
 import android.os.PowerManager;
 import android.text.TextUtils;
 
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.BuildVars;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.Utilities;
 import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
@@ -152,6 +154,20 @@ final class XmppBackend implements GatewayBackend {
     private final XmppIdMap ids = new XmppIdMap(context);
     private final XmppStories stories = new XmppStories(ids, new StoriesHost());
     private final XmppPosts posts = new XmppPosts(ids, new PostsHost());
+    /** Our own devices, for Telegram's devices page. */
+    private final AccountDevices devices = new AccountDevices(new AccountDevices.Host() {
+        @Override
+        public Account account() {
+            return currentAccount();
+        }
+
+        @Override
+        public void signOutHere() {
+            // The backend serves the app's first account only (CogramGateway.selectBackend). Logging out as the user
+            // would sends Telegram's auth.logOut, which removes the account here too (signOut below).
+            AndroidUtilities.runOnUIThread(() -> MessagesController.getInstance(0).performLogout(1));
+        }
+    });
     private final ExecutorService events = Executors.newSingleThreadExecutor();
     private static final long SYNC_WAKE_LOCK_MS = 5_000;
     // At most this long awake for one post's upload.
@@ -336,7 +352,12 @@ final class XmppBackend implements GatewayBackend {
         // Likewise for stories, which only a Phogram that shows them is sent.
         DiscoManager.APP_FEATURES.add(Stories.FEATURE);
         // Posts of the people we follow, which the server pushes as PubSub events.
-        PubSubManager.appEvents = posts::onEvent;
+        // And changes to our own devices' cards, which tell a device another one ended it.
+        PubSubManager.appEvents = (account, message) -> {
+            posts.onEvent(account, message);
+            devices.onEvent(account, message);
+        };
+        DiscoManager.APP_FEATURES.add(AccountDevices.NODE + "+notify");
         // Before the engine starts, so it fetches no file from anyone else's server.
         MediaHosts.start(preferences, address.getDomain().toString());
         HttpConnectionManager.linkPolicy = MediaHosts::allows;
@@ -767,6 +788,7 @@ final class XmppBackend implements GatewayBackend {
             deleteSeenTimedMedia();
         }
         learnMediaHost();
+        devices.tick();
         ArrayList<TLRPC.Updates> updates = new ArrayList<>();
         ArrayList<Runnable> finishedSends = new ArrayList<>();
         UpdatesListener target;
@@ -1032,6 +1054,11 @@ final class XmppBackend implements GatewayBackend {
         if (account != null && contact != null) {
             preferences.edit().putBoolean(unencryptedKey(account, contact), true).apply();
         }
+    }
+
+    @Override
+    public TLObject devices(TLObject request) {
+        return devices.handle(request);
     }
 
     @Override

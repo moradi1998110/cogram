@@ -748,7 +748,7 @@ final class XmppPosts {
     }
 
     /** Adds a node's settings as a form of this type: who reads it, and that it keeps every item. */
-    private static void nodeForm(Element parent, String formType, String accessModel) {
+    static void nodeForm(Element parent, String formType, String accessModel) {
         Element form = parent.addChild("x", DATA);
         form.setAttribute("type", "submit");
         Element type = form.addChild("field");

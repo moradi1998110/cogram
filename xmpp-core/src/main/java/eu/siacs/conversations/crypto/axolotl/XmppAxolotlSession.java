@@ -67,6 +67,11 @@ public class XmppAxolotlSession implements Comparable<XmppAxolotlSession> {
 		return remoteAddress;
 	}
 
+	/** Phogram: the device's id, for callers that don't see the Signal library. */
+	public int getDeviceId() {
+		return remoteAddress.getDeviceId();
+	}
+
 	public boolean isFresh() {
 		return fresh;
 	}
