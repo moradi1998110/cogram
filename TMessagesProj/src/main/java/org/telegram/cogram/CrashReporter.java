@@ -110,6 +110,12 @@ public final class CrashReporter {
         appendDevice(context, report);
         report.append("Data key: ").append(DataKey.of(context).describe()).append('\n');
         report.append("Data files: ").append(DataVault.describeFiles(context)).append('\n');
+        report.append("\n== Strict lock ==\n");
+        try {
+            StrongLock.describe(context, report);
+        } catch (RuntimeException e) {
+            report.append("not described: ").append(e).append('\n');
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             report.append("\n== Process exits ==\n");
             appendExitInfos(context, report);

@@ -448,6 +448,10 @@ public final class CogramGateway {
         // A call rings while the app is locked: Telegram rings only once the call is acknowledged, and calls read no
         // stored text. Everything else waits for the passcode.
         java.util.function.Consumer<Runnable> when = isCallRequest(request) ? current::whenConnected : current::whenReady;
+        if ((request instanceof TL_phone.receivedCall || request instanceof TL_phone.acceptCall)
+                && ContentKey.of(ApplicationLoader.applicationContext).isShut()) {
+            LockLog.event("call " + (request instanceof TL_phone.receivedCall ? "ringing" : "answered") + " while locked");
+        }
         when.accept(() -> {
             final long ready = System.currentTimeMillis();
             target.accept(() -> {
