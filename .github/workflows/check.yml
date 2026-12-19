@@ -25,6 +25,9 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Check that Phogram's own code keeps LF line endings
+        run: bash .github/scripts/check-line-endings.sh
+
       - name: Check that every lock goes through the strict lock
         run: bash .github/scripts/check-lock-paths.sh
 
