@@ -41,6 +41,8 @@ dependencies {
     implementation 'androidx.sqlite:sqlite:2.7.0'
     // The app has it through xmpp-core; the passcode's Argon2id comes from it.
     implementation 'org.bouncycastle:bcprov-jdk18on:1.86'
+    // Only here, never in the app: our media format is Tink's streaming AEAD, and this checks it against Tink itself.
+    implementation 'com.google.crypto.tink:tink-android:1.15.0'
 }
 
 // The app's own key, move and database opening, compiled here to check them against what can go wrong.
@@ -50,7 +52,8 @@ def appSources = tasks.register('copyAppSources', Copy) {
                 'org/telegram/cogram/SettingsDatabase.java', 'org/telegram/cogram/EncryptedPreferences.java',
                 'org/telegram/cogram/PasscodeHash.java', 'org/telegram/cogram/ContentKey.java',
                 'org/telegram/cogram/ContentColumns.java', 'org/telegram/cogram/ContentMigration.java',
-                'org/telegram/cogram/LockMachine.java'
+                'org/telegram/cogram/LockMachine.java', 'org/telegram/cogram/MediaCrypt.java',
+                'org/telegram/cogram/MediaKeys.java'
     }
     from('../../xmpp-core/src/main/java') {
         include 'eu/siacs/conversations/persistance/EncryptedOpenHelper.java',
