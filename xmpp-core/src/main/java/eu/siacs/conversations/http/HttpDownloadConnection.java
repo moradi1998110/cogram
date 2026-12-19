@@ -190,7 +190,10 @@ public class HttpDownloadConnection implements Transferable {
                         new KeyParameter(transportSecurity.key()), 128, transportSecurity.iv()));
         try (final InputStream is = new FileInputStream(this.file);
                 final CipherOutputStream outputStream =
-                        new CipherOutputStream(new FileOutputStream(outputFile), cipher)) {
+                        // Phogram: through the file codec, so the plain file never reaches the disk where it is set.
+                        new CipherOutputStream(
+                                eu.siacs.conversations.persistance.FileCodec.openForWrite(outputFile),
+                                cipher)) {
             ByteStreams.copy(is, outputStream);
         } catch (final InvalidCipherTextIOException e) {
             // the authentication tag did not match; neither what was decrypted nor the download is usable

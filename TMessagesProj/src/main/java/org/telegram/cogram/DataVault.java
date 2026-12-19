@@ -68,6 +68,8 @@ public final class DataVault {
         waitForMove(context);
         // Messages' text is read whether plain or encoded with the content key, and written encoded once a passcode wraps it.
         ColumnCodec.set(columns(context));
+        // The engine's files the same way: read whether plain or encrypted (stage 2: nothing is written encrypted yet).
+        MediaVault.install(context);
         updateContentWriting(context);
         listenForContentKey();
         DataKey key = DataKey.of(context);

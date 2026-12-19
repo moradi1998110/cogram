@@ -1301,11 +1301,35 @@ public class FileBackend {
     }
 
     public void updateFileParams(final Message message, final String url) {
+        // Phogram: the file may be kept encoded by the file codec; its sizes are read from a plain view of it, and a
+        // file written plain is encoded once they are known.
+        final var stored = getFile(message);
+        FileCodec.View view = null;
+        try {
+            view = FileCodec.view(stored);
+        } catch (final IOException e) {
+            Log.d(Config.LOGTAG, "no plain view of the file to read its sizes from");
+        }
+        try {
+            updateFileParams(message, url, stored, view == null ? stored : view.file());
+        } finally {
+            if (view != null) {
+                view.close();
+            }
+        }
+        try {
+            FileCodec.seal(stored);
+        } catch (final IOException e) {
+            Log.w(Config.LOGTAG, "file not encoded: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private void updateFileParams(
+            final Message message, final String url, final File stored, final File file) {
         final boolean encrypted =
                 message.getEncryption() == Message.ENCRYPTION_PGP
                         || message.getEncryption() == Message.ENCRYPTION_DECRYPTED;
-        final var file = getFile(message);
-        final String mime = MimeUtils.getMimeType(file);
+        final String mime = MimeUtils.getMimeType(stored);
         final boolean image =
                 message.getType() == Message.TYPE_IMAGE
                         || (mime != null && mime.startsWith("image/"));
@@ -1314,7 +1338,7 @@ public class FileBackend {
         if (url != null) {
             body.append(url);
         }
-        if (encrypted && !file.exists()) {
+        if (encrypted && !stored.exists()) {
             Log.d(Config.LOGTAG, "skipping updateFileParams because file is encrypted");
             final var encryptedFile = getFile(message, false);
             body.append('|').append(encryptedFile.length());
@@ -1324,7 +1348,7 @@ public class FileBackend {
             final boolean video = mime != null && mime.startsWith("video/");
             final boolean audio = mime != null && mime.startsWith("audio/");
             final boolean pdf = "application/pdf".equals(mime);
-            body.append('|').append(file.length());
+            body.append('|').append(FileCodec.length(stored));
             if (ambiguous) {
                 try {
                     final Dimensions dimensions = getVideoDimensions(file);

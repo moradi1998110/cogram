@@ -121,7 +121,8 @@ public class HttpUploadConnection
         } else {
             mime = MimeUtils.getMimeType(file);
         }
-        final long originalFileSize = file.length();
+        final long originalFileSize =
+                eu.siacs.conversations.persistance.FileCodec.length(file); // Phogram: the plain length
         final TransportSecurity transportSecurity;
         this.delayed = delay;
         if (Config.ENCRYPT_ON_HTTP_UPLOADED

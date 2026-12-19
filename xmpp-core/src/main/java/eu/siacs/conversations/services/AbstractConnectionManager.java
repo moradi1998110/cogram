@@ -9,8 +9,6 @@ import eu.siacs.conversations.Config;
 import eu.siacs.conversations.http.HttpUploadConnection;
 import im.conversations.android.model.TransportSecurity;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import okhttp3.MediaType;
@@ -69,9 +67,9 @@ public class AbstractConnectionManager {
     }
 
     private static InputStream openFileInputStream(
-            final File file, final TransportSecurity transportSecurity)
-            throws FileNotFoundException {
-        final var fileInputStream = new FileInputStream(file);
+            final File file, final TransportSecurity transportSecurity) throws IOException {
+        // Phogram: the plain content, through the file codec where one is set.
+        final var fileInputStream = eu.siacs.conversations.persistance.FileCodec.openForRead(file);
         if (transportSecurity == null) {
             return fileInputStream;
         } else {

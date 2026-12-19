@@ -45,9 +45,6 @@ import im.conversations.android.xmpp.model.stanza.Iq;
 import java.io.Closeable;
 import java.io.EOFException;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileNotFoundException;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -168,7 +165,7 @@ public class JingleFileTransferConnection extends AbstractJingleConnection
         final File file = xmppConnectionService.getFileBackend().getFile(message);
         final var fileDescription =
                 new FileTransferDescription.File(
-                        file.length(),
+                        eu.siacs.conversations.persistance.FileCodec.length(file), // Phogram
                         file.getName(),
                         message.getMimeType(),
                         Collections.emptyList());
@@ -1426,8 +1423,10 @@ public class JingleFileTransferConnection extends AbstractJingleConnection
             this.outputStream = outputStream;
         }
 
-        private InputStream openFileInputStream() throws FileNotFoundException {
-            final var fileInputStream = new FileInputStream(this.file);
+        private InputStream openFileInputStream() throws IOException {
+            // Phogram: the plain content, through the file codec where one is set.
+            final var fileInputStream =
+                    eu.siacs.conversations.persistance.FileCodec.openForRead(this.file);
             if (this.transportSecurity == null) {
                 return fileInputStream;
             } else {
@@ -1502,14 +1501,16 @@ public class JingleFileTransferConnection extends AbstractJingleConnection
             this.inputStream = inputStream;
         }
 
-        private OutputStream openFileOutputStream() throws FileNotFoundException {
+        private OutputStream openFileOutputStream() throws IOException {
             final var directory = this.file.getParentFile();
             if (directory != null && directory.mkdirs()) {
                 Log.d(Config.LOGTAG, "created parent directory: " + directory.getAbsolutePath());
                 // TODO technically this should restart the file observer. maybe do this when file
                 // receiver is initiated
             }
-            final var fileOutputStream = new FileOutputStream(this.file);
+            // Phogram: through the file codec, so the plain file never reaches the disk where it is set.
+            final var fileOutputStream =
+                    eu.siacs.conversations.persistance.FileCodec.openForWrite(this.file);
             if (this.transportSecurity == null) {
                 return fileOutputStream;
             } else {

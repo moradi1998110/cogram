@@ -1677,7 +1677,8 @@ public class XmppConnectionService extends Service {
                 case Message.ENCRYPTION_NONE:
                     if (message.needsUploading()) {
                         if (account.httpUploadAvailable(
-                                        fileBackend.getFile(message, false).length())
+                                        eu.siacs.conversations.persistance.FileCodec.length(
+                                                fileBackend.getFile(message, false)))
                                 || conversation.getMode() == Conversation.MODE_MULTI
                                 || message.fixCounterpart()) {
                             this.sendFileMessage(message, delay, forceP2P);
@@ -1692,7 +1693,8 @@ public class XmppConnectionService extends Service {
                 case Message.ENCRYPTION_DECRYPTED:
                     if (message.needsUploading()) {
                         if (account.httpUploadAvailable(
-                                        fileBackend.getFile(message, false).length())
+                                        eu.siacs.conversations.persistance.FileCodec.length(
+                                                fileBackend.getFile(message, false)))
                                 || conversation.getMode() == Conversation.MODE_MULTI
                                 || message.fixCounterpart()) {
                             this.sendFileMessage(message, delay, forceP2P);
@@ -1707,7 +1709,8 @@ public class XmppConnectionService extends Service {
                     message.setFingerprint(account.getAxolotlService().getOwnFingerprint());
                     if (message.needsUploading()) {
                         if (account.httpUploadAvailable(
-                                        fileBackend.getFile(message, false).length())
+                                        eu.siacs.conversations.persistance.FileCodec.length(
+                                                fileBackend.getFile(message, false)))
                                 || conversation.getMode() == Conversation.MODE_MULTI
                                 || message.fixCounterpart()) {
                             this.sendFileMessage(message, delay, forceP2P);
