@@ -1,0 +1,10 @@
+# Phogram's own code is kept with LF line endings: Git stores these files with LF whatever the tool that edited them
+# wrote, so a whole file never shows as changed for its endings alone. Files from Telegram and Conversations are left
+# with the endings they came with.
+TMessagesProj/src/main/java/org/telegram/cogram/*.java text eol=lf
+Tools/**/*.java     text eol=lf
+Tools/**/*.gradle   text eol=lf
+.github/**/*.yml    text eol=lf
+.github/**/*.sh     text eol=lf
+.github/**/*.py     text eol=lf
+.github/**/*.mjs    text eol=lf
