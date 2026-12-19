@@ -10,6 +10,7 @@ import org.telegram.cogram.ContentKeyCheck;
 import org.telegram.cogram.ContentMigrationCheck;
 import org.telegram.cogram.LockMachineCheck;
 import org.telegram.cogram.MediaStoreCheck;
+import org.telegram.cogram.MediaViewCheck;
 import org.telegram.cogram.PasscodeCheck;
 import org.telegram.cogram.DataMoveCheck;
 import org.telegram.cogram.SettingsCheck;
@@ -112,7 +113,8 @@ final class Benchmark {
                 & listChecks(ContentMigrationCheck.run(context));
         boolean lockPassed = listChecks(LockMachineCheck.run());
         boolean mediaPassed = listChecks(MediaStoreCheck.run(context));
-        return mediaPassed && lockPassed && settingsPassed && passcodePassed && contentKeyPassed && movePassed && keyPassed;
+        boolean viewPassed = listChecks(MediaViewCheck.run(context));
+        return viewPassed && mediaPassed && lockPassed && settingsPassed && passcodePassed && contentKeyPassed && movePassed && keyPassed;
     }
 
     private boolean listChecks(Map<String, String> checks) {

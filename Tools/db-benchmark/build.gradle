@@ -39,6 +39,7 @@ dependencies {
     implementation 'net.zetetic:sqlcipher-android:4.22.0'
     // The interfaces SQLCipher's classes implement; it declares them for running only, not for compiling.
     implementation 'androidx.sqlite:sqlite:2.7.0'
+    implementation 'androidx.annotation:annotation:1.9.1' // MediaViews' @RequiresApi
     // The app has it through xmpp-core; the passcode's Argon2id comes from it.
     implementation 'org.bouncycastle:bcprov-jdk18on:1.86'
     // Only here, never in the app: our media format is Tink's streaming AEAD, and this checks it against Tink itself.
@@ -53,7 +54,7 @@ def appSources = tasks.register('copyAppSources', Copy) {
                 'org/telegram/cogram/PasscodeHash.java', 'org/telegram/cogram/ContentKey.java',
                 'org/telegram/cogram/ContentColumns.java', 'org/telegram/cogram/ContentMigration.java',
                 'org/telegram/cogram/LockMachine.java', 'org/telegram/cogram/MediaCrypt.java',
-                'org/telegram/cogram/MediaKeys.java'
+                'org/telegram/cogram/MediaKeys.java', 'org/telegram/cogram/MediaViews.java'
     }
     from('../../xmpp-core/src/main/java') {
         include 'eu/siacs/conversations/persistance/EncryptedOpenHelper.java',

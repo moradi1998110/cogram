@@ -2,13 +2,7 @@ package org.telegram.cogram;
 
 import android.content.Context;
 import android.os.Build;
-import android.os.Handler;
-import android.os.HandlerThread;
 import android.os.ParcelFileDescriptor;
-import android.os.ProxyFileDescriptorCallback;
-import android.os.storage.StorageManager;
-import android.system.ErrnoException;
-import android.system.OsConstants;
 import android.util.Log;
 
 import java.io.File;
@@ -27,7 +21,7 @@ import eu.siacs.conversations.persistance.FileCodec;
  * The engine's files, kept encrypted ({@link MediaCrypt}) once there is a content key: written through an encrypting
  * stream and renamed into place whole, read through a decrypting one, and given to code that needs a path as a view.
  *
- * A view is a file descriptor Android serves from this process ({@link StorageManager#openProxyFileDescriptor}, Android
+ * A view is a file descriptor Android serves from this process ({@link MediaViews}, Android
  * 8 and later): every read of it decrypts the segment it falls in, in memory, so no plain copy reaches the disk. On older
  * Android, or where that fails, it is a plain copy in the app's private no-backup storage, deleted as the view closes and
  * at every start. Every view closes as the app locks.
@@ -49,8 +43,6 @@ public final class MediaVault implements FileCodec.Codec {
     private final MediaKeys keys;
     private volatile boolean writing;
     private final Set<Closeable> views = Collections.synchronizedSet(new HashSet<>());
-    private HandlerThread proxyThread;
-    private Handler proxyHandler;
 
     private interface Closeable {
         void close();
@@ -245,36 +237,7 @@ public final class MediaVault implements FileCodec.Codec {
 
     @androidx.annotation.RequiresApi(26)
     private FileCodec.View proxyView(MediaCrypt.Reader reader) throws IOException {
-        StorageManager storage = context.getSystemService(StorageManager.class);
-        ParcelFileDescriptor descriptor = storage.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY,
-                new ProxyFileDescriptorCallback() {
-                    @Override
-                    public long onGetSize() {
-                        return reader.length();
-                    }
-
-                    @Override
-                    public int onRead(long offset, int size, byte[] data) throws ErrnoException {
-                        try {
-                            int total = 0;
-                            while (total < size) {
-                                int read = reader.read(offset + total, data, total, size - total);
-                                if (read <= 0) {
-                                    break;
-                                }
-                                total += read;
-                            }
-                            return total;
-                        } catch (IOException e) {
-                            throw new ErrnoException("read", OsConstants.EIO);
-                        }
-                    }
-
-                    @Override
-                    public void onRelease() {
-                        closeQuietly(reader);
-                    }
-                }, proxyHandler());
+        ParcelFileDescriptor descriptor = MediaViews.open(context, reader);
         Closeable closing = new Closeable() {
             @Override
             public void close() {
@@ -287,7 +250,7 @@ public final class MediaVault implements FileCodec.Codec {
             }
         };
         views.add(closing);
-        return plainView(new File("/proc/self/fd/" + descriptor.getFd()), closing);
+        return plainView(MediaViews.path(descriptor), closing);
     }
 
     private FileCodec.View copyView(MediaCrypt.Reader reader) throws IOException {
@@ -314,15 +277,6 @@ public final class MediaVault implements FileCodec.Codec {
         };
         views.add(closing);
         return plainView(copy, closing);
-    }
-
-    private synchronized Handler proxyHandler() {
-        if (proxyHandler == null) {
-            proxyThread = new HandlerThread("media-views");
-            proxyThread.start();
-            proxyHandler = new Handler(proxyThread.getLooper());
-        }
-        return proxyHandler;
     }
 
     /** Closes every view, as the app locks: what is playing stops, and nothing stays readable. */
