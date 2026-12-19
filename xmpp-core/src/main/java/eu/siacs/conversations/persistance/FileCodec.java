@@ -32,9 +32,15 @@ public final class FileCodec {
         void seal(File file) throws IOException;
     }
 
-    /** A plain file to read by its path, until closed. */
+    /** The plain content, to read by a file descriptor or by a path, until closed. */
     public interface View extends Closeable {
-        File file();
+        /** A path to the plain content; it may be made on first asking, so readers that take a descriptor use that. */
+        File file() throws IOException;
+
+        /** A new read-only descriptor of the plain content, closed by the caller. */
+        default android.os.ParcelFileDescriptor openDescriptor() throws IOException {
+            return android.os.ParcelFileDescriptor.open(file(), android.os.ParcelFileDescriptor.MODE_READ_ONLY);
+        }
 
         @Override
         void close();
@@ -65,18 +71,20 @@ public final class FileCodec {
 
     public static View view(final File file) throws IOException {
         final Codec current = codec;
-        if (current == null) {
-            return new View() {
-                @Override
-                public File file() {
-                    return file;
-                }
+        return current == null ? plainView(file) : current.view(file);
+    }
 
-                @Override
-                public void close() {}
-            };
-        }
-        return current.view(file);
+    /** The file itself, read as it is. */
+    public static View plainView(final File file) {
+        return new View() {
+            @Override
+            public File file() {
+                return file;
+            }
+
+            @Override
+            public void close() {}
+        };
     }
 
     public static void seal(final File file) throws IOException {

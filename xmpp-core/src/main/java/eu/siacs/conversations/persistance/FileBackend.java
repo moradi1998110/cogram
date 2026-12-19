@@ -1312,7 +1312,7 @@ public class FileBackend {
             Log.d(Config.LOGTAG, "no plain view of the file to read its sizes from");
         }
         try {
-            updateFileParams(message, url, stored, view == null ? stored : view.file());
+            updateFileParams(message, url, stored, view == null ? FileCodec.plainView(stored) : view);
         } finally {
             if (view != null) {
                 view.close();
@@ -1326,7 +1326,7 @@ public class FileBackend {
     }
 
     private void updateFileParams(
-            final Message message, final String url, final File stored, final File file) {
+            final Message message, final String url, final File stored, final FileCodec.View file) {
         final boolean encrypted =
                 message.getEncryption() == Message.ENCRYPTION_PGP
                         || message.getEncryption() == Message.ENCRYPTION_DECRYPTED;
@@ -1387,7 +1387,7 @@ public class FileBackend {
                     Log.d(
                             Config.LOGTAG,
                             "file with mime type "
-                                    + MimeUtils.getMimeType(file)
+                                    + mime
                                     + " was not a video file");
                     // fall threw
                 }
@@ -1401,6 +1401,72 @@ public class FileBackend {
                 privateMessage
                         ? Message.TYPE_PRIVATE_FILE
                         : (image ? Message.TYPE_IMAGE : Message.TYPE_FILE));
+    }
+
+    // Phogram: the sizes read from the file codec's view, by a descriptor, so an encrypted file is never copied plain.
+    private int getMediaRuntime(final FileCodec.View view) {
+        final MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try (final ParcelFileDescriptor descriptor = view.openDescriptor()) {
+            retriever.setDataSource(descriptor.getFileDescriptor());
+            final String value =
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+            return Strings.isNullOrEmpty(value) ? 0 : Integer.parseInt(value);
+        } catch (final Exception e) {
+            return 0;
+        } finally {
+            try {
+                retriever.release();
+            } catch (final Exception ignored) {
+                // released either way
+            }
+        }
+    }
+
+    private Dimensions getImageDimensions(final FileCodec.View view) throws IOException {
+        final BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inJustDecodeBounds = true;
+        try (final ParcelFileDescriptor descriptor = view.openDescriptor()) {
+            BitmapFactory.decodeFileDescriptor(descriptor.getFileDescriptor(), null, options);
+        }
+        int rotation;
+        try (final InputStream in =
+                new ParcelFileDescriptor.AutoCloseInputStream(view.openDescriptor())) {
+            rotation = getRotation(in);
+        } catch (final Exception e) {
+            rotation = 0;
+        }
+        final boolean rotated = rotation == 90 || rotation == 270;
+        final int imageHeight = rotated ? options.outWidth : options.outHeight;
+        final int imageWidth = rotated ? options.outHeight : options.outWidth;
+        return new Dimensions(imageHeight, imageWidth);
+    }
+
+    private Dimensions getVideoDimensions(final FileCodec.View view)
+            throws NotAVideoFile, IOException {
+        final MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try (final ParcelFileDescriptor descriptor = view.openDescriptor()) {
+            try {
+                retriever.setDataSource(descriptor.getFileDescriptor());
+            } catch (final RuntimeException e) {
+                throw new NotAVideoFile(e);
+            }
+            return getVideoDimensions(retriever);
+        }
+    }
+
+    private Dimensions getPdfDocumentDimensions(final FileCodec.View view) {
+        try {
+            final PdfRenderer pdfRenderer = new PdfRenderer(view.openDescriptor());
+            final PdfRenderer.Page page = pdfRenderer.openPage(0);
+            final int height = page.getHeight();
+            final int width = page.getWidth();
+            page.close();
+            pdfRenderer.close();
+            return scalePdfDimensions(new Dimensions(height, width));
+        } catch (final IOException | RuntimeException e) {
+            Log.d(Config.LOGTAG, "unable to get dimensions for pdf document");
+            return new Dimensions(0, 0);
+        }
     }
 
     private int getMediaRuntime(final File file) {

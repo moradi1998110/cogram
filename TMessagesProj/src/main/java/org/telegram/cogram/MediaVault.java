@@ -137,9 +137,43 @@ public final class MediaVault implements FileCodec.Codec {
         if (!MediaCrypt.isEncrypted(file)) {
             return plainView(file, null);
         }
-        // A path to an in-memory view does not open (Android 13 refuses /proc/self/fd/N of a proxy descriptor, as
-        // the db-benchmark tool shows), so code that needs a path gets a private copy, deleted as the view closes.
-        return copyView(new MediaCrypt.Reader(file, keys, file.getName()));
+        // Read by descriptors decrypting in memory (Android 8 and later). A path to such a descriptor does not open
+        // (Android 13 refuses /proc/self/fd/N of a proxy descriptor, as the db-benchmark tool shows), so a path is a
+        // private copy, made only when asked for, deleted as the view closes.
+        new MediaCrypt.Reader(file, keys, file.getName()).close(); // fails now, rather than later, where it does not open
+        return new FileCodec.View() {
+            private FileCodec.View copy;
+
+            @Override
+            public synchronized File file() throws IOException {
+                if (copy == null) {
+                    copy = copyView(new MediaCrypt.Reader(file, keys, file.getName()));
+                }
+                return copy.file();
+            }
+
+            @Override
+            public android.os.ParcelFileDescriptor openDescriptor() throws IOException {
+                if (android.os.Build.VERSION.SDK_INT >= 26) {
+                    MediaCrypt.Reader reader = new MediaCrypt.Reader(file, keys, file.getName());
+                    try {
+                        return MediaViews.open(context, reader);
+                    } catch (IOException | RuntimeException e) {
+                        reader.close();
+                        LockLog.event("media: no in-memory descriptor (" + e.getClass().getSimpleName() + "), a private copy instead");
+                    }
+                }
+                return FileCodec.View.super.openDescriptor();
+            }
+
+            @Override
+            public synchronized void close() {
+                if (copy != null) {
+                    copy.close();
+                    copy = null;
+                }
+            }
+        };
     }
 
     @Override
@@ -309,11 +343,14 @@ public final class MediaVault implements FileCodec.Codec {
 
     /** What the migration asks of the app's side of the engine. */
     public interface Engine {
-        /** Whether the file of this name is still being fetched or written: it is left for a later run. */
-        boolean busy(String name);
+        /** The names (before the extension) of the files still being fetched or written: left for a later run. */
+        Set<String> busy();
 
         /** The file is now encrypted: nothing may take its path as a plain file's any more. */
         void sealed(File file);
+
+        /** The file's key, sealed while locked, is wrapped anew: what could not be read of it then is read now. */
+        void rewrapped(File file);
     }
 
     /** The posts' cached media (PostMedia), whose parts being fetched end in .part and uploads in .enc. */
@@ -355,16 +392,22 @@ public final class MediaVault implements FileCodec.Codec {
     private void migrateNow() {
         long started = android.os.SystemClock.elapsedRealtime();
         int[] counts = new int[4]; // sealed, rewrapped, left, failed
-        migrateTree(new File(context.getFilesDir(), ATTACHMENTS), counts, 0);
-        // The posts' pictures and videos, decrypted from the server into a cache (PostMedia).
-        migrateTree(new File(context.getCacheDir(), POSTS), counts, 0);
+        Engine current = engine;
+        if (current == null) {
+            return;
+        }
+        // Asked once a run, not once a file: the engine's messages are looked through on its side's lock.
+        Set<String> busy = current.busy();
+        migrateTree(new File(context.getFilesDir(), ATTACHMENTS), counts, 0, busy);
+        // The posts' pictures and videos, decrypted from the server into a cache (PostMedia): no message's.
+        migrateTree(new File(context.getCacheDir(), POSTS), counts, 0, Collections.emptySet());
         if (counts[0] + counts[1] + counts[3] > 0) {
             LockLog.event("media: files encrypted " + counts[0] + ", keys wrapped anew " + counts[1] + ", left for later "
                     + counts[2] + ", failed " + counts[3] + " in " + (android.os.SystemClock.elapsedRealtime() - started) + " ms");
         }
     }
 
-    private void migrateTree(File folder, int[] counts, int depth) {
+    private void migrateTree(File folder, int[] counts, int depth, Set<String> busy) {
         File[] children = folder.listFiles();
         if (children == null || depth > 8) {
             return;
@@ -375,7 +418,7 @@ public final class MediaVault implements FileCodec.Codec {
                 return;
             }
             if (file.isDirectory()) {
-                migrateTree(file, counts, depth + 1);
+                migrateTree(file, counts, depth + 1, busy);
                 continue;
             }
             if (!file.isFile()) {
@@ -394,7 +437,9 @@ public final class MediaVault implements FileCodec.Codec {
             }
             try {
                 if (!MediaCrypt.isEncrypted(file)) {
-                    if (!settled || current.busy(file.getName())) {
+                    String name = file.getName();
+                    int dot = name.indexOf('.');
+                    if (!settled || busy.contains(dot > 0 ? name.substring(0, dot) : name)) {
                         counts[2]++;
                         continue;
                     }
@@ -406,6 +451,7 @@ public final class MediaVault implements FileCodec.Codec {
                 } else if (MediaCrypt.activeMode(file) == MediaCrypt.MODE_SEALED) {
                     if (MediaCrypt.rewrap(file, keys, file.getName())) {
                         counts[1]++;
+                        current.rewrapped(file);
                     }
                 } else {
                     continue;
@@ -525,7 +571,9 @@ public final class MediaVault implements FileCodec.Codec {
         File[] cached = cache.listFiles();
         if (cached != null) {
             for (File file : cached) {
-                if (file.isFile() && file.lastModified() < cutoff && isCachedMedia(file.getName()) && file.delete()) {
+                // Not the app's own work in progress (cogram_*), such as a profile photo being published.
+                if (file.isFile() && file.lastModified() < cutoff && isCachedMedia(file.getName())
+                        && !file.getName().startsWith("cogram_") && file.delete()) {
                     count++;
                 }
             }

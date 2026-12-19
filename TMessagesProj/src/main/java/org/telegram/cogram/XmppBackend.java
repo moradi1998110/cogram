@@ -2216,7 +2216,9 @@ final class XmppBackend implements GatewayBackend {
             return "";
         }
         if (message.isFileOrImage() && !isDownloading(message)) {
-            return "fetched";
+            // With its sizes: those of a file received while locked are read only after the passcode, and told then.
+            Message.FileParams params = message.getFileParams();
+            return "fetched " + params.width + "x" + params.height + " " + params.runtime;
         }
         // The engine learns a file's size when it checks it, and Telegram then shows the size on the file.
         return "fetching " + message.getFileParams().getSize();
@@ -3498,11 +3500,44 @@ final class XmppBackend implements GatewayBackend {
     /** What moving the engine's files to encrypted ones asks of this side. */
     private final MediaVault.Engine mediaEngine = new MediaVault.Engine() {
         @Override
-        public boolean busy(String name) {
+        public java.util.Set<String> busy() {
+            // Offered, fetching, or failed partway: its file may still grow, plain.
+            java.util.Set<String> busy = new java.util.HashSet<>();
+            List<Message> messages = new ArrayList<>();
+            synchronized (XmppBackend.this) {
+                if (service == null) {
+                    return busy;
+                }
+                for (Conversation conversation : chats()) {
+                    messages.clear();
+                    conversation.populateWithMessages(messages);
+                    for (Message message : messages) {
+                        if (message.getTransferable() != null) {
+                            busy.add(message.getUuid());
+                        }
+                    }
+                }
+            }
+            return busy;
+        }
+
+        @Override
+        public void rewrapped(File file) {
+            // Received while locked, its sizes and length could not be read then (the key was shut); now they can.
+            String name = file.getName();
             int dot = name.indexOf('.');
             Message message = findMessage(dot > 0 ? name.substring(0, dot) : name);
-            // Offered, fetching, or failed partway: its file may still grow, plain.
-            return message != null && message.getTransferable() != null;
+            XmppConnectionService engine = service;
+            if (engine == null || message == null || !isMedia(message)) {
+                return;
+            }
+            Message.FileParams params = message.getFileParams();
+            if (params.width > 0 || params.height > 0 || params.runtime > 0) {
+                return;
+            }
+            engine.getFileBackend().updateFileParams(message, params.url);
+            engine.updateMessage(message, true);
+            scheduleSync();
         }
 
         @Override

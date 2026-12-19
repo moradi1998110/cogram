@@ -478,7 +478,9 @@ public class HttpDownloadConnection implements Transferable {
         private void download() throws Exception {
             final long expected = expectedSize;
             final var fileExists = file.exists();
-            final var existingFileSize = fileExists ? file.length() : -1L;
+            // Phogram: the plain length, for a file the codec keeps encoded.
+            final var existingFileSize =
+                    fileExists ? eu.siacs.conversations.persistance.FileCodec.length(file) : -1L;
 
             if (fileExists) {
                 if (expected > 0 && existingFileSize == expected) {

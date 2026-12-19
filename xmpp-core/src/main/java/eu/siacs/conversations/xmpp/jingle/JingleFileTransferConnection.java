@@ -1558,6 +1558,10 @@ public class JingleFileTransferConnection extends AbstractJingleConnection
                                         FileTransferDescription.Algorithm.SHA_256));
                 complete.set(hashes);
             } catch (final Exception e) {
+                // Phogram: a transfer cut short is not resumed; its part would look whole once the codec put it in place.
+                if (file.delete()) {
+                    Log.d(Config.LOGTAG, "deleted the part of a file transfer that failed");
+                }
                 complete.setException(e);
             }
             Log.d(Config.LOGTAG, "waiting for transport to terminate before stopping thread");
