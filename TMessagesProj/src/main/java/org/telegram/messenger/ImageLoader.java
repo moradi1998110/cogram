@@ -1377,7 +1377,8 @@ public class ImageLoader {
                         }
 
                         if (image == null) {
-                            if (cacheFileFinal.length() == 0 || cacheImage.filter == null) {
+                            // Phogram: never the engine's own file, which is kept encrypted and deleted with its message.
+                            if ((cacheFileFinal.length() == 0 || cacheImage.filter == null) && !org.telegram.cogram.CogramGateway.isEngineFile(cacheFileFinal)) {
                                 cacheFileFinal.delete();
                             }
                         } else {
@@ -1526,7 +1527,8 @@ public class ImageLoader {
                             }
                         }
                         if (image == null) {
-                            if (canDeleteFile && (cacheFileFinal.length() == 0 || cacheImage.filter == null)) {
+                            // Phogram: never the engine's own file, which is kept encrypted and deleted with its message.
+                            if (canDeleteFile && (cacheFileFinal.length() == 0 || cacheImage.filter == null) && !org.telegram.cogram.CogramGateway.isEngineFile(cacheFileFinal)) {
                                 cacheFileFinal.delete();
                             }
                         } else {

@@ -353,6 +353,39 @@ public class FilePathDatabase {
         }
     }
 
+    /**
+     * Phogram: forgets every file pointed at this path, so Telegram fetches it again through the gateway; for a
+     * file the app now keeps encrypted, whose bytes Telegram's readers would take as they are.
+     */
+    public void forgetPath(String path) {
+        if (path == null) {
+            return;
+        }
+        postRunnable(() -> {
+            ensureDatabaseCreated();
+            if (database == null) {
+                return;
+            }
+            SQLitePreparedStatement state = null;
+            try {
+                state = database.executeFast("DELETE FROM paths WHERE path = ?");
+                state.bindString(1, path);
+                state.step();
+            } catch (SQLiteException e) {
+                FileLog.e(e);
+            } finally {
+                if (state != null) {
+                    state.dispose();
+                }
+            }
+            for (java.util.Iterator<java.util.Map.Entry<String, String>> entries = cache.entrySet().iterator(); entries.hasNext(); ) {
+                if (path.equals(entries.next().getValue())) {
+                    entries.remove();
+                }
+            }
+        });
+    }
+
     public void clear() {
         cache.clear();
         postRunnable(() -> {

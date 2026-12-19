@@ -455,6 +455,11 @@ final class XmppBackend implements GatewayBackend {
             StrongLock.addPart(enginePart);
             // After the engine's gate: what Telegram kept plain of shown media goes once the key left memory.
             StrongLock.addPart(MediaVault.lockPart());
+            MediaVault vault = MediaVault.get();
+            if (vault != null) {
+                vault.setEngine(mediaEngine);
+                vault.migrate();
+            }
         }
         if (contentKey.needsPasscode() && contentKey.isOpen()) {
             // The passcode came while the engine read its storage, before it took part: what it read is read again,
@@ -3489,6 +3494,28 @@ final class XmppBackend implements GatewayBackend {
         }
         return parsed;
     }
+
+    /** What moving the engine's files to encrypted ones asks of this side. */
+    private final MediaVault.Engine mediaEngine = new MediaVault.Engine() {
+        @Override
+        public boolean busy(String name) {
+            int dot = name.indexOf('.');
+            Message message = findMessage(dot > 0 ? name.substring(0, dot) : name);
+            // Offered, fetching, or failed partway: its file may still grow, plain.
+            return message != null && message.getTransferable() != null;
+        }
+
+        @Override
+        public void sealed(File file) {
+            String path = file.getAbsolutePath();
+            org.telegram.messenger.FileLoader.getInstance(org.telegram.messenger.UserConfig.selectedAccount).forgetLocalPath(path);
+            for (java.util.Iterator<String> shown = shownEngineFiles.values().iterator(); shown.hasNext(); ) {
+                if (path.equals(shown.next())) {
+                    shown.remove();
+                }
+            }
+        }
+    };
 
     /** Marks a media id whose engine file is encrypted, which Telegram is not pointed at. */
     private static final String ENCRYPTED_SHOWN = "";

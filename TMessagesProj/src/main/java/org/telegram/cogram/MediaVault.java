@@ -144,6 +144,14 @@ public final class MediaVault implements FileCodec.Codec {
 
     @Override
     public void seal(File file) throws IOException {
+        sealFile(file, true);
+    }
+
+    /**
+     * Encrypts a file written plain, in place. Where that fails while the key is shut, a file just received is deleted
+     * rather than kept plain (dropUnsealed); one kept from before never is.
+     */
+    private void sealFile(File file, boolean dropUnsealed) throws IOException {
         if (!isWriting() || !file.isFile() || MediaCrypt.isEncrypted(file)) {
             return;
         }
@@ -153,7 +161,7 @@ public final class MediaVault implements FileCodec.Codec {
             copy(in, out);
         } catch (IOException e) {
             written.delete();
-            if (key.isShut()) {
+            if (dropUnsealed && key.isShut()) {
                 // Kept plain it would be readable while the app is locked: it goes, and is fetched again after.
                 file.delete();
                 LockLog.problem("media: a file received while locked could not be sealed and was deleted");
@@ -272,6 +280,116 @@ public final class MediaVault implements FileCodec.Codec {
         return views.size();
     }
 
+    // ---- moving the engine's files kept plain from before ----
+
+    /** What the migration asks of the app's side of the engine. */
+    public interface Engine {
+        /** Whether the file of this name is still being fetched or written: it is left for a later run. */
+        boolean busy(String name);
+
+        /** The file is now encrypted: nothing may take its path as a plain file's any more. */
+        void sealed(File file);
+    }
+
+    /** The engine's own files (CogramGateway.isEngineFile). */
+    private static final String ATTACHMENTS = "attachments";
+    /** A file changed this recently may still be written, and is left for a later run. */
+    private static final long SETTLED_MILLIS = 10 * 60 * 1000L;
+    private volatile Engine engine;
+    private final java.util.concurrent.atomic.AtomicBoolean migrating = new java.util.concurrent.atomic.AtomicBoolean();
+
+    public void setEngine(Engine value) {
+        engine = value;
+    }
+
+    /**
+     * In the background and at low priority: encrypts the engine's files kept plain from before, wraps anew with the
+     * open key the files' keys sealed while the app was locked, and deletes what a write cut short left. Stops as the
+     * key shuts; runs again at the next opening.
+     */
+    public void migrate() {
+        if (!isWriting() || key.isShut() || engine == null || !migrating.compareAndSet(false, true)) {
+            return;
+        }
+        Thread thread = new Thread(() -> {
+            try {
+                migrateNow();
+            } catch (RuntimeException e) {
+                LockLog.problem("media: moving files stopped: " + e.getClass().getSimpleName());
+            } finally {
+                migrating.set(false);
+            }
+        }, "media-migrate");
+        thread.setPriority(Thread.MIN_PRIORITY);
+        thread.start();
+    }
+
+    private void migrateNow() {
+        long started = android.os.SystemClock.elapsedRealtime();
+        int[] counts = new int[4]; // sealed, rewrapped, left, failed
+        migrateTree(new File(context.getFilesDir(), ATTACHMENTS), counts, 0);
+        if (counts[0] + counts[1] + counts[3] > 0) {
+            LockLog.event("media: files encrypted " + counts[0] + ", keys wrapped anew " + counts[1] + ", left for later "
+                    + counts[2] + ", failed " + counts[3] + " in " + (android.os.SystemClock.elapsedRealtime() - started) + " ms");
+        }
+    }
+
+    private void migrateTree(File folder, int[] counts, int depth) {
+        File[] children = folder.listFiles();
+        if (children == null || depth > 8) {
+            return;
+        }
+        for (File file : children) {
+            Engine current = engine;
+            if (key.isShut() || current == null) {
+                return;
+            }
+            if (file.isDirectory()) {
+                migrateTree(file, counts, depth + 1);
+                continue;
+            }
+            if (!file.isFile()) {
+                continue;
+            }
+            boolean settled = System.currentTimeMillis() - file.lastModified() > SETTLED_MILLIS;
+            if (file.getName().endsWith(WRITING_SUFFIX)) {
+                // A write cut short: never put in place, and never plain.
+                if (settled) {
+                    file.delete();
+                }
+                continue;
+            }
+            try {
+                if (!MediaCrypt.isEncrypted(file)) {
+                    if (!settled || current.busy(file.getName())) {
+                        counts[2]++;
+                        continue;
+                    }
+                    sealFile(file, false);
+                    if (MediaCrypt.isEncrypted(file)) {
+                        counts[0]++;
+                        current.sealed(file);
+                    }
+                } else if (MediaCrypt.activeMode(file) == MediaCrypt.MODE_SEALED) {
+                    if (MediaCrypt.rewrap(file, keys, file.getName())) {
+                        counts[1]++;
+                    }
+                } else {
+                    continue;
+                }
+            } catch (IOException e) {
+                counts[3]++;
+            }
+            try {
+                // Gently, so that what the user does goes first.
+                Thread.sleep(5);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
     // ---- the working set: Telegram's plain copies of what was shown ----
 
     /** Telegram's own media folders, under the app's files (ImageLoader.createPrivateMediaPaths). */
@@ -294,6 +412,15 @@ public final class MediaVault implements FileCodec.Codec {
                 MediaVault vault = instance;
                 if (vault != null) {
                     vault.closeViews();
+                }
+            }
+
+            @Override
+            public void open() {
+                MediaVault vault = instance;
+                if (vault != null) {
+                    // Files kept plain from before, and keys sealed while locked, are taken care of in the background.
+                    vault.migrate();
                 }
             }
 

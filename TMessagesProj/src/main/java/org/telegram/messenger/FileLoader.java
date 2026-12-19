@@ -123,6 +123,11 @@ public class FileLoader extends BaseController {
         return fileLoaderQueue;
     }
 
+    /** Phogram: Telegram no longer takes this path as any file's own (see FilePathDatabase.forgetPath). */
+    public void forgetLocalPath(String path) {
+        filePathDatabase.forgetPath(path);
+    }
+
     public void setLocalPathTo(TLObject attach, String attachPath) {
         long documentId = 0;
         int dcId = 0;
