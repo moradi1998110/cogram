@@ -349,8 +349,11 @@ public final class MediaVault implements FileCodec.Codec {
         /** The file is now encrypted: nothing may take its path as a plain file's any more. */
         void sealed(File file);
 
-        /** The file's key, sealed while locked, is wrapped anew: what could not be read of it then is read now. */
-        void rewrapped(File file);
+        /**
+         * The file's key, sealed while locked, is wrapped anew: what could not be read of it then is read now.
+         * Returns whether its sizes or length were read again.
+         */
+        boolean rewrapped(File file);
     }
 
     /** The posts' cached media (PostMedia), whose parts being fetched end in .part and uploads in .enc. */
@@ -391,7 +394,7 @@ public final class MediaVault implements FileCodec.Codec {
 
     private void migrateNow() {
         long started = android.os.SystemClock.elapsedRealtime();
-        int[] counts = new int[4]; // sealed, rewrapped, left, failed
+        int[] counts = new int[5]; // sealed, rewrapped, left, failed, sizes read again
         Engine current = engine;
         if (current == null) {
             return;
@@ -403,7 +406,8 @@ public final class MediaVault implements FileCodec.Codec {
         migrateTree(new File(context.getCacheDir(), POSTS), counts, 0, Collections.emptySet());
         if (counts[0] + counts[1] + counts[3] > 0) {
             LockLog.event("media: files encrypted " + counts[0] + ", keys wrapped anew " + counts[1] + ", left for later "
-                    + counts[2] + ", failed " + counts[3] + " in " + (android.os.SystemClock.elapsedRealtime() - started) + " ms");
+                    + counts[2] + ", failed " + counts[3] + ", sizes read again " + counts[4] + " in "
+                    + (android.os.SystemClock.elapsedRealtime() - started) + " ms");
         }
     }
 
@@ -451,7 +455,9 @@ public final class MediaVault implements FileCodec.Codec {
                 } else if (MediaCrypt.activeMode(file) == MediaCrypt.MODE_SEALED) {
                     if (MediaCrypt.rewrap(file, keys, file.getName())) {
                         counts[1]++;
-                        current.rewrapped(file);
+                        if (current.rewrapped(file)) {
+                            counts[4]++;
+                        }
                     }
                 } else {
                     continue;

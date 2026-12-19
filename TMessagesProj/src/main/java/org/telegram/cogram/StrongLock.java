@@ -272,6 +272,13 @@ public final class StrongLock {
         }
     }
 
+    /** Telegram's own ways of locking say why in the lock's log, once: nothing when the app is locked already. */
+    public static void lockReason(String reason) {
+        if (!SharedConfig.appLocked && SharedConfig.passcodeHash.length() != 0) {
+            LockLog.event("locking: " + reason);
+        }
+    }
+
     /** Locks the app now, as its auto-lock would, when a passcode is set; the reason goes to the lock's log. */
     public static void lockNow(String reason) {
         if (DataVault.isLocked()) {

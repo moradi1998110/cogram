@@ -591,6 +591,14 @@ final class XmppBackend implements GatewayBackend {
                     if (status == Message.STATUS_UNSEND || status == Message.STATUS_WAITING
                             || status == Message.STATUS_OFFERED) {
                         outgoing++;
+                        if (outgoing <= 3) {
+                            // What it is, in numbers only, to tell a message that waits from one stuck.
+                            long ageMinutes = Math.max(0, (System.currentTimeMillis() - message.getTimeSent()) / 60000);
+                            LockLog.event("engine: kept for sending: status " + status + ", type " + message.getType()
+                                    + ", encryption " + message.getEncryption() + ", file " + (message.isFileOrImage() ? 1 : 0)
+                                    + ", transfer " + (message.getTransferable() != null ? 1 : 0) + ", room "
+                                    + (conversation.getMode() == Conversation.MODE_MULTI ? 1 : 0) + ", age " + ageMinutes + " min");
+                        }
                     } else {
                         plain++;
                     }
@@ -3522,22 +3530,24 @@ final class XmppBackend implements GatewayBackend {
         }
 
         @Override
-        public void rewrapped(File file) {
+        public boolean rewrapped(File file) {
             // Received while locked, its sizes and length could not be read then (the key was shut); now they can.
             String name = file.getName();
             int dot = name.indexOf('.');
             Message message = findMessage(dot > 0 ? name.substring(0, dot) : name);
             XmppConnectionService engine = service;
             if (engine == null || message == null || !isMedia(message)) {
-                return;
+                return false;
             }
             Message.FileParams params = message.getFileParams();
             if (params.width > 0 || params.height > 0 || params.runtime > 0) {
-                return;
+                return false;
             }
             engine.getFileBackend().updateFileParams(message, params.url);
             engine.updateMessage(message, true);
             scheduleSync();
+            Message.FileParams read = message.getFileParams();
+            return read.width > 0 || read.height > 0 || read.runtime > 0;
         }
 
         @Override
@@ -3655,13 +3665,33 @@ final class XmppBackend implements GatewayBackend {
                 || mime.equals("audio/3gpp") || mime.equals("audio/webm");
     }
 
-    /** The length of a recording in milliseconds, for files sent without it. */
+    /**
+     * Lengths read, by the file's path, length and time: Telegram is told a message again at every sync, and the read
+     * is not repeated. Only what was read is kept, so a file that could not be read then is tried again.
+     */
+    private static final android.util.LruCache<String, Integer> runtimes = new android.util.LruCache<>(256);
+
+    /**
+     * The length of a recording in milliseconds, for files sent without it. The engine keeps files encrypted, so it is
+     * read through the file codec: in memory, never from a plain copy; while the key is shut it is not read at all.
+     */
     private static int mediaRuntime(File file) {
+        String key = file.getAbsolutePath() + '\u0000' + file.length() + '\u0000' + file.lastModified();
+        Integer known = runtimes.get(key);
+        if (known != null) {
+            return known;
+        }
         android.media.MediaMetadataRetriever retriever = new android.media.MediaMetadataRetriever();
-        try {
-            retriever.setDataSource(file.getAbsolutePath());
+        try (eu.siacs.conversations.persistance.FileCodec.View view =
+                     eu.siacs.conversations.persistance.FileCodec.view(file);
+             android.os.ParcelFileDescriptor descriptor = view.openDescriptor()) {
+            retriever.setDataSource(descriptor.getFileDescriptor());
             String duration = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
-            return duration == null ? 0 : Integer.parseInt(duration);
+            int runtime = duration == null ? 0 : Integer.parseInt(duration);
+            if (runtime > 0) {
+                runtimes.put(key, runtime);
+            }
+            return runtime;
         } catch (Exception e) {
             return 0;
         } finally {

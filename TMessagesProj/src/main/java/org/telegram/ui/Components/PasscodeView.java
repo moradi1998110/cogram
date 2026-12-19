@@ -1123,6 +1123,9 @@ public class PasscodeView extends FrameLayout implements NotificationCenter.Noti
                 }
                 return;
             }
+            if (isAppLock()) {
+                org.telegram.cogram.LockLog.event("unlocking with the passcode");
+            }
         }
         dismissing = true;
         onPause();

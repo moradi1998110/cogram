@@ -1598,6 +1598,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             voipLaunchedInBackground = true;
         }
         if (!fromPassword && (AndroidUtilities.needShowPasscode(true) || SharedConfig.isWaitingForPasscodeEnter)) {
+            org.telegram.cogram.StrongLock.lockReason("auto-lock time had passed as the app opened");
             showPasscodeActivity(true, false, -1, -1, null, null);
             UserConfig.getInstance(currentAccount).saveConfig(false);
             if (!isVoipIntent && !isVoipAnswerIntent) {
@@ -8311,6 +8312,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                             if (BuildVars.LOGS_ENABLED) {
                                 FileLog.d("lock app");
                             }
+                            org.telegram.cogram.StrongLock.lockReason("auto-lock time ran out in the background");
                             showPasscodeActivity(true, false, -1, -1, null, null);
                             try {
                                 NotificationsController.getInstance(UserConfig.selectedAccount).showNotifications();
@@ -8365,6 +8367,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             lockRunnable = null;
         }
         if (AndroidUtilities.needShowPasscode(true)) {
+            org.telegram.cogram.StrongLock.lockReason("auto-lock time had passed as the app came back");
             showPasscodeActivity(true, false, -1, -1, null, null);
         }
         if (SharedConfig.lastPauseTime != 0) {

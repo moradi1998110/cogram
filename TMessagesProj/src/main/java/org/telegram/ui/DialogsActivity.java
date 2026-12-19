@@ -3901,6 +3901,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                     if (getParentActivity() == null) {
                         return;
                     }
+                    org.telegram.cogram.StrongLock.lockReason("lock icon tapped");
                     SharedConfig.appLocked = true;
                     SharedConfig.saveConfig();
                     int[] position = new int[2];
