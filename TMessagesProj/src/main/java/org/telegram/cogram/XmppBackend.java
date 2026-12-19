@@ -453,6 +453,8 @@ final class XmppBackend implements GatewayBackend {
         }
         if (contentListening.compareAndSet(false, true)) {
             StrongLock.addPart(enginePart);
+            // After the engine's gate: what Telegram kept plain of shown media goes once the key left memory.
+            StrongLock.addPart(MediaVault.lockPart());
         }
         if (contentKey.needsPasscode() && contentKey.isOpen()) {
             // The passcode came while the engine read its storage, before it took part: what it read is read again,

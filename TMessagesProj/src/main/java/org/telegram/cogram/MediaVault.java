@@ -56,6 +56,7 @@ public final class MediaVault implements FileCodec.Codec {
         if (instance == null) {
             instance = new MediaVault(context);
             instance.deleteCopies();
+            instance.wipeAtStart();
             // New files are written encrypted once there is a content key; Telegram reads them through the gateway.
             instance.setWriting(true);
             FileCodec.set(instance);
@@ -269,6 +270,149 @@ public final class MediaVault implements FileCodec.Codec {
     /** How many views are open, for the report. */
     public int openViews() {
         return views.size();
+    }
+
+    // ---- the working set: Telegram's plain copies of what was shown ----
+
+    /** Telegram's own media folders, under the app's files (ImageLoader.createPrivateMediaPaths). */
+    private static final String TELEGRAM_FILES = "Telegram";
+    /** Telegram's frames of animations and stickers, in its cache. */
+    private static final String FRAMES = "acache";
+    private static final String WIPING = ".wipe-";
+    /** What Telegram keeps of shown media at the top of its cache: pictures, previews, pieces of video and sound. */
+    private static final String[] CACHED_MEDIA = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".mp4", ".webm", ".mov",
+            ".ogg", ".oga", ".opus", ".mp3", ".m4a", ".wav", ".pdf", ".preload", ".pcache2"};
+
+    /**
+     * The lock's part for media: as the gate closes, views close; once the key left memory, Telegram's plain copies of
+     * what was shown go, in the background, and its pictures in memory with them. Only where media is encrypted.
+     */
+    public static LockMachine.Part lockPart() {
+        return new LockMachine.Part() {
+            @Override
+            public void close() {
+                MediaVault vault = instance;
+                if (vault != null) {
+                    vault.closeViews();
+                }
+            }
+
+            @Override
+            public void afterLock() {
+                MediaVault vault = instance;
+                if (vault == null || !vault.key.exists()) {
+                    return;
+                }
+                long started = android.os.SystemClock.elapsedRealtime();
+                int files = vault.wipeInPlace(System.currentTimeMillis());
+                LockLog.event("media: working set wiped as the app locked, files " + files + " in "
+                        + (android.os.SystemClock.elapsedRealtime() - started) + " ms");
+                org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> {
+                    try {
+                        org.telegram.messenger.ImageLoader.getInstance().clearMemory();
+                    } catch (RuntimeException e) {
+                        LockLog.problem("media: pictures in memory not cleared: " + e.getClass().getSimpleName());
+                    }
+                });
+            }
+        };
+    }
+
+    /**
+     * What an earlier run left of the working set goes before Telegram starts: its media folders move aside at once,
+     * and are deleted in the background with the media of its cache from before this start.
+     */
+    private void wipeAtStart() {
+        if (!key.exists()) {
+            return;
+        }
+        long cutoff = System.currentTimeMillis();
+        File files = context.getFilesDir();
+        File telegram = new File(files, TELEGRAM_FILES);
+        if (telegram.isDirectory() && !telegram.renameTo(new File(files, TELEGRAM_FILES + WIPING + cutoff))) {
+            LockLog.problem("media: Telegram's media folder did not move aside; deleted in place");
+        }
+        Thread wipe = new Thread(() -> {
+            long started = android.os.SystemClock.elapsedRealtime();
+            int count = 0;
+            File[] moved = files.listFiles((dir, name) -> name.startsWith(TELEGRAM_FILES + WIPING));
+            if (moved != null) {
+                for (File folder : moved) {
+                    count += deleteTree(folder, files, Long.MAX_VALUE, true);
+                }
+            }
+            count += wipeInPlace(cutoff);
+            LockLog.event("media: working set from before this start wiped, files " + count + " in "
+                    + (android.os.SystemClock.elapsedRealtime() - started) + " ms");
+        }, "media-wipe");
+        wipe.setPriority(Thread.MIN_PRIORITY);
+        wipe.start();
+    }
+
+    /** Deletes the working set's files older than cutoff, keeping the folders Telegram holds on to. */
+    private int wipeInPlace(long cutoff) {
+        int count = 0;
+        File files = context.getFilesDir();
+        File telegram = new File(files, TELEGRAM_FILES);
+        File[] folders = telegram.listFiles();
+        if (folders != null) {
+            for (File folder : folders) {
+                count += deleteTree(folder, files, cutoff, false);
+            }
+        }
+        File cache = context.getCacheDir();
+        count += deleteTree(new File(cache, FRAMES), cache, cutoff, false);
+        File[] cached = cache.listFiles();
+        if (cached != null) {
+            for (File file : cached) {
+                if (file.isFile() && file.lastModified() < cutoff && isCachedMedia(file.getName()) && file.delete()) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    private static boolean isCachedMedia(String name) {
+        String lower = name.toLowerCase(java.util.Locale.ROOT);
+        for (String ending : CACHED_MEDIA) {
+            if (lower.endsWith(ending)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Deletes the files under file older than cutoff, and the folder itself when asked; nothing outside root is
+     * followed, should a link point out of it. Answers how many files went.
+     */
+    private static int deleteTree(File file, File root, long cutoff, boolean withFolders) {
+        try {
+            String inside = root.getCanonicalPath() + File.separator;
+            if (!file.getCanonicalPath().startsWith(inside)) {
+                return 0;
+            }
+        } catch (IOException e) {
+            return 0;
+        }
+        if (file.isDirectory()) {
+            int count = 0;
+            File[] children = file.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    count += deleteTree(child, root, cutoff, withFolders);
+                }
+            }
+            if (withFolders) {
+                file.delete();
+            }
+            return count;
+        }
+        if (file.isFile() && file.lastModified() < cutoff && !file.getName().equals(".nomedia") && file.delete()) {
+            return 1;
+        }
+        return 0;
     }
 
     /** Plain copies an earlier run left, should it have ended before closing them. */
