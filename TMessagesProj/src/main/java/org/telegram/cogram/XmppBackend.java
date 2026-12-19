@@ -3488,6 +3488,9 @@ final class XmppBackend implements GatewayBackend {
         return parsed;
     }
 
+    /** Marks a media id whose engine file is encrypted, which Telegram is not pointed at. */
+    private static final String ENCRYPTED_SHOWN = "";
+
     /** Media ids whose engine file Telegram already points at in this run, with that file's path. */
     private final Map<Long, String> shownEngineFiles = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -3498,10 +3501,25 @@ final class XmppBackend implements GatewayBackend {
      */
     private void showEngineFile(long mediaId, TLRPC.MessageMedia media, File file) {
         String path = file.getAbsolutePath();
-        if (path.equals(shownEngineFiles.get(mediaId))) {
+        String shown = shownEngineFiles.get(mediaId);
+        if (path.equals(shown) || ENCRYPTED_SHOWN.equals(shown)) {
             return;
         }
         org.telegram.messenger.FileLoader loader = org.telegram.messenger.FileLoader.getInstance(org.telegram.messenger.UserConfig.selectedAccount);
+        if (MediaCrypt.isEncrypted(file)) {
+            // Telegram's readers take the file by its path; an encrypted one they get through the gateway instead,
+            // decrypted part by part, into Telegram's own files, which go as the app locks. A path an earlier run
+            // gave is taken back.
+            if (media instanceof TLRPC.TL_messageMediaDocument && media.document != null) {
+                loader.setLocalPathTo(media.document, null);
+            } else if (media instanceof TLRPC.TL_messageMediaPhoto && media.photo != null) {
+                for (TLRPC.PhotoSize size : media.photo.sizes) {
+                    loader.setLocalPathTo(size, null);
+                }
+            }
+            shownEngineFiles.put(mediaId, ENCRYPTED_SHOWN);
+            return;
+        }
         if (media instanceof TLRPC.TL_messageMediaDocument && media.document != null) {
             loader.setLocalPathTo(media.document, path);
         } else if (media instanceof TLRPC.TL_messageMediaPhoto && media.photo != null && !media.photo.sizes.isEmpty()) {

@@ -56,6 +56,8 @@ public final class MediaVault implements FileCodec.Codec {
         if (instance == null) {
             instance = new MediaVault(context);
             instance.deleteCopies();
+            // New files are written encrypted once there is a content key; Telegram reads them through the gateway.
+            instance.setWriting(true);
             FileCodec.set(instance);
         }
         return instance;
