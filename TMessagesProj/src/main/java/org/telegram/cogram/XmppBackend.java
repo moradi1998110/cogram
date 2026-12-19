@@ -456,8 +456,9 @@ final class XmppBackend implements GatewayBackend {
             StrongLock.addPart(enginePart);
         }
         if (contentKey.needsPasscode() && contentKey.isOpen()) {
-            // The passcode came while the engine read its storage, before it took part: what it read is read again.
-            released.execute(enginePart::open);
+            // The passcode came while the engine read its storage, before it took part: what it read is read again,
+            // through the machine, so that no lock is on its way meanwhile.
+            StrongLock.machine().reopen(enginePart);
         }
         connected.setOnConversationListChangedListener(conversationListener);
         connected.setOnRosterUpdateListener(rosterListener);
@@ -492,10 +493,12 @@ final class XmppBackend implements GatewayBackend {
         @Override
         public void close() {
             synchronized (XmppBackend.this) {
-                // Requests run holding this lock, so none is reading as it is set.
+                // Requests, and the part of a sync that reads the engine's text, run holding this lock: once it is
+                // held, none is reading, and none starts.
                 locking = true;
             }
-            // A sync already running ends first. Bounded: a sync that hangs must not keep the key in memory.
+            // What is left of a sync only hands Telegram what it read already; waited for all the same, briefly, so
+            // that the sealing comes after it on the queue. Bounded: a sync that hangs must not keep the key in memory.
             long start = SystemClock.elapsedRealtime();
             try {
                 events.submit(() -> { }).get(SYNC_WAIT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
@@ -527,26 +530,25 @@ final class XmppBackend implements GatewayBackend {
          */
         @Override
         public void open() {
-            java.util.List<Runnable> ready;
             try {
-                ready = events.submit(XmppBackend.this::readAgain).get(OPEN_WAIT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
+                // readAgain lets the waiting requests go itself, so they go even if this stops waiting.
+                events.submit(XmppBackend.this::readAgain).get(OPEN_WAIT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
             } catch (java.util.concurrent.TimeoutException e) {
-                // Still reading: it goes on, and lets the requests go itself when done.
-                LockLog.problem("engine: reading again took over " + OPEN_WAIT_SECONDS + " s");
-                return;
+                LockLog.problem("engine: reading again took over " + OPEN_WAIT_SECONDS + " s; it goes on");
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return;
             } catch (java.util.concurrent.ExecutionException e) {
+                // Reading failed halfway: what waited goes on, rather than wait for good.
                 Throwable cause = e.getCause() != null ? e.getCause() : e;
                 LockLog.problem("engine: reading again failed: " + cause.getClass().getSimpleName());
+                java.util.List<Runnable> ready;
                 synchronized (XmppBackend.this) {
                     locking = false;
                     ready = new ArrayList<>(waiting);
                     waiting.clear();
                 }
+                releaseAll(ready);
             }
-            releaseAll(ready);
         }
     }
 
@@ -603,10 +605,10 @@ final class XmppBackend implements GatewayBackend {
 
     /**
      * On the engine's queue, once the key opened: the messages read or sealed while it was shut are read again, then
-     * the gate opens; answers the requests that waited. Telegram catches up, and text written plain before is
+     * the gate opens and the requests that waited go on. Telegram catches up, and text written plain before is
      * encrypted.
      */
-    private java.util.List<Runnable> readAgain() {
+    private void readAgain() {
         XmppConnectionService engine;
         synchronized (this) {
             engine = service;
@@ -617,7 +619,7 @@ final class XmppBackend implements GatewayBackend {
             if (engine == null) {
                 locking = false;
             }
-            return new ArrayList<>();
+            return;
         }
         long start = SystemClock.elapsedRealtime();
         int opened = 0;
@@ -683,7 +685,7 @@ final class XmppBackend implements GatewayBackend {
                 FileLog.e(e);
             }
         });
-        return ready;
+        releaseAll(ready);
     }
 
     private void releaseAll(java.util.List<Runnable> ready) {

@@ -87,6 +87,14 @@ public final class ContentColumnsCheck {
             columns.encode("body", "row-6", TEXT, true);
         }
         long sealMicros = (SystemClock.elapsedRealtime() - start) * 1000 / 100;
+        // Reading sealed text back, as every unlock does for what the engine held in memory as the app locked.
+        String sealedText = columns.encode("body", "row-7", TEXT, true);
+        start = SystemClock.elapsedRealtime();
+        for (int i = 0; i < 100; i++) {
+            columns.decode("body", "row-7", sealedText);
+        }
+        long openMicros = (SystemClock.elapsedRealtime() - start) * 1000 / 100;
+        checks.put("columns_sealed_read_time_" + openMicros + "us", openMicros < 20_000 ? null : "too slow");
         checks.put("columns_read_time_" + readMicros + "us", readMicros < 2_000 ? null : "too slow");
         checks.put("columns_seal_time_" + sealMicros + "us", sealMicros < 20_000 ? null : "too slow");
     }

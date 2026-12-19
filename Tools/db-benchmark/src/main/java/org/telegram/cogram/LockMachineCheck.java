@@ -27,6 +27,7 @@ public final class LockMachineCheck {
             check.inOrder();
             check.unlockWhileLocking();
             check.failingPart();
+            check.errorInPart();
             check.withoutPasscode();
             check.screenWithShutKey();
             check.erasing();
@@ -104,6 +105,25 @@ public final class LockMachineCheck {
         machine.awaitIdle(5_000);
         check("lock_fails_closed", !key.isOpen() && machine.state() == LockMachine.State.LOCKED && after.closed
                 && log.problems.size() == 1);
+    }
+
+    /** An Error (out of memory) as a part closes still takes the key out of memory, and the machine goes on. */
+    private void errorInPart() throws InterruptedException {
+        FakeKey key = new FakeKey(true, true);
+        LockMachine machine = new LockMachine(key, new Recorder(), new FakeScreen(), System::currentTimeMillis);
+        machine.addPart(new LockMachine.Part() {
+            @Override
+            public void close() {
+                throw new OutOfMemoryError("test");
+            }
+        });
+        machine.lock("test");
+        machine.awaitIdle(5_000);
+        boolean wiped = !key.isOpen() && machine.state() == LockMachine.State.LOCKED;
+        key.open();
+        machine.opened();
+        boolean goesOn = machine.awaitIdle(5_000) && machine.state() == LockMachine.State.OPEN;
+        check("lock_error_still_wipes", wiped && goesOn);
     }
 
     /** Without a passcode, nothing is locked and the key stays. */

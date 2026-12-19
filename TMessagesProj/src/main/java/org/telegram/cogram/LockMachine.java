@@ -136,6 +136,19 @@ public final class LockMachine {
         owner.execute(this::runOpen);
     }
 
+    /** A part that joined while the app was open reads what it holds again, if the app is open still. */
+    public void reopen(Part part) {
+        owner.execute(() -> {
+            if (state == State.OPEN && key.isOpen()) {
+                try {
+                    part.open();
+                } catch (RuntimeException e) {
+                    log.problem("a part did not open as it joined: " + e.getClass().getSimpleName());
+                }
+            }
+        });
+    }
+
     /** The app shows itself unlocked: checked against the key. */
     public void screenUnlocked() {
         owner.execute(() -> check("unlock"));
@@ -177,8 +190,9 @@ public final class LockMachine {
         for (Part part : parts) {
             try {
                 part.close();
-            } catch (RuntimeException e) {
-                // The key leaves memory all the same: better a part left closed than text left readable.
+            } catch (RuntimeException | Error e) {
+                // The key leaves memory all the same, even out of memory: better a part left closed than text left
+                // readable. An Error is not thrown on, which would end the machine's thread before the key goes.
                 log.problem("a part did not close as the app locked: " + e.getClass().getSimpleName());
             }
         }
