@@ -1,8 +1,6 @@
 package org.telegram.cogram;
 
 import android.content.Context;
-import android.os.Build;
-import android.os.ParcelFileDescriptor;
 import android.util.Log;
 
 import java.io.File;
@@ -21,10 +19,9 @@ import eu.siacs.conversations.persistance.FileCodec;
  * The engine's files, kept encrypted ({@link MediaCrypt}) once there is a content key: written through an encrypting
  * stream and renamed into place whole, read through a decrypting one, and given to code that needs a path as a view.
  *
- * A view is a file descriptor Android serves from this process ({@link MediaViews}, Android
- * 8 and later): every read of it decrypts the segment it falls in, in memory, so no plain copy reaches the disk. On older
- * Android, or where that fails, it is a plain copy in the app's private no-backup storage, deleted as the view closes and
- * at every start. Every view closes as the app locks.
+ * A view, for code that takes only a path, is a plain copy in the app's private no-backup storage, deleted as the view
+ * closes and at every start; every view closes as the app locks. Readers that take a stream or a file descriptor read
+ * without it ({@link #readRange}, {@link MediaViews}).
  *
  * Files are named for their key by their own name, so a file moved to another name does not open.
  */
@@ -137,15 +134,9 @@ public final class MediaVault implements FileCodec.Codec {
         if (!MediaCrypt.isEncrypted(file)) {
             return plainView(file, null);
         }
-        MediaCrypt.Reader reader = new MediaCrypt.Reader(file, keys, file.getName());
-        if (Build.VERSION.SDK_INT >= 26) {
-            try {
-                return proxyView(reader);
-            } catch (IOException | RuntimeException e) {
-                LockLog.event("media: no in-memory view (" + e.getClass().getSimpleName() + "), a private copy instead");
-            }
-        }
-        return copyView(reader);
+        // A path to an in-memory view does not open (Android 13 refuses /proc/self/fd/N of a proxy descriptor, as
+        // the db-benchmark tool shows), so code that needs a path gets a private copy, deleted as the view closes.
+        return copyView(new MediaCrypt.Reader(file, keys, file.getName()));
     }
 
     @Override
@@ -233,24 +224,6 @@ public final class MediaVault implements FileCodec.Codec {
                 }
             }
         };
-    }
-
-    @androidx.annotation.RequiresApi(26)
-    private FileCodec.View proxyView(MediaCrypt.Reader reader) throws IOException {
-        ParcelFileDescriptor descriptor = MediaViews.open(context, reader);
-        Closeable closing = new Closeable() {
-            @Override
-            public void close() {
-                views.remove(this);
-                try {
-                    descriptor.close();
-                } catch (IOException ignored) {
-                    // released either way
-                }
-            }
-        };
-        views.add(closing);
-        return plainView(MediaViews.path(descriptor), closing);
     }
 
     private FileCodec.View copyView(MediaCrypt.Reader reader) throws IOException {

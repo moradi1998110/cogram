@@ -83,12 +83,18 @@ public final class MediaViewCheck {
         try (ParcelFileDescriptor view = MediaViews.open(context, new MediaCrypt.Reader(file, keys, NAME))) {
             BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
-            BitmapFactory.decodeFile(MediaViews.path(view).getPath(), bounds);
+            BitmapFactory.decodeFileDescriptor(view.getFileDescriptor(), null, bounds);
             expect("media_view_picture_decodes", bounds.outWidth == 123 && bounds.outHeight == 77,
                     "decoded as " + bounds.outWidth + "x" + bounds.outHeight);
-            Bitmap decoded = BitmapFactory.decodeFile(MediaViews.path(view).getPath());
+            android.system.Os.lseek(view.getFileDescriptor(), 0, android.system.OsConstants.SEEK_SET);
+            Bitmap decoded = BitmapFactory.decodeFileDescriptor(view.getFileDescriptor());
             expect("media_view_picture_pixels", decoded != null && decoded.getPixel(60, 40) == Color.rgb(200, 120, 40),
                     "other pixels");
+            // Only told, not required: whether a path to the view opens at all on this Android.
+            BitmapFactory.Options byPath = new BitmapFactory.Options();
+            byPath.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(MediaViews.path(view).getPath(), byPath);
+            checks.put("media_view_path_" + (byPath.outWidth == 123 ? "opens" : "refused") + "_api" + Build.VERSION.SDK_INT, null);
         }
 
         // Sound, read by its path by Android's media framework, as the voice player and the file's sizes are.
@@ -96,7 +102,7 @@ public final class MediaViewCheck {
         try (ParcelFileDescriptor view = MediaViews.open(context, new MediaCrypt.Reader(file, keys, NAME))) {
             MediaMetadataRetriever retriever = new MediaMetadataRetriever();
             try {
-                retriever.setDataSource(MediaViews.path(view).getPath());
+                retriever.setDataSource(view.getFileDescriptor());
                 String duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
                 long millis = duration == null ? -1 : Long.parseLong(duration);
                 expect("media_view_sound_duration", Math.abs(millis - 2000) <= 50, "duration " + duration);
@@ -110,32 +116,25 @@ public final class MediaViewCheck {
         random.nextBytes(plain);
         write(file, keys, plain);
         try (ParcelFileDescriptor view = MediaViews.open(context, new MediaCrypt.Reader(file, keys, NAME))) {
-            File path = MediaViews.path(view);
-            expect("media_view_length", path.length() == plain.length || lengthBySeek(path) == plain.length,
-                    "length " + path.length());
-            expect("media_view_reads_whole", Arrays.equals(plain, readAll(path)), "not the same bytes");
+            expect("media_view_length", view.getStatSize() == plain.length, "length " + view.getStatSize());
+            expect("media_view_reads_whole", Arrays.equals(plain, readAll(view)), "not the same bytes");
             boolean everyPosition = true;
-            try (RandomAccessFile input = new RandomAccessFile(path, "r")) {
-                for (int i = 0; i < 40; i++) {
-                    int at = random.nextInt(plain.length - 1);
-                    int length = Math.min(1 + random.nextInt(200_000), plain.length - at);
-                    byte[] got = new byte[length];
-                    input.seek(at);
-                    input.readFully(got);
-                    everyPosition &= Arrays.equals(got, Arrays.copyOfRange(plain, at, at + length));
+            java.io.FileDescriptor fd = view.getFileDescriptor();
+            for (int i = 0; i < 40; i++) {
+                int at = random.nextInt(plain.length - 1);
+                int length = Math.min(1 + random.nextInt(200_000), plain.length - at);
+                byte[] got = new byte[length];
+                int done = 0;
+                while (done < length) {
+                    int read = android.system.Os.pread(fd, got, done, length - done, at + done);
+                    if (read <= 0) {
+                        break;
+                    }
+                    done += read;
                 }
+                everyPosition &= done == length && Arrays.equals(got, Arrays.copyOfRange(plain, at, at + length));
             }
             expect("media_view_reads_any_position", everyPosition, "other bytes at a position");
-            // Two readers of the same view at once, each with a position of its own.
-            try (FileInputStream one = new FileInputStream(path); FileInputStream two = new FileInputStream(path)) {
-                byte[] a = new byte[1000];
-                byte[] b = new byte[1000];
-                two.skip(500_000);
-                readFully(one, a);
-                readFully(two, b);
-                expect("media_view_two_readers", Arrays.equals(a, Arrays.copyOf(plain, 1000))
-                        && Arrays.equals(b, Arrays.copyOfRange(plain, 500_000, 501_000)), "positions mixed");
-            }
         }
 
         // A changed segment reads as an error, never as other bytes.
@@ -147,25 +146,11 @@ public final class MediaViewCheck {
         }
         boolean refused = false;
         try (ParcelFileDescriptor view = MediaViews.open(context, new MediaCrypt.Reader(file, keys, NAME))) {
-            readAll(MediaViews.path(view));
+            readAll(view);
         } catch (IOException e) {
             refused = true;
         }
         expect("media_view_changed_refused", refused, "a changed segment was read");
-
-        // Once closed, the path no longer opens this file.
-        write(file, keys, plain);
-        ParcelFileDescriptor closed = MediaViews.open(context, new MediaCrypt.Reader(file, keys, NAME));
-        File gone = MediaViews.path(closed);
-        closed.close();
-        boolean stillOpens;
-        try (InputStream in = new FileInputStream(gone)) {
-            byte[] head = new byte[16];
-            stillOpens = in.read(head) == 16 && Arrays.equals(head, Arrays.copyOf(plain, 16));
-        } catch (IOException e) {
-            stillOpens = false;
-        }
-        expect("media_view_closed_gone", !stillOpens, "read after closing");
 
         // How fast: 16 MB read through the path, in Telegram's 128 KB parts and the decoders' 4 KB ones.
         byte[] big = new byte[16 << 20];
@@ -173,7 +158,7 @@ public final class MediaViewCheck {
         write(file, keys, big);
         for (int part : new int[] {128 << 10, 4 << 10}) {
             try (ParcelFileDescriptor view = MediaViews.open(context, new MediaCrypt.Reader(file, keys, NAME));
-                 InputStream in = new FileInputStream(MediaViews.path(view))) {
+                 InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(view.dup())) {
                 byte[] buffer = new byte[part];
                 long start = SystemClock.elapsedRealtimeNanos();
                 long total = 0;
@@ -192,6 +177,18 @@ public final class MediaViewCheck {
     private static void write(File file, MediaKeys keys, byte[] plain) throws IOException {
         try (OutputStream out = new MediaCrypt.Writer(new FileOutputStream(file), keys, NAME)) {
             out.write(plain);
+        }
+    }
+
+    private static byte[] readAll(ParcelFileDescriptor view) throws IOException {
+        try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(view.dup())) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[64 << 10];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                out.write(buffer, 0, read);
+            }
+            return out.toByteArray();
         }
     }
 
