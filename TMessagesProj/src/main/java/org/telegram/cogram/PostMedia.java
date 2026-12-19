@@ -218,7 +218,8 @@ final class PostMedia {
         public void run() {
             try {
                 fetch(context, url, part, () -> System.currentTimeMillis() - asked > IDLE_MS);
-                ok = part.renameTo(file);
+                // Kept encrypted once whole (MediaVault); the gateway hands its parts decrypted.
+                ok = MediaVault.putInPlace(part, file);
             } catch (Exception e) {
                 FileLog.e("cogram: post media not fetched", e);
             } finally {
@@ -309,7 +310,7 @@ final class PostMedia {
                 return false;
             }
             File cached = new File(directory, sha256(media.url));
-            if (!file.renameTo(cached)) {
+            if (!MediaVault.putInPlace(file, cached)) {
                 file.delete();
             }
             return true;

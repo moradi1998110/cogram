@@ -174,6 +174,31 @@ public final class MediaVault implements FileCodec.Codec {
         }
     }
 
+    /**
+     * Puts a file written plain in place under the target's name: encrypted while writing is on, then the plain one
+     * deleted; as it is otherwise. False where it could not be, the plain one kept for the caller to delete.
+     */
+    public static boolean putInPlace(File plain, File target) {
+        MediaVault vault = instance;
+        if (vault == null || !vault.isWriting()) {
+            return plain.renameTo(target);
+        }
+        File written = new File(target.getPath() + WRITING_SUFFIX);
+        try (InputStream in = new java.io.FileInputStream(plain);
+             OutputStream out = vault.newWriter(written, target.getName())) {
+            copy(in, out);
+        } catch (IOException e) {
+            written.delete();
+            return false;
+        }
+        if (!written.renameTo(target)) {
+            written.delete();
+            return false;
+        }
+        plain.delete();
+        return true;
+    }
+
     /** An encrypting writer into the file; nothing is left open or on the disk where the key cannot be wrapped. */
     private MediaCrypt.Writer newWriter(File written, String name) throws IOException {
         FileOutputStream out = new FileOutputStream(written);
@@ -291,6 +316,9 @@ public final class MediaVault implements FileCodec.Codec {
         void sealed(File file);
     }
 
+    /** The posts' cached media (PostMedia), whose parts being fetched end in .part and uploads in .enc. */
+    private static final String POSTS = "posts";
+
     /** The engine's own files (CogramGateway.isEngineFile). */
     private static final String ATTACHMENTS = "attachments";
     /** A file changed this recently may still be written, and is left for a later run. */
@@ -328,6 +356,8 @@ public final class MediaVault implements FileCodec.Codec {
         long started = android.os.SystemClock.elapsedRealtime();
         int[] counts = new int[4]; // sealed, rewrapped, left, failed
         migrateTree(new File(context.getFilesDir(), ATTACHMENTS), counts, 0);
+        // The posts' pictures and videos, decrypted from the server into a cache (PostMedia).
+        migrateTree(new File(context.getCacheDir(), POSTS), counts, 0);
         if (counts[0] + counts[1] + counts[3] > 0) {
             LockLog.event("media: files encrypted " + counts[0] + ", keys wrapped anew " + counts[1] + ", left for later "
                     + counts[2] + ", failed " + counts[3] + " in " + (android.os.SystemClock.elapsedRealtime() - started) + " ms");
@@ -352,6 +382,9 @@ public final class MediaVault implements FileCodec.Codec {
                 continue;
             }
             boolean settled = System.currentTimeMillis() - file.lastModified() > SETTLED_MILLIS;
+            if (file.getName().endsWith(".part") || file.getName().endsWith(".enc")) {
+                continue;
+            }
             if (file.getName().endsWith(WRITING_SUFFIX)) {
                 // A write cut short: never put in place, and never plain.
                 if (settled) {
