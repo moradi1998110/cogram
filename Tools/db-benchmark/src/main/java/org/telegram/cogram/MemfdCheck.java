@@ -81,6 +81,14 @@ public final class MemfdCheck {
         // A voice message's sound, kept encrypted, decrypted into memory and read by its path.
         byte[] sound = wav(16000, 3000);
         write(file, keys, sound);
+        try {
+            decryptToMemory(file, keys).close();
+        } catch (java.io.FileNotFoundException e) {
+            // Only told, not required: Android 13 refuses /proc/self/fd/N of a memory file (EACCES), so code that
+            // takes only a path cannot be given one there, and the app reads such files another way.
+            checks.put("media_memfd_path_refused_api" + Build.VERSION.SDK_INT, null);
+            return;
+        }
         try (ParcelFileDescriptor memory = decryptToMemory(file, keys)) {
             String path = "/proc/self/fd/" + memory.getFd();
             String target = Os.readlink(path);
