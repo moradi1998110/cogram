@@ -34,7 +34,6 @@ import org.telegram.tgnet.tl.TL_update;
 
 import java.io.File;
 import java.io.FileOutputStream;
-import java.io.RandomAccessFile;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -3416,13 +3415,17 @@ final class XmppBackend implements GatewayBackend {
         if (mime == null) {
             mime = "application/octet-stream";
         }
-        long size = local ? file.length() : params.getSize();
+        long size = local ? eu.siacs.conversations.persistance.FileCodec.length(file) : params.getSize();
         int width = params.width;
         int height = params.height;
         if (local && mime.startsWith("image/") && (width == 0 || height == 0)) {
             BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
-            BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+            try (java.io.InputStream in = eu.siacs.conversations.persistance.FileCodec.openForRead(file)) {
+                BitmapFactory.decodeStream(in, null, bounds);
+            } catch (java.io.IOException | RuntimeException e) {
+                FileLog.d("cogram: a picture's size was not read: " + e.getClass().getSimpleName());
+            }
             width = bounds.outWidth;
             height = bounds.outHeight;
         }
@@ -4314,11 +4317,10 @@ final class XmppBackend implements GatewayBackend {
 
     /** Part of a file on this device, as Telegram's loaders ask for it. */
     private static TLRPC.TL_upload_file filePart(File file, long offset, int limit) {
-        try (RandomAccessFile input = new RandomAccessFile(file, "r")) {
-            int length = (int) Math.max(0, Math.min(limit, input.length() - offset));
-            byte[] bytes = new byte[length];
-            input.seek(offset);
-            input.readFully(bytes);
+        try {
+            // Kept plain or encrypted (MediaVault): Telegram gets the plain bytes either way.
+            byte[] bytes = MediaVault.readRange(file, offset, limit);
+            int length = bytes.length;
             NativeByteBuffer buffer = new NativeByteBuffer(length);
             buffer.buffer.put(bytes);
             buffer.buffer.position(0);
@@ -7576,7 +7578,9 @@ final class XmppBackend implements GatewayBackend {
     }
 
     private static void copyFile(File source, File target) throws java.io.IOException {
-        try (java.io.InputStream in = new java.io.FileInputStream(source); java.io.OutputStream out = new FileOutputStream(target)) {
+        // The plain content, so a file kept encrypted is not sent as its encrypted bytes.
+        try (java.io.InputStream in = eu.siacs.conversations.persistance.FileCodec.openForRead(source);
+             java.io.OutputStream out = new FileOutputStream(target)) {
             byte[] buffer = new byte[64 * 1024];
             int read;
             while ((read = in.read(buffer)) > 0) {

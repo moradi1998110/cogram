@@ -194,6 +194,37 @@ public final class MediaVault implements FileCodec.Codec {
         }
     }
 
+    /**
+     * Up to limit bytes of the file's plain content from offset, whether it is kept plain or encrypted; fewer near
+     * its end, none past it. Every byte given was checked against its segment's tag.
+     */
+    public static byte[] readRange(File file, long offset, int limit) throws IOException {
+        if (offset < 0 || limit < 0) {
+            throw new IOException("not a range");
+        }
+        MediaVault vault = instance;
+        if (vault == null || !MediaCrypt.isEncrypted(file)) {
+            try (java.io.RandomAccessFile input = new java.io.RandomAccessFile(file, "r")) {
+                byte[] bytes = new byte[(int) Math.max(0, Math.min(limit, input.length() - offset))];
+                input.seek(offset);
+                input.readFully(bytes);
+                return bytes;
+            }
+        }
+        try (MediaCrypt.Reader reader = new MediaCrypt.Reader(file, vault.keys, file.getName())) {
+            byte[] bytes = new byte[(int) Math.max(0, Math.min(limit, reader.length() - offset))];
+            int done = 0;
+            while (done < bytes.length) {
+                int read = reader.read(offset + done, bytes, done, bytes.length - done);
+                if (read <= 0) {
+                    throw new IOException("ended early");
+                }
+                done += read;
+            }
+            return bytes;
+        }
+    }
+
     // ---- views ----
 
     private FileCodec.View plainView(File file, Closeable onClose) {

@@ -598,7 +598,8 @@ public class FileBackend {
         } catch (final IOException e) {
             throw new FileCopyException(R.string.error_unable_to_create_temporary_file);
         }
-        try (final OutputStream os = new FileOutputStream(file);
+        // Phogram: through the file codec, so the copy is never plain on the disk where one is set.
+        try (final OutputStream os = FileCodec.openForWrite(file);
                 final InputStream is =
                         mXmppConnectionService.getContentResolver().openInputStream(uri)) {
             if (is == null) {
