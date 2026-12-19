@@ -118,6 +118,8 @@ public class BubbleActivity extends BasePermissionsActivity implements INavigati
             return;
         }
         SharedConfig.appLocked = true;
+        // Phogram: the content key leaves memory here too, as in LaunchActivity, until the passcode.
+        org.telegram.cogram.StrongLock.onAppLocked();
         if (SecretMediaViewer.hasInstance() && SecretMediaViewer.getInstance().isVisible()) {
             SecretMediaViewer.getInstance().closePhoto(false, false);
         } else if (PhotoViewer.hasInstance() && PhotoViewer.getInstance().isVisible()) {
@@ -129,6 +131,7 @@ public class BubbleActivity extends BasePermissionsActivity implements INavigati
         SharedConfig.isWaitingForPasscodeEnter = true;
         passcodeView.setDelegate(view -> {
             SharedConfig.isWaitingForPasscodeEnter = false;
+            org.telegram.cogram.StrongLock.onUnlocked();
             if (passcodeSaveIntent != null) {
                 handleIntent(passcodeSaveIntent, passcodeSaveIntentIsNew, passcodeSaveIntentIsRestore, true, passcodeSaveIntentAccount, passcodeSaveIntentState);
                 passcodeSaveIntent = null;

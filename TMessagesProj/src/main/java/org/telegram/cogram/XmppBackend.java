@@ -9,6 +9,7 @@ import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.IBinder;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.text.TextUtils;
 
 import org.telegram.messenger.AndroidUtilities;
@@ -410,11 +411,9 @@ final class XmppBackend implements GatewayBackend {
     /** Phogram's content key: while it is shut, the engine receives and stores, and nothing reaches Telegram. */
     private final ContentKey contentKey = ContentKey.of(context);
     private final AtomicBoolean contentListening = new AtomicBoolean();
-    // From the moment the app locks until the passcode: requests wait and Telegram hears nothing, as while the content
-    // key is shut, so that nothing reads the text the engine keeps encrypted meanwhile.
+    // From the moment the app locks until the passcode read everything again: requests wait and Telegram hears
+    // nothing, as while the content key is shut, so that nothing reads the text the engine keeps sealed meanwhile.
     private volatile boolean locking;
-    // The work that keeps the engine's text encrypted as the app locks, until it ended.
-    private java.util.concurrent.Future<?> lockingWork;
 
     private void onServiceReady(XmppConnectionService connected) {
         // Before the engine connects, so no caption that comes while it catches up is missed.
@@ -454,12 +453,11 @@ final class XmppBackend implements GatewayBackend {
             }
         }
         if (contentListening.compareAndSet(false, true)) {
-            ContentKey.addOpenListener(this::onContentOpened);
-            StrongLock.addLockingListener(this::onContentLocking);
+            StrongLock.addPart(enginePart);
         }
         if (contentKey.needsPasscode() && contentKey.isOpen()) {
-            // The passcode came while the engine read its storage, before this listened: what it read is read again.
-            events.execute(this::onContentOpened);
+            // The passcode came while the engine read its storage, before it took part: what it read is read again.
+            released.execute(enginePart::open);
         }
         connected.setOnConversationListChangedListener(conversationListener);
         connected.setOnRosterUpdateListener(rosterListener);
@@ -485,110 +483,143 @@ final class XmppBackend implements GatewayBackend {
     }
 
     /**
-     * The passcode opened the content key: the messages the engine read from storage while it was shut are read again,
-     * the requests that waited go on, Telegram catches up, and text written plain before the passcode is encrypted.
+     * The engine as a part of the strict lock (LockMachine): its gate, and the text it holds in memory. The machine
+     * runs each step in order, on its own thread.
      */
-    /**
-     * The app is locking, and the content key is still open: the text of the messages the engine holds is kept in
-     * memory as it is stored, encrypted, until the passcode opens it again (onContentOpened). Messages still on their
-     * way out keep theirs. What arrives while locked is held as it came until then.
-     */
-    private void onContentLocking() {
-        XmppConnectionService engine;
-        synchronized (this) {
-            // Requests run holding this lock, so none is reading as it is set.
-            locking = true;
-            engine = service;
+    private final class EnginePart implements LockMachine.Part {
+
+        /** The gate closes; once this returns, nothing reads text with the key here, so the key may leave memory. */
+        @Override
+        public void close() {
+            synchronized (XmppBackend.this) {
+                // Requests run holding this lock, so none is reading as it is set.
+                locking = true;
+            }
+            // A sync already running ends first. Bounded: a sync that hangs must not keep the key in memory.
+            long start = SystemClock.elapsedRealtime();
+            try {
+                events.submit(() -> { }).get(SYNC_WAIT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (java.util.concurrent.TimeoutException e) {
+                LockLog.event("engine: a sync still ran after " + (SystemClock.elapsedRealtime() - start)
+                        + " ms; the key leaves memory all the same");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (java.util.concurrent.ExecutionException e) {
+                FileLog.e(e);
+            }
         }
-        if (engine == null) {
-            return;
+
+        /** The key left memory: the text the engine holds is sealed to its public half, on the engine's queue. */
+        @Override
+        public void afterLock() {
+            XmppConnectionService engine;
+            synchronized (XmppBackend.this) {
+                engine = service;
+            }
+            if (engine != null) {
+                events.execute(() -> sealLoaded(engine));
+            }
         }
-        // On the queue that syncs with Telegram, so that no sync is reading meanwhile; waited for, as the key must
-        // still be open.
-        java.util.concurrent.Future<?> done;
-        done = events.submit(() -> {
-            int closed = 0;
-            int outgoing = 0;
-            int plain = 0;
-            for (Conversation conversation : engine.getConversations()) {
-                ArrayList<Message> messages = new ArrayList<>();
-                conversation.populateWithMessages(messages);
-                for (Message message : messages) {
-                    if (message.encodeLoaded()) {
-                        closed++;
-                    }
-                    String body = message.getBody();
-                    if (body != null && !body.isEmpty() && !ColumnCodec.isEncoded(body)) {
-                        int status = message.getStatus();
-                        if (status == Message.STATUS_UNSEND || status == Message.STATUS_WAITING
-                                || status == Message.STATUS_OFFERED) {
-                            outgoing++;
-                        } else {
-                            plain++;
-                        }
-                    }
+
+        /**
+         * The key is open: what the engine keeps is read again, after the sealing of the last lock (the same queue),
+         * and waited for, so that the machine says open only once everything reads; then the waiting requests go on.
+         */
+        @Override
+        public void open() {
+            java.util.List<Runnable> ready;
+            try {
+                ready = events.submit(XmppBackend.this::readAgain).get(OPEN_WAIT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (java.util.concurrent.TimeoutException e) {
+                // Still reading: it goes on, and lets the requests go itself when done.
+                LockLog.problem("engine: reading again took over " + OPEN_WAIT_SECONDS + " s");
+                return;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (java.util.concurrent.ExecutionException e) {
+                Throwable cause = e.getCause() != null ? e.getCause() : e;
+                LockLog.problem("engine: reading again failed: " + cause.getClass().getSimpleName());
+                synchronized (XmppBackend.this) {
+                    locking = false;
+                    ready = new ArrayList<>(waiting);
+                    waiting.clear();
                 }
             }
-            int kept = ContentColumns.plainKept.getAndSet(0);
-            if (kept > 0) {
-                LockLog.problem(kept + " values were stored unencrypted: the content key could neither encrypt nor seal");
-            }
-            // The check: what is not on its way out must now be encrypted.
-            LockLog.event("engine: " + closed + " messages encrypted in memory, " + outgoing + " still being sent kept");
-            if (plain > 0) {
-                LockLog.problem("engine: " + plain + " messages stayed readable in memory after locking");
-            }
-        });
-        synchronized (this) {
-            lockingWork = done;
-        }
-        try {
-            done.get(10, java.util.concurrent.TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
-            LockLog.problem("engine: messages not all encrypted as the app locked: " + e.getClass().getSimpleName());
+            releaseAll(ready);
         }
     }
 
-    /**
-     * The key opened again: the work of an earlier lock that did not end in time either never starts or is waited
-     * for, so that it encrypts nothing after it is read again.
-     */
-    private void finishLockingWork() {
-        java.util.concurrent.Future<?> work;
-        synchronized (this) {
-            work = lockingWork;
-            lockingWork = null;
-        }
-        if (work == null || work.cancel(false)) {
-            return;
-        }
-        try {
-            work.get();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.CancellationException e) {
-            FileLog.e("cogram: the lock's work failed: " + e.getClass().getSimpleName());
-        }
-    }
+    private static final int SYNC_WAIT_SECONDS = 2;
+    private static final int OPEN_WAIT_SECONDS = 30;
+    private final EnginePart enginePart = new EnginePart();
+    /** Runs the requests that waited for the passcode, so that a slow one holds up neither the engine nor the lock. */
+    private final ExecutorService released = Executors.newSingleThreadExecutor();
 
     /** Whether text read with the content key is out of reach: shut, or put away as the app locked. */
     private boolean contentClosed() {
         return locking || contentKey.isShut();
     }
 
-    private void onContentOpened() {
+    /**
+     * The key left memory: what the engine holds in memory is kept as it is stored, sealed to the key's public half,
+     * until the passcode (readAgain). Messages still on their way out keep their text, which is still to be sent.
+     */
+    private void sealLoaded(XmppConnectionService engine) {
+        long start = SystemClock.elapsedRealtime();
+        int closed = 0;
+        int outgoing = 0;
+        int plain = 0;
+        for (Conversation conversation : engine.getConversations()) {
+            ArrayList<Message> messages = new ArrayList<>();
+            conversation.populateWithMessages(messages);
+            for (Message message : messages) {
+                if (message.encodeLoaded()) {
+                    closed++;
+                }
+                String body = message.getBody();
+                if (body != null && !body.isEmpty() && !ColumnCodec.isEncoded(body)) {
+                    int status = message.getStatus();
+                    if (status == Message.STATUS_UNSEND || status == Message.STATUS_WAITING
+                            || status == Message.STATUS_OFFERED) {
+                        outgoing++;
+                    } else {
+                        plain++;
+                    }
+                }
+            }
+        }
+        int kept = ContentColumns.plainKept.getAndSet(0);
+        if (kept > 0) {
+            LockLog.problem(kept + " values were stored unencrypted: the content key could neither encrypt nor seal");
+        }
+        // The check: what is not on its way out must now be sealed.
+        LockLog.event("engine: " + closed + " messages sealed in memory in " + (SystemClock.elapsedRealtime() - start)
+                + " ms, " + outgoing + " still being sent kept");
+        if (plain > 0) {
+            LockLog.problem("engine: " + plain + " messages stayed readable in memory after locking");
+        }
+    }
+
+    /**
+     * On the engine's queue, once the key opened: the messages read or sealed while it was shut are read again, then
+     * the gate opens; answers the requests that waited. Telegram catches up, and text written plain before is
+     * encrypted.
+     */
+    private java.util.List<Runnable> readAgain() {
         XmppConnectionService engine;
-        ArrayList<Runnable> ready;
         synchronized (this) {
             engine = service;
         }
-        if (engine == null) {
-            locking = false;
-            return;
+        if (engine == null || !contentKey.isOpen()) {
+            // The engine is not ready: it lets the requests go itself (onServiceReady). Locked again meanwhile: the
+            // next unlock reads.
+            if (engine == null) {
+                locking = false;
+            }
+            return new ArrayList<>();
         }
-        finishLockingWork();
+        long start = SystemClock.elapsedRealtime();
         int opened = 0;
         for (Conversation conversation : engine.getConversations()) {
             ArrayList<Message> messages = new ArrayList<>();
@@ -605,6 +636,7 @@ final class XmppBackend implements GatewayBackend {
                 }
             }
         }
+        ArrayList<Runnable> ready;
         synchronized (this) {
             // Read again before anything asks for text: only now do requests and syncs go on.
             locking = false;
@@ -622,7 +654,8 @@ final class XmppBackend implements GatewayBackend {
             }
         }
         // The check: once the key is open, every message reads.
-        LockLog.event("engine: " + opened + " messages read again, " + ready.size() + " waiting requests go on");
+        LockLog.event("engine: " + opened + " messages read again in " + (SystemClock.elapsedRealtime() - start) + " ms, "
+                + ready.size() + " waiting requests go on");
         if (unreadable > 0) {
             LockLog.problem("engine: " + unreadable + " messages do not read after unlocking");
         }
@@ -630,9 +663,6 @@ final class XmppBackend implements GatewayBackend {
             FileLog.d("cogram: content opened, " + opened + " messages read again, " + ready.size() + " requests go on");
         }
         LockedNotice.clear(context);
-        for (Runnable runnable : ready) {
-            runnable.run();
-        }
         scheduleSync();
         events.execute(() -> {
             try {
@@ -651,6 +681,22 @@ final class XmppBackend implements GatewayBackend {
                 }
             } catch (RuntimeException e) {
                 FileLog.e(e);
+            }
+        });
+        return ready;
+    }
+
+    private void releaseAll(java.util.List<Runnable> ready) {
+        if (ready.isEmpty()) {
+            return;
+        }
+        released.execute(() -> {
+            for (Runnable runnable : ready) {
+                try {
+                    runnable.run();
+                } catch (RuntimeException e) {
+                    FileLog.e(e);
+                }
             }
         });
     }

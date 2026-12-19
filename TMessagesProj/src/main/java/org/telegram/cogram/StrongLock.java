@@ -57,9 +57,8 @@ public final class StrongLock {
     public static final int[] ERASE_CHOICES = {0, 5, 10, 15};
 
     private static final Executor WORKER = Executors.newSingleThreadExecutor();
-    private static final java.util.List<Runnable> LOCKING = new java.util.concurrent.CopyOnWriteArrayList<>();
-    /** How many times the app was unlocked: a lock that began before the last one does not take the key. */
-    private static final java.util.concurrent.atomic.AtomicLong unlocks = new java.util.concurrent.atomic.AtomicLong();
+    /** The one owner of the lock's state; see LockMachine. */
+    private static LockMachine machine;
     /** The settings' line last written to the log in this run. */
     private static String loggedSettings;
     // Whether the phone was plugged into a computer as the app was last unlocked: unlocking while plugged in is
@@ -105,8 +104,8 @@ public final class StrongLock {
         } catch (RuntimeException e) {
             Log.w(TAG, "no USB state: " + e.getClass().getSimpleName());
         }
-        // The content key opens with the passcode or the fingerprint, which is an unlock as well.
-        ContentKey.addOpenListener(StrongLock::onUnlocked);
+        // The content key opens with the passcode, the fingerprint or a new passcode: the machine reads everything again.
+        ContentKey.addOpenListener(() -> machine().opened());
         BroadcastReceiver autoLock = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
@@ -183,22 +182,76 @@ public final class StrongLock {
         }
     }
 
-    /** The app was unlocked: plugged into a computer then, it stays open until a new connection. */
-    public static void onUnlocked() {
-        unlocks.incrementAndGet();
-        usbAtUnlock = usbConnectedNow();
-        ContentKey key = ContentKey.of(context());
-        LockLog.event("unlocked; content key " + (key.isOpen() ? "open" : "shut") + ", plugged into a computer: "
-                + usbAtUnlock);
-        if (key.needsPasscode() && !key.isOpen()) {
-            LockLog.problem("the app opened while the content key stayed shut");
+    /**
+     * The one owner of the lock's state, made at the first use in the app's process. Telegram's databases take part:
+     * once the key left memory they close, kept as they are, and the empty one opens until the passcode (the passcode
+     * opens them again through DataVault's listener).
+     */
+    public static synchronized LockMachine machine() {
+        if (machine == null) {
+            machine = new LockMachine(ContentKey.of(context()), new LockMachine.Log() {
+                @Override
+                public void event(String line) {
+                    LockLog.event(line);
+                }
+
+                @Override
+                public void problem(String line) {
+                    LockLog.problem(line);
+                }
+            }, new LockMachine.Screen() {
+                @Override
+                public boolean isUnlocked() {
+                    return !SharedConfig.appLocked;
+                }
+
+                @Override
+                public void showLock(String reason) {
+                    AndroidUtilities.runOnUIThread(() -> {
+                        // Shown unlocked, so lockNow locks it now.
+                        SharedConfig.appLocked = false;
+                        lockNow(reason);
+                    });
+                }
+            }, android.os.SystemClock::elapsedRealtime);
+            machine.addPart(new LockMachine.Part() {
+                @Override
+                public void afterLock() {
+                    LockedNotice.startCounting();
+                    MessagesStorage.reopenForContentKey();
+                    // Checked once the databases closed and Telegram let go of the dialogs, which their queues do soon.
+                    AndroidUtilities.runOnUIThread(StrongLock::checkForgotten, 3000);
+                }
+            });
         }
-        logSettings();
+        return machine;
     }
 
-    /** Called as the app comes to the screen: a connection whose broadcast was missed locks it all the same. */
+    /** A part of what the lock closes and opens, such as the engine. */
+    public static void addPart(LockMachine.Part part) {
+        machine().addPart(part);
+    }
+
+    /** The lock screen let the app in: plugged into a computer then, it stays open until a new connection. */
+    public static void onUnlocked() {
+        usbAtUnlock = usbConnectedNow();
+        ContentKey key = ContentKey.of(context());
+        LockLog.event("lock screen let the app in; content key " + (key.isOpen() ? "open" : "shut")
+                + ", plugged into a computer: " + usbAtUnlock);
+        logSettings();
+        // The machine checks it against the key, and locks again should the key be shut.
+        machine().screenUnlocked();
+    }
+
+    /**
+     * Called as the app comes to the screen: a connection whose broadcast was missed locks it all the same, and the
+     * app, the key and the gates are checked to agree.
+     */
     public static void checkUsb() {
         onUsbState(usbConnectedNow(), "resume");
+        if (!DataVault.isLocked()) {
+            machine().check("resume");
+        }
     }
 
     /**
@@ -283,67 +336,18 @@ public final class StrongLock {
         }
     }
 
-    /** Runs as the app locks, on a worker thread, before the content key leaves memory. */
-    public static void addLockingListener(Runnable listener) {
-        LOCKING.add(listener);
-    }
-
     /**
-     * The app locked: the content key leaves memory and Telegram's databases close, until the passcode. Nothing changes
-     * without a Phogram passcode, or once it is locked already.
+     * The app locked: the content key leaves memory and Telegram's databases close, until the passcode (LockMachine).
+     * Nothing changes without a Phogram passcode, or once it is locked already.
      */
     public static void onAppLocked() {
         // Notifications already shown are drawn again without names and text, as Telegram's own auto-lock does. Posted,
         // so that it runs once the lock screen is up and Telegram counts as waiting for the passcode.
         AndroidUtilities.runOnUIThread(StrongLock::hideNotificationText);
-        ContentKey key = ContentKey.of(context());
-        if (!key.needsPasscode() || !key.isOpen()) {
+        if (DataVault.isLocked()) {
             return;
         }
-        LockLog.event("lock screen shown, putting text away");
-        // Putting text away takes a moment, and the passcode or a fingerprint may come meanwhile: then the app is open,
-        // and the key must stay, or the engine and Telegram would wait for a passcode already entered.
-        final long opened = key.opens();
-        final long unlocked = unlocks.get();
-        WORKER.execute(() -> {
-            if (unlocks.get() != unlocked || key.opens() != opened || !key.isOpen()) {
-                // Unlocked before this began, or locked already by an earlier call.
-                return;
-            }
-            // What holds text read with the key puts it away first, while the key can still encrypt it.
-            for (Runnable listener : LOCKING) {
-                try {
-                    listener.run();
-                } catch (RuntimeException e) {
-                    LockLog.problem("putting text away as the app locked failed: " + e.getClass().getSimpleName());
-                }
-            }
-            if (unlocks.get() != unlocked || !key.lockUnlessOpenedSince(opened)) {
-                // What was put away is read again, and what waited goes on.
-                LockLog.event("unlocked while locking: the content key stays, the text is read again");
-                ContentKey.notifyStillOpen();
-                return;
-            }
-            if (key.isOpen()) {
-                LockLog.problem("the content key is still in memory after locking");
-            } else {
-                LockLog.event("locked: the content key left memory");
-            }
-            if (unlocks.get() != unlocked) {
-                // Unlocked in the moment the key left: the lock screen comes back, and the passcode opens the key.
-                LockLog.problem("unlocked as the content key left memory: the lock screen is shown again");
-                AndroidUtilities.runOnUIThread(() -> {
-                    SharedConfig.appLocked = false;
-                    lockNow("unlocked as the content key left memory");
-                });
-            }
-            LockedNotice.startCounting();
-            // Its databases are opened again as the key now asks: the empty one, until the passcode.
-            MessagesStorage.reopenForContentKey();
-            // Checked once the databases closed and Telegram let go of the dialogs, which their queues do soon after.
-            AndroidUtilities.runOnUIThread(StrongLock::checkForgotten, 3000);
-            Log.i(TAG, "locked: the content key left memory");
-        });
+        machine().lock("lock screen shown");
     }
 
     /**
@@ -664,6 +668,8 @@ public final class StrongLock {
      */
     public static void erase() {
         Context context = context();
+        // From here nothing opens, whatever comes meanwhile.
+        machine().erasing();
         try {
             ContentKey.of(context).reset();
         } catch (RuntimeException e) {

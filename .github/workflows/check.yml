@@ -25,6 +25,9 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Check that every lock goes through the strict lock
+        run: bash .github/scripts/check-lock-paths.sh
+
       # Gradle only needs these two submodules to configure and compile Java, not the native ones.
       - name: Fetch Gradle submodules
         run: git submodule update --init --depth 1 TMessagesProj_Modules/media TMessagesProj/lib/jlatexmath

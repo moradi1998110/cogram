@@ -53,7 +53,7 @@ import javax.crypto.spec.SecretKeySpec;
  * still be sealed to it with HPKE (RFC 9180), and read only once the key opens again. The private one is encrypted
  * with the key.
  */
-public final class ContentKey {
+public final class ContentKey implements LockMachine.Key {
 
     static final int COPIES = 2;
 
@@ -89,6 +89,8 @@ public final class ContentKey {
     private volatile byte[] key;
     /** How many times the key was opened since the app started: a lock asked before the last one is let go. */
     private long opens;
+    /** The pair's public half as last read; dropped as the pair is written or deleted. */
+    private volatile byte[] publicKey;
     private AsymmetricCipherKeyPair pair;
     /** Whether a copy needs the passcode, read once from the files and then kept as they change. */
     private volatile Boolean bound;
@@ -117,6 +119,7 @@ public final class ContentKey {
     }
 
     /** Whether a copy is wrapped by a passcode: then the passcode, and nothing else, opens the key. */
+    @Override
     public boolean needsPasscode() {
         Boolean known = bound;
         if (known != null) {
@@ -127,6 +130,7 @@ public final class ContentKey {
         }
     }
 
+    @Override
     public boolean isOpen() {
         return key != null;
     }
@@ -403,6 +407,7 @@ public final class ContentKey {
     }
 
     /** How many times the key was opened; give it to {@link #lockUnlessOpenedSince}. */
+    @Override
     public synchronized long opens() {
         return opens;
     }
@@ -411,17 +416,13 @@ public final class ContentKey {
      * Forgets the key, unless it was opened again after {@code since} was read from {@link #opens}: a passcode or a
      * fingerprint that came while the app was locking wins over that lock.
      */
+    @Override
     public synchronized boolean lockUnlessOpenedSince(long since) {
         if (opens != since) {
             return false;
         }
         lock();
         return true;
-    }
-
-    /** Tells again that the key is open, after a lock that was let go had put away what it keeps. */
-    public static void notifyStillOpen() {
-        notifyOpened();
     }
 
     /** Forgets the key from memory; it opens again with {@link #unlock} or {@link #openWithoutPasscode}. */
@@ -442,6 +443,7 @@ public final class ContentKey {
             }
         }
         delete(pairFile());
+        publicKey = null;
         bound = false;
     }
 
@@ -784,6 +786,7 @@ public final class ContentKey {
             System.arraycopy(iv, 0, stored, 1 + KEY_BYTES, IV_BYTES);
             System.arraycopy(encrypted, 0, stored, 1 + KEY_BYTES + IV_BYTES, encrypted.length);
             write(pairFile(), stored);
+            this.publicKey = null;
         } finally {
             wipe(subkey);
             wipe(privateKey);
@@ -820,8 +823,15 @@ public final class ContentKey {
     }
 
     private byte[] readPublicKey() {
+        // Public, so kept in memory: sealing every message as the app locks would otherwise read the file each time.
+        byte[] known = publicKey;
+        if (known != null) {
+            return known;
+        }
         byte[] stored = readFile(pairFile(), PAIR_BYTES);
-        return stored == null ? null : Arrays.copyOfRange(stored, 1, 1 + KEY_BYTES);
+        known = stored == null ? null : Arrays.copyOfRange(stored, 1, 1 + KEY_BYTES);
+        publicKey = known;
+        return known;
     }
 
     private static HPKE suite() {
