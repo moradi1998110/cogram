@@ -443,6 +443,8 @@ public final class ContentKey implements LockMachine.Key {
             }
         }
         delete(pairFile());
+        delete(pairTagFile());
+        deleteAlias(pairTagAlias());
         publicKey = null;
         bound = false;
     }
@@ -517,6 +519,17 @@ public final class ContentKey implements LockMachine.Key {
 
     File pairFile() {
         return new File(directory, name + "-pair");
+    }
+
+    // The public key is kept plain, as it seals while the key is shut; an HMAC of it by a keystore key of its own,
+    // which needs no unlocked phone, tells while shut that it is the key's own. A public key put in its place by
+    // whoever can write the app's files would otherwise receive what comes while the app is locked.
+    File pairTagFile() {
+        return new File(directory, name + "-pair-tag");
+    }
+
+    String pairTagAlias() {
+        return name + "-pair-tag";
     }
 
     /** A new keystore key to wrap a copy with; see seal. */
@@ -786,7 +799,9 @@ public final class ContentKey implements LockMachine.Key {
             System.arraycopy(iv, 0, stored, 1 + KEY_BYTES, IV_BYTES);
             System.arraycopy(encrypted, 0, stored, 1 + KEY_BYTES + IV_BYTES, encrypted.length);
             write(pairFile(), stored);
+            // A new pair: its tag at once, so that it seals while shut from the start.
             this.publicKey = null;
+            trustPublicKey(publicKey);
         } finally {
             wipe(subkey);
             wipe(privateKey);
@@ -812,6 +827,8 @@ public final class ContentKey implements LockMachine.Key {
                 Log.e(TAG, "the public key was changed");
                 return null;
             }
+            // Proven the pair's own just now: trusted for sealing, and its tag made where it is missing.
+            trustPublicKey(publicKey);
             return suite().deserializePrivateKey(privateKey, publicKey);
         } catch (GeneralSecurityException | RuntimeException e) {
             Log.e(TAG, "the pair does not open: " + e.getClass().getSimpleName());
@@ -822,16 +839,75 @@ public final class ContentKey implements LockMachine.Key {
         }
     }
 
+    /**
+     * The public key to seal to, once it is known to be the key's own: proven by the pair as the key opened, or by its
+     * tag. Public, so kept in memory: sealing every message as the app locks would otherwise read the file each time.
+     * Null where it cannot be trusted: then nothing is sealed (ContentColumns keeps the value under the data key and
+     * the lock's log says so).
+     */
     private byte[] readPublicKey() {
-        // Public, so kept in memory: sealing every message as the app locks would otherwise read the file each time.
         byte[] known = publicKey;
         if (known != null) {
             return known;
         }
         byte[] stored = readFile(pairFile(), PAIR_BYTES);
-        known = stored == null ? null : Arrays.copyOfRange(stored, 1, 1 + KEY_BYTES);
-        publicKey = known;
-        return known;
+        if (stored == null) {
+            return null;
+        }
+        byte[] candidate = Arrays.copyOfRange(stored, 1, 1 + KEY_BYTES);
+        try {
+            byte[] expected = pairTag(candidate, false);
+            if (expected == null) {
+                // A pair made before tags were: trusted as it was, until the next unlock proves it and makes its tag.
+                publicKey = candidate;
+                return candidate;
+            }
+            byte[] tag = readFile(pairTagFile(), expected.length);
+            if (tag == null || !MessageDigest.isEqual(expected, tag)) {
+                Log.e(TAG, "the public key is not the key's own: nothing is sealed to it");
+                return null;
+            }
+        } catch (GeneralSecurityException | IOException | RuntimeException e) {
+            Log.e(TAG, "the public key was not checked: " + e.getClass().getSimpleName());
+            return null;
+        }
+        publicKey = candidate;
+        return candidate;
+    }
+
+    /** A public key the pair just proved: kept for sealing, and its tag written if it is not the one kept. */
+    private void trustPublicKey(byte[] proven) {
+        byte[] copy = proven.clone();
+        try {
+            byte[] tag = pairTag(copy, true);
+            byte[] kept = readFile(pairTagFile(), tag.length);
+            if (kept == null || !MessageDigest.isEqual(tag, kept)) {
+                write(pairTagFile(), tag);
+            }
+        } catch (GeneralSecurityException | IOException | RuntimeException e) {
+            // Sealing goes on with the proven key in memory; the tag is made at a later unlock.
+            Log.w(TAG, "the public key's tag was not written: " + e.getClass().getSimpleName());
+        }
+        publicKey = copy;
+    }
+
+    /** The public key's HMAC by the keystore key kept for it; null where that key was never made and is not to be. */
+    private byte[] pairTag(byte[] publicKey, boolean make) throws GeneralSecurityException, IOException {
+        KeyStore store = KeyStore.getInstance(KEYSTORE);
+        store.load(null);
+        String alias = pairTagAlias();
+        if (!store.containsAlias(alias)) {
+            if (!make) {
+                return null;
+            }
+            KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, KEYSTORE);
+            // No unlocked phone asked: what comes while the phone is locked is sealed too.
+            generator.init(new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN).build());
+            generator.generateKey();
+        }
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(store.getKey(alias, null));
+        return mac.doFinal(publicKey);
     }
 
     private static HPKE suite() {

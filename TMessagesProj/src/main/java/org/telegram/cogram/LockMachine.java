@@ -151,7 +151,7 @@ public final class LockMachine {
 
     /** The app shows itself unlocked: checked against the key. */
     public void screenUnlocked() {
-        owner.execute(() -> check("unlock"));
+        owner.execute(() -> checkNow("unlock"));
     }
 
     /** Checks that the app, the key and the gates agree, and sets right what does not. */

@@ -232,7 +232,8 @@ public class SharedConfig {
     public static long lastUptimeMillis;
     public static int badPasscodeTries;
     public static byte[] passcodeSalt = new byte[0];
-    public static boolean appLocked;
+    // Phogram: volatile, as the strict lock's machine reads it from its own thread (LockMachine.Screen).
+    public static volatile boolean appLocked;
     public static int autoLockIn = 60 * 60;
 
     public static boolean saveIncomingPhotos;

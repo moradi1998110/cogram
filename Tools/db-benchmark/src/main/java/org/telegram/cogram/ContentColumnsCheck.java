@@ -39,7 +39,13 @@ public final class ContentColumnsCheck {
         checks.put(name, passed ? null : failure);
     }
 
-    private void run(File directory, ContentKey key) {
+    private static void overwrite(File target, byte[] content) throws java.io.IOException {
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(target)) {
+            out.write(content);
+        }
+    }
+
+    private void run(File directory, ContentKey key) throws java.io.IOException {
         expect("columns_key_bound", key.bind("135790"), "not bound");
         ContentColumns columns = new ContentColumns(key);
 
@@ -68,6 +74,19 @@ public final class ContentColumnsCheck {
                 "not sealed while shut");
         expect("columns_sealed_unreadable_while_shut", sealed.equals(locked.decode("body", "row-3", sealed)), "read while shut");
         expect("columns_symmetric_unreadable_while_shut", symmetric.equals(locked.decode("body", "row-1", symmetric)), "read while shut");
+        // A public key put in place of the key's own, by whoever can write the files: nothing is sealed to it.
+        java.io.File pair = shut.pairFile();
+        byte[] kept = new android.util.AtomicFile(pair).readFully();
+        byte[] swapped = kept.clone();
+        swapped[1] ^= 0x01;
+        overwrite(pair, swapped);
+        ContentKey fooled = new ContentKey(directory, "columns-check");
+        expect("columns_swapped_public_key_refused", fooled.seal(TEXT.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                new byte[]{1}) == null, "sealed to a public key that is not the key's own");
+        overwrite(pair, kept);
+        ContentKey trusted = new ContentKey(directory, "columns-check");
+        expect("columns_own_public_key_seals_while_shut", trusted.seal(TEXT.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                new byte[]{1}) != null, "the key's own public key did not seal");
         expect("columns_unlock", shut.unlock("135790"), "not unlocked");
         expect("columns_sealed_reads_after_unlock", TEXT.equals(locked.decode("body", "row-3", sealed)), "not the same text");
         expect("columns_symmetric_reads_after_unlock", TEXT.equals(locked.decode("body", "row-1", symmetric)), "not the same text");
