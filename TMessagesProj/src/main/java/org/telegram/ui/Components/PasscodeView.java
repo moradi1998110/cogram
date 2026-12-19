@@ -1362,6 +1362,42 @@ public class PasscodeView extends FrameLayout implements NotificationCenter.Noti
 
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.didGenerateFingerprintKeyPair);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.passcodeDismissed);
+        promptWaiting = false;
+        AndroidUtilities.cancelRunOnUIThread(promptWatch);
+    }
+
+    // Phogram: the keypad hides while the fingerprint prompt is up and comes back with its answer. A prompt that never
+    // shows, or goes without an answer (its screen was made anew, say), would leave no keypad: the keypad then comes
+    // back by itself. The prompt is a window of the system's, so this view's window loses focus while it is up.
+    private boolean promptWaiting;
+    private boolean promptSeen;
+    private final Runnable promptWatch = () -> {
+        if (promptWaiting && !dismissing) {
+            promptWaiting = false;
+            org.telegram.cogram.LockLog.event("fingerprint prompt " + (promptSeen ? "went" : "did not show") + " without an answer: keypad shown");
+            showPin(true);
+        }
+    };
+
+    private void promptAnswered() {
+        promptWaiting = false;
+        AndroidUtilities.cancelRunOnUIThread(promptWatch);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasWindowFocus) {
+        super.onWindowFocusChanged(hasWindowFocus);
+        if (!promptWaiting) {
+            return;
+        }
+        AndroidUtilities.cancelRunOnUIThread(promptWatch);
+        if (!hasWindowFocus) {
+            // Up: waits for its answer, however long the person takes.
+            promptSeen = true;
+        } else if (promptSeen) {
+            // Gone: its answer, if any, is on its way; a short wait for it.
+            AndroidUtilities.runOnUIThread(promptWatch, 600);
+        }
     }
 
     private boolean pinShown = true;
@@ -1428,16 +1464,28 @@ public class PasscodeView extends FrameLayout implements NotificationCenter.Noti
                         showPin(true);
                         return;
                     }
-                    BiometricPrompt prompt = new BiometricPrompt(LaunchActivity.instance, executor, new BiometricPrompt.AuthenticationCallback() {
+                    // Phogram: the prompt belongs to the screen this lock is shown in where it can hold one (a bubble);
+                    // the main screen otherwise, and only while it can show one: a prompt asked of a screen in the
+                    // background never shows, and gives no answer.
+                    final androidx.fragment.app.FragmentActivity host = parentActivity instanceof androidx.fragment.app.FragmentActivity
+                            ? (androidx.fragment.app.FragmentActivity) parentActivity : LaunchActivity.instance;
+                    if (host == null || host.isFinishing() || host.getSupportFragmentManager().isStateSaved()) {
+                        org.telegram.cogram.LockLog.event("fingerprint not offered: no screen in front to show it");
+                        showPin(true);
+                        return;
+                    }
+                    BiometricPrompt prompt = new BiometricPrompt(host, executor, new BiometricPrompt.AuthenticationCallback() {
                         @Override
                         public void onAuthenticationError(int errMsgId, @NonNull CharSequence errString) {
                             FileLog.d("PasscodeView onAuthenticationError " + errMsgId + " \"" + errString + "\"");
+                            promptAnswered();
                             showPin(true);
                         }
 
                         @Override
                         public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult result) {
                             FileLog.d("PasscodeView onAuthenticationSucceeded");
+                            promptAnswered();
                             if (opensKey) {
                                 BiometricPrompt.CryptoObject crypto = result.getCryptoObject();
                                 if (crypto == null || !contentKey.unlockWithBiometric(crypto.getCipher())) {
@@ -1467,6 +1515,13 @@ public class PasscodeView extends FrameLayout implements NotificationCenter.Noti
                         prompt.authenticate(promptInfo);
                     }
                     showPin(false);
+                    promptWaiting = true;
+                    promptSeen = !hasWindowFocus();
+                    AndroidUtilities.cancelRunOnUIThread(promptWatch);
+                    if (!promptSeen) {
+                        // Not up within this time: it is not coming.
+                        AndroidUtilities.runOnUIThread(promptWatch, 1500);
+                    }
                 }
             } catch (Exception e) {
                 FileLog.e(e);

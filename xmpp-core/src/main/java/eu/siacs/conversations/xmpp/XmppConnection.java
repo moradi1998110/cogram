@@ -1260,7 +1260,10 @@ public class XmppConnection implements Runnable {
                 Config.LOGTAG,
                 account.getJid().asBareJid() + ": resending " + failedStanzas.size() + " stanzas");
         for (final Stanza packet : failedStanzas) {
-            if (packet instanceof im.conversations.android.xmpp.model.stanza.Message message) {
+            // Phogram: a message without a 'to' (such as an error reply to a stanza that had no 'from') is sent
+            // again without being marked, as acknowledgeStanzaUpTo does, rather than end the app.
+            if (packet instanceof im.conversations.android.xmpp.model.stanza.Message message
+                    && message.getTo() != null) {
                 mXmppConnectionService.markMessage(
                         account,
                         message.getTo().asBareJid(),
