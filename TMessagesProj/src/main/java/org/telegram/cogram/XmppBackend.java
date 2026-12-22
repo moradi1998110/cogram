@@ -228,6 +228,11 @@ final class XmppBackend implements GatewayBackend {
 
         @Override
         public void onDevicesSeen(Account account, Jid owner, Set<Integer> devices, boolean listed) {
+            if (listed && owner.asBareJid().equals(account.getJid().asBareJid())) {
+                // Also on every connection, and while the app is locked.
+                XmppBackend.this.devices.onOwnListSeen(account);
+                return;
+            }
             if (rememberDevices(account, owner.asBareJid(), devices, listed)) {
                 newDevices.add(owner.asBareJid());
                 scheduleSync();
@@ -358,6 +363,7 @@ final class XmppBackend implements GatewayBackend {
             devices.onEvent(account, message);
         };
         DiscoManager.APP_FEATURES.add(AccountDevices.NODE + "+notify");
+        DiscoManager.APP_FEATURES.add(AccountDevices.ENDED_NODE + "+notify");
         // Before the engine starts, so it fetches no file from anyone else's server.
         MediaHosts.start(preferences, address.getDomain().toString());
         HttpConnectionManager.linkPolicy = MediaHosts::allows;
@@ -478,6 +484,7 @@ final class XmppBackend implements GatewayBackend {
         if (account != null) {
             disableExtraAccounts(connected, account);
             calls = new XmppCalls(connected, account, selfId, callPeers);
+            devices.onReady(account);
         }
         events.execute(this::moveToPrivateStorage);
         if (BuildVars.LOGS_ENABLED) {
@@ -844,6 +851,8 @@ final class XmppBackend implements GatewayBackend {
             if (engine != null) {
                 LockedNotice.update(context, engine);
             }
+            // Reads no text, and a lost phone, which stays locked, has to learn that it was ended.
+            devices.tick();
             return;
         }
         if (System.currentTimeMillis() >= nextTimedDeletion) {

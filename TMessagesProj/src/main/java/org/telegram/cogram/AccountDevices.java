@@ -3,6 +3,7 @@ package org.telegram.cogram;
 import android.app.Activity;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.os.SystemClock;
 
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.BuildVars;
@@ -46,8 +47,9 @@ import im.conversations.android.xmpp.model.stanza.Presence;
  * those.
  *
  * <p>Ending a session takes the device off our OMEMO list and stops encrypting for it here. A Phogram device is also
- * marked on its card, and signs itself out when it sees the mark, at once or the next time it connects. Another app
- * can't be signed out this way; only a new password does that, which the page says.
+ * marked as ended, on its card and in a node of marks that no device's own card replaces. It signs itself out when it
+ * sees the mark, at once or the next time it connects, locked or not, and our other devices stop encrypting for it and
+ * keep it off the list. Another app can't be signed out this way; only a new password does that, which the page says.
  *
  * <p>Requests wait for the server, so they run on this class's own thread, never on the engine's or the UI's.
  */
@@ -64,6 +66,11 @@ final class AccountDevices {
 
     /** Our node of device cards; announced with +notify, so the server tells our devices when a card changes. */
     static final String NODE = "urn:phogram:device:0";
+    /**
+     * Our node of marks, one item for each Phogram device ended, by its id. Marks stay for good, as a phone may come
+     * back after any time. They are on the cards too, where versions before this node look for them.
+     */
+    static final String ENDED_NODE = "urn:phogram:device:ended:0";
 
     // The kinds of row, kept in api_id, which Telegram's page and sheet only use to hide settings XMPP doesn't have.
     static final int KIND_THIS = 1;
@@ -75,16 +82,21 @@ final class AccountDevices {
 
     private static final String PREFERENCES = "phogram_devices";
     private static final String KEY_TTL_DAYS = "ttl_days";
+    /** Our device id once we saw it ended, so that a sign-out cut short goes on at the next start. */
+    private static final String KEY_ENDED = "ended";
     /** Six months, Telegram's own default. */
     private static final int DEFAULT_TTL_DAYS = 183;
     private static final long PUBLISH_EVERY_MS = 15 * 60 * 1000L;
     private static final long EXPIRE_EVERY_MS = 6 * 60 * 60 * 1000L;
-    /** A mark no device came back to read is taken away after this, as that device is gone for good. */
+    /** The card of an ended device is taken away after this; its mark stays. */
     private static final long FORGET_ENDED_SECONDS = 90L * 24 * 60 * 60;
     private static final long TIMEOUT_SECONDS = 15;
     private static final long VERSION_TIMEOUT_SECONDS = 4;
     private static final int MAX_TEXT = 64;
     private static final int MAX_CARDS = 100;
+    private static final int MAX_MARKS = 1000;
+    /** An ended device of a version before this one adds itself back at once, so it is not taken off at once again. */
+    private static final long REMOVE_EVERY_MS = 10 * 60 * 1000L;
     private static final int MAX_ASKED = 10;
     private static final String DATA = "jabber:x:data";
 
@@ -122,6 +134,9 @@ final class AccountDevices {
         long active;
         /** When another of our devices ended this one; 0 while it is in use. */
         long ended;
+        /** Whether the card itself is on its node, and whether the device has its mark on the other one. */
+        boolean stored;
+        boolean marked;
     }
 
     private final Host host;
@@ -134,6 +149,8 @@ final class AccountDevices {
     private volatile long lastPublished;
     private volatile long lastExpired;
     private volatile boolean signingOut;
+    /** When each ended device was last taken off the OMEMO list; only used on our thread. */
+    private final Map<Integer, Long> removed = new HashMap<>();
     /** Created on our first card; kept so it stays the same while the device is in use. */
     private long created;
 
@@ -194,6 +211,39 @@ final class AccountDevices {
 
     // Our card.
 
+    /** The engine is ready: a device that was ended, but stopped before it had signed out, signs out now. */
+    void onReady(Account account) {
+        int own = account.getAxolotlService().getOwnDeviceId();
+        if (own != 0 && preferences.getInt(KEY_ENDED, 0) == own) {
+            signOut(own);
+        }
+    }
+
+    /** Our OMEMO list came, as on every connection: whoever was ended meanwhile, we or another, is dealt with. */
+    void onOwnListSeen(Account account) {
+        if (!signingOut) {
+            worker.execute(() -> obeyMarks(account));
+        }
+    }
+
+    private void obeyMarks(Account account) {
+        Map<Integer, Card> cards = signingOut ? null : fetchCards(account);
+        if (cards == null) {
+            return;
+        }
+        int own = account.getAxolotlService().getOwnDeviceId();
+        Card mine = cards.get(own);
+        if (mine != null && mine.ended > 0) {
+            signOut(own);
+            return;
+        }
+        for (Card card : cards.values()) {
+            if (card.ended > 0) {
+                refuse(account, card.deviceId);
+            }
+        }
+    }
+
     /**
      * Called often while connected; at most every quarter of an hour it reads our card (signing out if another
      * device ended this one) and writes it again with the time, and every few hours ends devices idle too long.
@@ -226,7 +276,7 @@ final class AccountDevices {
         }
         Card mine = cards.get(own);
         if (mine != null && mine.ended > 0) {
-            signOut();
+            signOut(own);
             return true;
         }
         long seconds = System.currentTimeMillis() / 1000;
@@ -265,36 +315,40 @@ final class AccountDevices {
     }
 
     /**
-     * Another of our devices ended this one: the app signs out as the user would. The card stays with its mark, so the
-     * other devices keep it off the list, and take its id off the OMEMO list again should the engine have put it back.
+     * Another of our devices ended this one: the app signs out as the user would. The marks stay, so the other devices
+     * keep it off the list, and take its id off the OMEMO list again should the engine have put it back.
      */
-    private void signOut() {
+    private synchronized void signOut(int own) {
         if (signingOut) {
             return;
         }
         signingOut = true;
+        preferences.edit().putInt(KEY_ENDED, own).commit();
         FileLog.d("devices: this device was ended from another one, signing out");
         host.signOutHere();
     }
 
-    /** A card changed on our node: if it is ours and marks this device as ended, it signs out. */
+    /** A card or a mark changed on our nodes: if it says that this device was ended, it signs out. */
     void onEvent(Account account, Message message) {
         // On the engine's thread: only looks, the rest runs on ours.
         Jid from = message.getFrom();
         Element event = message.findChild("event", XmppPosts.PUBSUB + "#event");
         Element items = event == null ? null : event.findChild("items", XmppPosts.PUBSUB + "#event");
-        if (account == null || items == null || !NODE.equals(items.getAttribute("node"))
+        String node = items == null ? null : items.getAttribute("node");
+        if (account == null || !(NODE.equals(node) || ENDED_NODE.equals(node))
                 || from == null || !from.isBareJid() || !from.equals(account.getJid().asBareJid())) {
             return;
         }
         int own = account.getAxolotlService().getOwnDeviceId();
         for (Element item : items.getChildren()) {
-            if (!"item".equals(item.getName()) || !String.valueOf(own).equals(item.getAttribute("id"))) {
+            Card card = !"item".equals(item.getName()) ? null : NODE.equals(node) ? readCard(item) : readMark(item);
+            if (card == null || card.ended == 0) {
                 continue;
             }
-            Card card = readCard(item);
-            if (card != null && card.deviceId == own && card.ended > 0) {
-                worker.execute(this::signOut);
+            if (card.deviceId == own) {
+                worker.execute(() -> signOut(own));
+            } else {
+                worker.execute(() -> refuse(account, card.deviceId));
             }
         }
     }
@@ -359,9 +413,7 @@ final class AccountDevices {
         for (int deviceId : deviceIds) {
             Card card = cards.get(deviceId);
             if (card != null && card.ended > 0) {
-                if (listed != null && listed.contains(deviceId)) {
-                    axolotl.removeOwnDevice(deviceId);
-                }
+                refuse(account, deviceId);
                 continue;
             }
             XmppAxolotlSession session = sessions.get(deviceId);
@@ -474,8 +526,7 @@ final class AccountDevices {
         if (cards == null) {
             return false;
         }
-        endDevice(account, deviceId, cards.get(deviceId));
-        return true;
+        return endDevice(account, deviceId, cards.get(deviceId));
     }
 
     private boolean endAllOthers() {
@@ -498,35 +549,54 @@ final class AccountDevices {
             deviceIds.add(session.getDeviceId());
         }
         deviceIds.remove(own);
+        boolean ended = true;
         for (int deviceId : deviceIds) {
             Card card = cards.get(deviceId);
             if (card == null || card.ended == 0) {
-                endDevice(account, deviceId, card);
+                ended &= endDevice(account, deviceId, card);
             }
         }
-        return true;
+        return ended;
     }
 
-    /** Marks a Phogram device's card as ended, takes the device off our OMEMO list and stops encrypting for it. */
-    private void endDevice(Account account, int deviceId, Card card) {
+    /**
+     * Marks a Phogram device as ended, takes the device off our OMEMO list and stops encrypting for it. False when the
+     * server took no mark, so the device would not learn of it.
+     */
+    private boolean endDevice(Account account, int deviceId, Card card) {
+        boolean told = true;
         if (card != null && card.ended == 0) {
             card.ended = System.currentTimeMillis() / 1000;
-            publish(account, card);
+            boolean marked = publishMark(account, card);
+            told = publish(account, card) || marked;
         }
+        removed.remove(deviceId);
+        refuse(account, deviceId);
+        FileLog.d("devices: ended a device" + (card != null ? " (Phogram)" : "") + (told ? "" : ", but it could not be told"));
+        return told;
+    }
+
+    /** Takes a device that was ended off our OMEMO list, should it be there, and stops encrypting for it here. */
+    private void refuse(Account account, int deviceId) {
         AxolotlService axolotl = account.getAxolotlService();
-        axolotl.removeOwnDevice(deviceId);
+        Set<Integer> listed = axolotl.getOwnDeviceIds();
+        long now = SystemClock.elapsedRealtime();
+        Long before = removed.get(deviceId);
+        if (listed != null && listed.contains(deviceId) && (before == null || now - before >= REMOVE_EVERY_MS)) {
+            removed.put(deviceId, now);
+            axolotl.removeOwnDevice(deviceId);
+        }
         for (XmppAxolotlSession session : axolotl.findOwnSessions()) {
             if (session.getDeviceId() == deviceId && session.getFingerprint() != null) {
                 FingerprintStatus status = session.getTrust();
-                if (status != null) {
+                if (status != null && status.getTrust() != FingerprintStatus.Trust.UNTRUSTED) {
                     axolotl.setFingerprintTrust(session.getFingerprint(), status.toUntrusted());
                 }
             }
         }
-        FileLog.d("devices: ended a device" + (card != null ? " (Phogram)" : ""));
     }
 
-    /** Ends Phogram devices idle longer than the page's setting, and forgets marks no device came back to read. */
+    /** Ends Phogram devices idle longer than the page's setting, and forgets the cards of those ended long ago. */
     private void expireIdle(Account account) {
         int own = account.getAxolotlService().getOwnDeviceId();
         Map<Integer, Card> cards = fetchCards(account);
@@ -540,31 +610,66 @@ final class AccountDevices {
                 continue;
             }
             if (card.ended > 0) {
-                if (seconds - card.ended > FORGET_ENDED_SECONDS) {
+                // A version before the marks had their own node ended it.
+                boolean marked = card.marked || publishMark(account, card);
+                if (card.stored && marked && seconds - card.ended > FORGET_ENDED_SECONDS) {
                     retract(account, card.deviceId);
-                } else {
-                    // An ended device puts itself back on the list when it connects, before it reads its mark.
-                    account.getAxolotlService().removeOwnDevice(card.deviceId);
                 }
+                // An ended device puts itself back on the list when it connects, before it reads its mark.
+                refuse(account, card.deviceId);
             } else if (card.active > 0 && seconds - card.active > idle) {
                 endDevice(account, card.deviceId, card);
             }
         }
     }
 
-    // Our node.
+    // Our nodes.
 
-    /** The cards on our node by device id; empty when there is none yet, null when the server couldn't be asked. */
+    /**
+     * The cards on our node by device id, with their marks, and a card with nothing but the mark for an ended device
+     * that has none; empty when there is none yet, null when the server couldn't be asked.
+     */
     private Map<Integer, Card> fetchCards(Account account) {
+        List<Element> stored = fetchItems(account, NODE);
+        List<Element> marks = stored == null ? null : fetchItems(account, ENDED_NODE);
+        if (marks == null) {
+            return null;
+        }
+        Map<Integer, Card> cards = new HashMap<>();
+        for (Element item : stored) {
+            Card card = readCard(item);
+            if (card != null && cards.size() < MAX_CARDS) {
+                card.stored = true;
+                cards.put(card.deviceId, card);
+            }
+        }
+        for (Element item : marks) {
+            Card mark = readMark(item);
+            if (mark == null || cards.size() >= MAX_CARDS + MAX_MARKS) {
+                continue;
+            }
+            Card card = cards.get(mark.deviceId);
+            if (card == null) {
+                cards.put(mark.deviceId, mark);
+            } else {
+                card.marked = true;
+                card.ended = mark.ended;
+            }
+        }
+        return cards;
+    }
+
+    /** The items on one of our nodes; empty when there is no node yet, null when the server couldn't be asked. */
+    private static List<Element> fetchItems(Account account, String node) {
         Iq request = new Iq(Iq.Type.GET);
-        request.addChild("pubsub", XmppPosts.PUBSUB).addChild("items").setAttribute("node", NODE);
+        request.addChild("pubsub", XmppPosts.PUBSUB).addChild("items").setAttribute("node", node);
         Iq answer;
         try {
             answer = sendOrThrow(account, request);
         } catch (IqErrorException e) {
             Element error = e.getResponse().findChild("error");
             if (error != null && error.findChild("item-not-found", "urn:ietf:params:xml:ns:xmpp-stanzas") != null) {
-                return new HashMap<>();
+                return new ArrayList<>();
             }
             FileLog.e("devices: cards not read: " + e.getMessage());
             return null;
@@ -572,18 +677,37 @@ final class AccountDevices {
             FileLog.e("devices: cards not read", e);
             return null;
         }
-        Map<Integer, Card> cards = new HashMap<>();
+        List<Element> found = new ArrayList<>();
         Element pubsub = answer == null ? null : answer.findChild("pubsub", XmppPosts.PUBSUB);
         Element items = pubsub == null ? null : pubsub.findChild("items");
         if (items != null) {
             for (Element item : items.getChildren()) {
-                Card card = "item".equals(item.getName()) ? readCard(item) : null;
-                if (card != null && cards.size() < MAX_CARDS) {
-                    cards.put(card.deviceId, card);
+                if ("item".equals(item.getName())) {
+                    found.add(item);
                 }
             }
         }
-        return cards;
+        return found;
+    }
+
+    /** An ended device from its mark; null unless the item is one. */
+    private static Card readMark(Element item) {
+        Element ended = item.findChild("ended", ENDED_NODE);
+        Card card = new Card();
+        card.deviceId = ended == null ? 0 : deviceId(item);
+        // The mark says that the device was ended, whatever its time says.
+        card.ended = ended == null ? 0 : Math.max(1, endedAt(ended.getAttribute("at")));
+        card.marked = true;
+        return card.deviceId > 0 ? card : null;
+    }
+
+    /** The device an item is about, by its id; 0 for none. */
+    private static int deviceId(Element item) {
+        try {
+            return Integer.parseInt(item.getAttribute("id"));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     /** A card from its item; null unless the item's id and the card's device agree. */
@@ -593,11 +717,7 @@ final class AccountDevices {
             return null;
         }
         Card card = new Card();
-        try {
-            card.deviceId = Integer.parseInt(item.getAttribute("id"));
-        } catch (NumberFormatException e) {
-            return null;
-        }
+        card.deviceId = deviceId(item);
         if (card.deviceId <= 0) {
             return null;
         }
@@ -608,16 +728,12 @@ final class AccountDevices {
         card.resource = clean(device.getAttribute("resource"));
         card.created = seconds(device.getAttribute("created"));
         card.active = seconds(device.getAttribute("active"));
-        card.ended = seconds(device.getAttribute("ended"));
+        card.ended = endedAt(device.getAttribute("ended"));
         return card;
     }
 
-    private boolean publish(Account account, Card card) {
-        Iq request = new Iq(Iq.Type.SET);
-        Element pubsub = request.addChild("pubsub", XmppPosts.PUBSUB);
-        Element publish = pubsub.addChild("publish");
-        publish.setAttribute("node", NODE);
-        Element device = publish.addChild("item").setAttribute("id", String.valueOf(card.deviceId)).addChild("device", NODE);
+    private static boolean publish(Account account, Card card) {
+        Element device = new Element("device", NODE);
         device.setAttribute("model", card.model);
         device.setAttribute("system", card.system);
         device.setAttribute("app", card.app);
@@ -628,7 +744,22 @@ final class AccountDevices {
         if (card.ended > 0) {
             device.setAttribute("ended", String.valueOf(card.ended));
         }
-        // Only our account reads the cards.
+        return publish(account, NODE, card.deviceId, device);
+    }
+
+    private static boolean publishMark(Account account, Card card) {
+        Element ended = new Element("ended", ENDED_NODE);
+        ended.setAttribute("at", String.valueOf(card.ended));
+        return publish(account, ENDED_NODE, card.deviceId, ended);
+    }
+
+    private static boolean publish(Account account, String node, int deviceId, Element content) {
+        Iq request = new Iq(Iq.Type.SET);
+        Element pubsub = request.addChild("pubsub", XmppPosts.PUBSUB);
+        Element publish = pubsub.addChild("publish");
+        publish.setAttribute("node", node);
+        publish.addChild("item").setAttribute("id", String.valueOf(deviceId)).addChild(content);
+        // Only our account reads our nodes.
         XmppPosts.nodeForm(pubsub.addChild("publish-options"), XmppPosts.PUBSUB + "#publish-options", "whitelist");
         try {
             sendOrThrow(account, request);
@@ -646,7 +777,7 @@ final class AccountDevices {
         // The node has other settings (the server's defaults): ours are set, then the card is written again.
         Iq configure = new Iq(Iq.Type.SET);
         Element owner = configure.addChild("pubsub", XmppPosts.PUBSUB + "#owner").addChild("configure");
-        owner.setAttribute("node", NODE);
+        owner.setAttribute("node", node);
         XmppPosts.nodeForm(owner, XmppPosts.PUBSUB + "#node_config", "whitelist");
         try {
             sendOrThrow(account, configure);
@@ -697,6 +828,18 @@ final class AccountDevices {
             }
         }
         return out.toString().trim();
+    }
+
+    /**
+     * When a device was ended; 0 when it was not. Not compared with this phone's clock, which whoever holds an ended
+     * phone can set.
+     */
+    private static long endedAt(String text) {
+        try {
+            return text == null ? 0 : Math.max(0, Long.parseLong(text));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     private static long seconds(String text) {

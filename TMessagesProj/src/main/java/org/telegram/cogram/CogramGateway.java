@@ -446,8 +446,10 @@ public final class CogramGateway {
                 : isMediaRequest(request) ? mediaQueue::postRunnable : queue::postRunnable;
         final long received = System.currentTimeMillis();
         // A call rings while the app is locked: Telegram rings only once the call is acknowledged, and calls read no
-        // stored text. Everything else waits for the passcode.
-        java.util.function.Consumer<Runnable> when = isCallRequest(request) ? current::whenConnected : current::whenReady;
+        // stored text. Nor does signing out, which another of our devices may ask of a lost phone that stays locked.
+        // Everything else waits for the passcode.
+        java.util.function.Consumer<Runnable> when = isCallRequest(request) || request instanceof TLRPC.TL_auth_logOut
+                ? current::whenConnected : current::whenReady;
         if ((request instanceof TL_phone.receivedCall || request instanceof TL_phone.acceptCall)
                 && ContentKey.of(ApplicationLoader.applicationContext).isShut()) {
             LockLog.event("call " + (request instanceof TL_phone.receivedCall ? "ringing" : "answered") + " while locked");
