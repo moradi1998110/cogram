@@ -40,6 +40,9 @@ public class MiniUri {
 
     public static final String EMPTY_STRING = "";
 
+    /** Longer than any link or location worth opening, short enough to match at once. */
+    public static final int MAX_LENGTH = 16_384;
+
     private final String raw;
     private final String scheme;
     private final String authority;
@@ -213,6 +216,9 @@ public class MiniUri {
     public static MiniUri tryParse(final String uri) {
         if (Strings.isNullOrEmpty(uri)) {
             throw new IllegalArgumentException("URIs can not be empty");
+        }
+        if (uri.length() > MAX_LENGTH) {
+            throw new IllegalArgumentException("URI is too long");
         }
         if (Patterns.URI_GENERIC.matcher(uri).matches()) {
             return asMiniUri(uri);

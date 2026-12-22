@@ -43,7 +43,8 @@ public class SQLiteAxolotlStore implements SignalProtocolStore {
     public static final String OWN = "ownkey";
     public static final String CERTIFICATE = "certificate";
 
-    private static final int NUM_TRUSTS_TO_CACHE = 100;
+    // More than the devices of a large room, or each of its messages would read all of them again.
+    private static final int NUM_TRUSTS_TO_CACHE = 4096;
 
     private final Account account;
     private final XmppConnectionService mXmppConnectionService;

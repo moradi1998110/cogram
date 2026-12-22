@@ -55,6 +55,10 @@ public interface GatewayBackend {
     default void setTyping(long userId, TLRPC.SendMessageAction action) {
     }
 
+    /** The user began to write in a room; the others are not told, but its keys can be got ready. */
+    default void writingInRoom(long channelId) {
+    }
+
     int pts();
 
     /**
@@ -151,6 +155,14 @@ public interface GatewayBackend {
     /** Sets the account's profile photo, and returns it, or null when it could not be published. */
     default TLRPC.Photo updatePhoto(byte[] image) {
         return null;
+    }
+
+    /**
+     * Makes the server show the profile photo only to those chosen (CogramGateway.PRIVACY_*), then answers with
+     * {@code applied}; with an error when it could not.
+     */
+    default TLObject setPhotoPrivacy(int mode, java.util.function.Supplier<TLObject> applied) {
+        return applied.get();
     }
 
     /** Returns the user's full user@server address, or null for a user the backend does not know. */

@@ -3193,6 +3193,9 @@ public class XmppConnectionService extends Service {
          * just stored for the first time. Comes again for devices already known.
          */
         void onDevicesSeen(Account account, Jid owner, Set<Integer> devices, boolean listed);
+
+        /** A message was encrypted for this many devices, in this long; for measuring only. */
+        void onMessageEncrypted(Message message, int keys, int keyBytes, long millis);
     }
 
     private volatile OnMessageChange onMessageChange;
@@ -3220,6 +3223,14 @@ public class XmppConnectionService extends Service {
         final OnMessageChange listener = this.onMessageChange;
         if (listener != null) {
             listener.onDevicesSeen(account, owner, devices, listed);
+        }
+    }
+
+    public void notifyMessageEncrypted(
+            final Message message, final int keys, final int keyBytes, final long millis) {
+        final OnMessageChange listener = this.onMessageChange;
+        if (listener != null) {
+            listener.onMessageEncrypted(message, keys, keyBytes, millis);
         }
     }
 

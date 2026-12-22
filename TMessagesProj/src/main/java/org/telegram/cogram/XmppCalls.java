@@ -3,10 +3,14 @@ package org.telegram.cogram;
 import android.content.Context;
 import android.media.AudioManager;
 import android.os.Build;
+import android.widget.Toast;
 
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.BuildVars;
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.R;
 import org.telegram.messenger.Utilities;
 import org.telegram.messenger.voip.VideoCapturerDevice;
 import org.telegram.tgnet.TLRPC;
@@ -356,7 +360,10 @@ final class XmppCalls implements XmppConnectionService.OnJingleRtpConnectionUpda
             case CONNECTIVITY_LOST_ERROR:
             case NO_INTERNET:
             case APPLICATION_ERROR:
+                return discarded(call, new TLRPC.TL_phoneCallDiscardReasonDisconnect());
             case SECURITY_ERROR:
+                AndroidUtilities.runOnUIThread(() -> Toast.makeText(ApplicationLoader.applicationContext,
+                        LocaleController.getString(R.string.PhogramCallNotVerified), Toast.LENGTH_LONG).show());
                 return discarded(call, new TLRPC.TL_phoneCallDiscardReasonDisconnect());
             default:
                 return null;

@@ -10,6 +10,7 @@ import eu.siacs.conversations.Config;
 import eu.siacs.conversations.entities.Account;
 import eu.siacs.conversations.utils.SSLSockets;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
@@ -48,12 +49,27 @@ public abstract class HashedToken extends SaslMechanism implements ChannelBindin
                 initiatorHashedToken);
     }
 
-    private byte[] getChannelBindingData(final SSLSocket sslSocket) {
+    /** Whether this connection can provide the channel binding the token was issued for. */
+    public boolean canBind(final SSLSocket sslSocket) {
+        try {
+            getChannelBindingDataOrThrow(sslSocket);
+            return true;
+        } catch (final AuthenticationException e) {
+            return false;
+        }
+    }
+
+    private byte[] getChannelBindingDataOrThrow(final SSLSocket sslSocket)
+            throws AuthenticationException {
         if (this.channelBinding == ChannelBinding.NONE) {
             return new byte[0];
         }
+        return ChannelBindingMechanism.getChannelBindingData(sslSocket, this.channelBinding);
+    }
+
+    private byte[] getChannelBindingData(final SSLSocket sslSocket) {
         try {
-            return ChannelBindingMechanism.getChannelBindingData(sslSocket, this.channelBinding);
+            return getChannelBindingDataOrThrow(sslSocket);
         } catch (final AuthenticationException e) {
             Log.e(
                     Config.LOGTAG,
@@ -61,7 +77,10 @@ public abstract class HashedToken extends SaslMechanism implements ChannelBindin
                             + ": unable to retrieve channel binding data for "
                             + getMechanism(),
                     e);
-            return new byte[0];
+            // never leave the binding out; random data only makes the server refuse the token
+            final byte[] unusable = new byte[32];
+            new SecureRandom().nextBytes(unusable);
+            return unusable;
         }
     }
 
@@ -70,7 +89,7 @@ public abstract class HashedToken extends SaslMechanism implements ChannelBindin
             throws AuthenticationException {
         final String token = Strings.nullToEmpty(this.account.getFastToken());
         final HashFunction hashing = getHashFunction(token.getBytes(StandardCharsets.UTF_8));
-        final byte[] cbData = getChannelBindingData(socket);
+        final byte[] cbData = getChannelBindingDataOrThrow(socket);
         final byte[] expectedResponderMessage =
                 hashing.hashBytes(Bytes.concat(RESPONDER, cbData)).asBytes();
         // TODO handle the 0x00 prefix for success responses

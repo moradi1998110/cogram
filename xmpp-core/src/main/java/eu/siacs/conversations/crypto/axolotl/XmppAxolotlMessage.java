@@ -215,6 +215,20 @@ public class XmppAxolotlMessage {
         }
     }
 
+    /** For how many devices the message carries its key. */
+    int countKeys() {
+        return keys.size();
+    }
+
+    /** How long those keys are, before Base64. */
+    int countKeyBytes() {
+        int bytes = 0;
+        for (final XmppAxolotlSession.AxolotlKey key : keys) {
+            bytes += key.key.length;
+        }
+        return bytes;
+    }
+
     public byte[] getInnerKey() {
         return innerKey;
     }

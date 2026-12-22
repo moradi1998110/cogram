@@ -26,10 +26,16 @@
         android:requestLegacyExternalStorage="true"
         tools:replace="android:supportsRtl">
 
-
-
-
-
+        <!-- Test builds only: an icon that opens the app's report. -->
+        <activity
+            android:name="org.telegram.cogram.CrashReportActivity"
+            android:exported="true"
+            tools:replace="android:exported">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
 
     </application>
 

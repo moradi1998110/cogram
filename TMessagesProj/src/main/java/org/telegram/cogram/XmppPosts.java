@@ -3,16 +3,20 @@ package org.telegram.cogram;
 import org.telegram.messenger.FileLog;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 import eu.siacs.conversations.entities.Account;
 import eu.siacs.conversations.entities.Contact;
 import eu.siacs.conversations.xml.Element;
 import eu.siacs.conversations.xmpp.Jid;
+import eu.siacs.conversations.xmpp.manager.BlockingManager;
 import eu.siacs.conversations.xmpp.manager.DiscoManager;
 import im.conversations.android.xmpp.model.disco.info.InfoQuery;
 import im.conversations.android.xmpp.IqErrorException;
@@ -44,6 +48,12 @@ final class XmppPosts {
 
         /** Posts were read or deleted here; the gateway tells Telegram. */
         void postsChanged();
+
+        /** The server says our account is private, or public, unlike what was known here. */
+        void privacyChanged(boolean isPrivate);
+
+        /** Who may read a post's comments could not be set on the server; it is tried again later. */
+        void commentsBehind();
     }
 
     static final String PUBSUB = "http://jabber.org/protocol/pubsub";
@@ -278,6 +288,8 @@ final class XmppPosts {
         if (jid == null) {
             return false;
         }
+        // Another of our devices may have made the account private, or public.
+        syncPrivacy();
         if (post.comments && ids.post(host.selfId(), post.id) == null) {
             post.comments = createCommentsNode(post.id);
         }
@@ -285,16 +297,17 @@ final class XmppPosts {
         if (entry == null) {
             return false;
         }
-        Iq request = new Iq(Iq.Type.SET);
-        Element pubsub = request.addChild("pubsub", PUBSUB);
-        Element publish = pubsub.addChild("publish");
-        publish.setAttribute("node", Posts.NODE);
-        publish.addChild("item").setAttribute("id", post.id).addChild(entry);
         // Readable by the server's users (it talks to no other server), or by the followers we approved for a private
         // account; kept, not just the latest.
-        String access = accessModel();
-        nodeForm(pubsub.addChild("publish-options"), PUBSUB + "#publish-options", access);
-        if (sendWithConfiguration(request, Posts.NODE, access) == null) {
+        if (sendWithConfiguration(access -> {
+            Iq request = new Iq(Iq.Type.SET);
+            Element pubsub = request.addChild("pubsub", PUBSUB);
+            Element publish = pubsub.addChild("publish");
+            publish.setAttribute("node", Posts.NODE);
+            publish.addChild("item").setAttribute("id", post.id).addChild(entry);
+            nodeForm(pubsub.addChild("publish-options"), PUBSUB + "#publish-options", access);
+            return request;
+        }, Posts.NODE, accessModel()) == null) {
             return false;
         }
         String body = Posts.json(post);
@@ -434,20 +447,177 @@ final class XmppPosts {
         request.setTo(service);
         Element pubsub = request.addChild("pubsub", PUBSUB);
         pubsub.addChild("create").setAttribute("node", Posts.COMMENTS_PREFIX + post);
-        Element form = pubsub.addChild("configure").addChild("x", DATA);
+        commentsForm(pubsub.addChild("configure"), privateAccount);
+        if (send(request) == null) {
+            return false;
+        }
+        Map<String, String> access = commentsAccess();
+        if (access == null || !access.isEmpty() && !setAffiliations(service, Posts.COMMENTS_PREFIX + post, access)) {
+            host.commentsBehind();
+        }
+        return true;
+    }
+
+    /**
+     * A comments node's settings: read and written by the server's users, or, under a private account's posts, by the
+     * followers it approved, whom the node lists (see commentsAccess). Each item names its writer.
+     */
+    private static void commentsForm(Element parent, boolean closed) {
+        Element form = parent.addChild("x", DATA);
         form.setAttribute("type", "submit");
         Element type = form.addChild("field");
         type.setAttribute("var", "FORM_TYPE");
         type.setAttribute("type", "hidden");
         type.addChild("value").setContent(PUBSUB + "#node_config");
-        // Read and written by the server's users; each item names its writer.
-        field(form, "pubsub#access_model", "open");
-        field(form, "pubsub#publish_model", "open");
+        field(form, "pubsub#access_model", closed ? "whitelist" : "open");
+        field(form, "pubsub#publish_model", closed ? "publishers" : "open");
         field(form, "pubsub#itemreply", "publisher");
         field(form, "pubsub#persist_items", "true");
         field(form, "pubsub#max_items", String.valueOf(MAX_COMMENTS));
         field(form, "pubsub#notify_retract", "true");
-        return send(request) != null;
+    }
+
+    /**
+     * What the comments nodes of our posts should say of people, by address: "outcast" for those we blocked, and
+     * "publisher" for the followers of a private account, who read and comment. It is taken from our posts node, the
+     * one place both are kept. Null when the server did not answer.
+     */
+    private Map<String, String> commentsAccess() {
+        String self = self();
+        if (self == null) {
+            return null;
+        }
+        Map<String, String> access = new HashMap<>();
+        if (privateAccount) {
+            Map<String, String> subscribed = subscriptions(Jid.of(self), Posts.NODE);
+            if (subscribed == null) {
+                return null;
+            }
+            for (Map.Entry<String, String> follower : subscribed.entrySet()) {
+                if ("subscribed".equals(follower.getValue()) && !follower.getKey().equals(self)) {
+                    access.put(follower.getKey(), "publisher");
+                }
+            }
+        }
+        Map<String, String> known = affiliations(Jid.of(self), Posts.NODE);
+        if (known == null) {
+            return null;
+        }
+        for (Map.Entry<String, String> person : known.entrySet()) {
+            if ("outcast".equals(person.getValue())) {
+                access.put(person.getKey(), "outcast");
+            }
+        }
+        return access;
+    }
+
+    /** Whether the server says that everyone may read our posts and their comments. */
+    boolean openToAll() {
+        Map<String, String> access = privateAccount ? null : commentsAccess();
+        return access != null && access.isEmpty();
+    }
+
+    /**
+     * Brings the comments nodes of all our posts in line with who may read our posts now: whom they let in and keep
+     * out, and ({@code reconfigure}) whether they are open. Returns whether all of them are.
+     */
+    boolean updateComments(boolean reconfigure) {
+        Jid service = pubsubService();
+        boolean closed = privateAccount;
+        Map<String, String> access = service == null ? null : commentsAccess();
+        if (access == null) {
+            return false;
+        }
+        long self = host.selfId();
+        // Every post of ours is needed, also those never scrolled to on this phone.
+        for (String cursor = older.get(self); !"".equals(cursor); cursor = older.get(self)) {
+            fetchOlder(self);
+            if (Objects.equals(cursor, older.get(self))) {
+                return false;
+            }
+        }
+        boolean all = true;
+        int before = 0;
+        for (List<XmppIdMap.PostRow> rows = ids.posts(self, self, before, 100); !rows.isEmpty();
+                rows = ids.posts(self, self, before, 100)) {
+            for (XmppIdMap.PostRow row : rows) {
+                before = row.id;
+                Posts.Post post = row.body == null ? null : Posts.fromJson(row.body);
+                if (post == null) {
+                    // Not readable now.
+                    all = false;
+                    continue;
+                }
+                if (!post.comments) {
+                    continue;
+                }
+                if (privateAccount != closed || host.account() == null) {
+                    return false;
+                }
+                all &= updateCommentsNode(service, Posts.COMMENTS_PREFIX + row.item, access, closed, reconfigure);
+            }
+        }
+        return all;
+    }
+
+    private boolean updateCommentsNode(Jid service, String node, Map<String, String> access, boolean closed, boolean reconfigure) {
+        if (reconfigure) {
+            Iq configure = new Iq(Iq.Type.SET);
+            configure.setTo(service);
+            Element owner = configure.addChild("pubsub", PUBSUB_OWNER).addChild("configure");
+            owner.setAttribute("node", node);
+            commentsForm(owner, closed);
+            try {
+                sendOrThrow(configure);
+            } catch (IqErrorException e) {
+                Element error = e.getResponse().findChild("error");
+                // A node that is gone has nothing to protect.
+                return error != null && error.findChild("item-not-found") != null;
+            } catch (Exception e) {
+                FileLog.e("cogram: comments node not updated", e);
+                return false;
+            }
+        }
+        Map<String, String> known = affiliations(service, node);
+        if (known == null) {
+            return false;
+        }
+        String self = self();
+        Map<String, String> changes = new HashMap<>();
+        for (Map.Entry<String, String> person : access.entrySet()) {
+            if (!person.getValue().equals(known.get(person.getKey()))) {
+                changes.put(person.getKey(), person.getValue());
+            }
+        }
+        for (Map.Entry<String, String> person : known.entrySet()) {
+            boolean ours = person.getKey().equals(self) || "owner".equals(person.getValue());
+            if (!ours && !"none".equals(person.getValue()) && !access.containsKey(person.getKey())) {
+                changes.put(person.getKey(), "none");
+            }
+        }
+        if (!changes.isEmpty() && !setAffiliations(service, node, changes)) {
+            return false;
+        }
+        // Those who may no longer read are not sent new comments either.
+        Map<String, String> watching = subscriptions(service, node);
+        if (watching == null) {
+            return false;
+        }
+        boolean done = true;
+        for (Map.Entry<String, String> person : watching.entrySet()) {
+            String allowed = access.get(person.getKey());
+            if (!person.getKey().equals(self) && !"none".equals(person.getValue())
+                    && (closed ? !"publisher".equals(allowed) : "outcast".equals(allowed))) {
+                done &= setSubscription(service, node, person.getKey(), "none");
+            }
+        }
+        return done;
+    }
+
+    /** Whether we blocked someone, whose comments are then not shown here. */
+    private boolean isBlocked(Jid person) {
+        Account account = host.account();
+        return account != null && account.getXmppConnection().getManager(BlockingManager.class).isBlocked(person.asBareJid());
     }
 
     /**
@@ -476,7 +646,7 @@ final class XmppPosts {
             Jid publisher = Jid.ofOrInvalid(item.getAttribute("publisher"));
             Posts.Comment comment = "item".equals(item.getName())
                     ? Posts.parseComment(item.getAttribute("id"), item.findChild("entry", Posts.ATOM), now) : null;
-            if (comment == null || publisher instanceof Jid.Invalid || kept.size() >= MAX_COMMENTS) {
+            if (comment == null || publisher instanceof Jid.Invalid || kept.size() >= MAX_COMMENTS || isBlocked(publisher)) {
                 continue;
             }
             kept.add(comment.id);
@@ -524,7 +694,8 @@ final class XmppPosts {
             if ("item".equals(child.getName())) {
                 Jid publisher = Jid.ofOrInvalid(child.getAttribute("publisher"));
                 Posts.Comment comment = Posts.parseComment(id, child.findChild("entry", Posts.ATOM), now);
-                if (comment == null || publisher instanceof Jid.Invalid || ids.comment(row.owner, post, comment.id) != null) {
+                if (comment == null || publisher instanceof Jid.Invalid || isBlocked(publisher)
+                        || ids.comment(row.owner, post, comment.id) != null) {
                     if (publisher instanceof Jid.Invalid) {
                         // The server names no writer (ejabberd: mod_pubsub's item_publisher), so none is trusted.
                         FileLog.d("cogram: comment without its publisher left out");
@@ -588,8 +759,47 @@ final class XmppPosts {
     // A private account: our posts node lets in only the followers we approved (the "authorize" access model), whose
     // requests wait on the server for our answer.
 
-    /** Whether our account is private, which the backend keeps (see setPrivate). */
+    /**
+     * Whether our account is private, as last known. The posts node's own access model decides; the backend keeps
+     * this for when the server cannot be asked (see syncPrivacy).
+     */
     volatile boolean privateAccount;
+    // Held while the server is asked or told who may read our posts, so neither overtakes the other.
+    private final Object privacy = new Object();
+
+    /** Takes from the server whether our account is private, which another of our devices may have changed. */
+    void syncPrivacy() {
+        synchronized (privacy) {
+            learnPrivacy(nodeAccess());
+        }
+    }
+
+    private void learnPrivacy(String access) {
+        if (access != null && privateAccount == "open".equals(access)) {
+            privateAccount = !privateAccount;
+            host.privacyChanged(privateAccount);
+        }
+    }
+
+    /** Who may read our posts node, as the server keeps it; null when it did not say, or there is no node yet. */
+    private String nodeAccess() {
+        String jid = self();
+        if (jid == null) {
+            return null;
+        }
+        Element configure = owned(Jid.of(jid), Posts.NODE, "configure");
+        Element form = configure == null ? null : configure.findChild("x", DATA);
+        if (form == null) {
+            return null;
+        }
+        for (Element field : form.getChildren()) {
+            if ("pubsub#access_model".equals(field.getAttribute("var"))) {
+                String access = Posts.content(field, "value", DATA);
+                return access == null || access.isEmpty() ? null : access;
+            }
+        }
+        return null;
+    }
 
     private String accessModel() {
         return privateAccount ? "authorize" : "open";
@@ -605,11 +815,14 @@ final class XmppPosts {
         configure.setTo(Jid.of(jid));
         Element owner = configure.addChild("pubsub", PUBSUB_OWNER).addChild("configure");
         owner.setAttribute("node", Posts.NODE);
-        nodeForm(owner, PUBSUB + "#node_config", enabled ? "authorize" : "open");
-        if (send(configure) == null) {
-            return false;
+        String access = enabled ? "authorize" : "open";
+        nodeForm(owner, PUBSUB + "#node_config", access);
+        synchronized (privacy) {
+            if (send(configure) == null) {
+                return false;
+            }
+            learnPrivacy(access);
         }
-        privateAccount = enabled;
         return true;
     }
 
@@ -622,26 +835,54 @@ final class XmppPosts {
         if (jid == null) {
             return null;
         }
-        Iq request = new Iq(Iq.Type.GET);
-        request.setTo(Jid.of(jid));
-        request.addChild("pubsub", PUBSUB_OWNER).addChild("subscriptions").setAttribute("node", Posts.NODE);
-        Iq response = send(request);
-        Element answer = response == null ? null : response.findChild("pubsub", PUBSUB_OWNER);
-        Element subscriptions = answer == null ? null : answer.findChild("subscriptions", PUBSUB_OWNER);
+        Map<String, String> subscriptions = subscriptions(Jid.of(jid), Posts.NODE);
         if (subscriptions == null) {
             return null;
         }
         List<Long> people = new ArrayList<>();
-        for (Element subscription : subscriptions.getChildren()) {
-            Jid follower = Jid.ofOrInvalid(subscription.getAttribute("jid"));
-            String state = subscription.getAttribute("subscription");
-            if (follower instanceof Jid.Invalid || people.size() >= MAX_FOLLOWING
-                    || !(pending ? "pending" : "subscribed").equals(state)) {
+        for (Map.Entry<String, String> subscription : subscriptions.entrySet()) {
+            if (!(pending ? "pending" : "subscribed").equals(subscription.getValue())) {
                 continue;
             }
-            long peer = host.peerId(follower.asBareJid().toString());
+            long peer = host.peerId(subscription.getKey());
             if (peer != host.selfId() && !people.contains(peer)) {
                 people.add(peer);
+            }
+        }
+        return people;
+    }
+
+    /** A part of what a node of ours keeps for its owner: its settings, or who is subscribed or affiliated; null for none. */
+    private Element owned(Jid service, String node, String part) {
+        Iq request = new Iq(Iq.Type.GET);
+        request.setTo(service);
+        request.addChild("pubsub", PUBSUB_OWNER).addChild(part).setAttribute("node", node);
+        Iq response = send(request);
+        Element answer = response == null ? null : response.findChild("pubsub", PUBSUB_OWNER);
+        return answer == null ? null : answer.findChild(part, PUBSUB_OWNER);
+    }
+
+    /** The state of each person subscribed to a node of ours, by address; null when the server did not answer. */
+    private Map<String, String> subscriptions(Jid service, String node) {
+        return people(owned(service, node, "subscriptions"), "subscription");
+    }
+
+    /** What a node of ours says of each person it lists, by address; null when the server did not answer. */
+    private Map<String, String> affiliations(Jid service, String node) {
+        return people(owned(service, node, "affiliations"), "affiliation");
+    }
+
+    private static Map<String, String> people(Element list, String kind) {
+        if (list == null) {
+            return null;
+        }
+        // In the server's order.
+        Map<String, String> people = new java.util.LinkedHashMap<>();
+        for (Element person : list.getChildren()) {
+            Jid jid = Jid.ofOrInvalid(person.getAttribute("jid"));
+            String state = person.getAttribute(kind);
+            if (!(jid instanceof Jid.Invalid) && state != null && people.size() < MAX_FOLLOWING) {
+                people.put(jid.asBareJid().toString(), state);
             }
         }
         return people;
@@ -676,20 +917,22 @@ final class XmppPosts {
         }
     }
 
-    /** Approves the requests of our contacts to follow our private account, or of everyone (all). */
-    void approveRequests(boolean all) {
+    /** Approves the requests of our contacts to follow our private account, or of everyone (all). Returns whether any was. */
+    boolean approveRequests(boolean all) {
         List<Long> pending = followers(true);
         Account account = host.account();
         if (pending == null || account == null) {
-            return;
+            return false;
         }
+        boolean approved = false;
         for (long peer : pending) {
             String jid = host.jid(peer);
             Contact contact = jid == null ? null : account.getRoster().getContactFromContactList(Jid.ofOrInvalid(jid));
             if (all || contact != null && contact.mutualPresenceSubscription()) {
-                answerRequest(peer, true);
+                approved |= answerRequest(peer, true);
             }
         }
+        return approved;
     }
 
     /** Answers a request to follow our private account. Returns whether the server took it. */
@@ -707,44 +950,53 @@ final class XmppPosts {
         if (blocked) {
             setSubscription(peer, "none");
         }
+        return setAffiliations(Jid.of(jid), Posts.NODE, java.util.Collections.singletonMap(other, blocked ? "outcast" : "none"));
+    }
+
+    private boolean setAffiliations(Jid service, String node, Map<String, String> people) {
         Iq request = new Iq(Iq.Type.SET);
-        request.setTo(Jid.of(jid));
+        request.setTo(service);
         Element affiliations = request.addChild("pubsub", PUBSUB_OWNER).addChild("affiliations");
-        affiliations.setAttribute("node", Posts.NODE);
-        Element affiliation = affiliations.addChild("affiliation");
-        affiliation.setAttribute("jid", other);
-        affiliation.setAttribute("affiliation", blocked ? "outcast" : "none");
+        affiliations.setAttribute("node", node);
+        for (Map.Entry<String, String> person : people.entrySet()) {
+            Element affiliation = affiliations.addChild("affiliation");
+            affiliation.setAttribute("jid", person.getKey());
+            affiliation.setAttribute("affiliation", person.getValue());
+        }
         return send(request) != null;
     }
 
     private boolean setSubscription(long peer, String state) {
         String jid = self();
         String other = host.jid(peer);
-        if (jid == null || other == null) {
-            return false;
-        }
+        return jid != null && other != null && setSubscription(Jid.of(jid), Posts.NODE, other, state);
+    }
+
+    private boolean setSubscription(Jid service, String node, String person, String state) {
         Iq request = new Iq(Iq.Type.SET);
-        request.setTo(Jid.of(jid));
+        request.setTo(service);
         Element subscriptions = request.addChild("pubsub", PUBSUB_OWNER).addChild("subscriptions");
-        subscriptions.setAttribute("node", Posts.NODE);
+        subscriptions.setAttribute("node", node);
         Element subscription = subscriptions.addChild("subscription");
-        subscription.setAttribute("jid", other);
+        subscription.setAttribute("jid", person);
         subscription.setAttribute("subscription", state);
         return send(request) != null;
     }
 
     private void putFollowing(String jid, boolean requested) {
-        Iq request = new Iq(Iq.Type.SET);
-        Element pubsub = request.addChild("pubsub", PUBSUB);
-        Element publish = pubsub.addChild("publish");
-        publish.setAttribute("node", FOLLOWING_NODE);
-        Element follow = publish.addChild("item").setAttribute("id", jid).addChild("follow", FOLLOWING_NODE);
-        if (requested) {
-            follow.addChild("state", FOLLOWING_NODE).setContent("requested");
-        }
         // Only we read our list.
-        nodeForm(pubsub.addChild("publish-options"), PUBSUB + "#publish-options", "whitelist");
-        sendWithConfiguration(request, FOLLOWING_NODE, "whitelist");
+        sendWithConfiguration(access -> {
+            Iq request = new Iq(Iq.Type.SET);
+            Element pubsub = request.addChild("pubsub", PUBSUB);
+            Element publish = pubsub.addChild("publish");
+            publish.setAttribute("node", FOLLOWING_NODE);
+            Element follow = publish.addChild("item").setAttribute("id", jid).addChild("follow", FOLLOWING_NODE);
+            if (requested) {
+                follow.addChild("state", FOLLOWING_NODE).setContent("requested");
+            }
+            nodeForm(pubsub.addChild("publish-options"), PUBSUB + "#publish-options", access);
+            return request;
+        }, FOLLOWING_NODE, "whitelist");
     }
 
     /** Adds a node's settings as a form of this type: who reads it, and that it keeps every item. */
@@ -769,11 +1021,12 @@ final class XmppPosts {
 
     /**
      * Sends a publish; when the node exists with other settings (an older version made it, or the server's defaults),
-     * sets them as ours and publishes once more.
+     * sets them as ours and publishes once more. Who may read our posts stays as the server has it, so that a device
+     * that missed the change never opens a private account again. The publish is made for the access model it is given.
      */
-    private Iq sendWithConfiguration(Iq request, String node, String accessModel) {
+    private Iq sendWithConfiguration(Function<String, Iq> publish, String node, String accessModel) {
         try {
-            return sendOrThrow(request);
+            return sendOrThrow(publish.apply(accessModel));
         } catch (IqErrorException e) {
             Element error = e.getResponse().findChild("error");
             if (error == null || error.findChild("precondition-not-met", PUBSUB_ERRORS) == null) {
@@ -784,15 +1037,21 @@ final class XmppPosts {
             FileLog.e("cogram: posts publish failed", e);
             return null;
         }
-        Iq configure = new Iq(Iq.Type.SET);
-        Element owner = configure.addChild("pubsub", PUBSUB_OWNER).addChild("configure");
-        owner.setAttribute("node", node);
-        nodeForm(owner, PUBSUB + "#node_config", accessModel);
-        if (send(configure) == null) {
-            return null;
+        synchronized (privacy) {
+            String access = accessModel;
+            if (Posts.NODE.equals(node)) {
+                access = nodeAccess();
+                if (access == null) {
+                    return null;
+                }
+                learnPrivacy(access);
+            }
+            Iq configure = new Iq(Iq.Type.SET);
+            Element owner = configure.addChild("pubsub", PUBSUB_OWNER).addChild("configure");
+            owner.setAttribute("node", node);
+            nodeForm(owner, PUBSUB + "#node_config", access);
+            return send(configure) == null ? null : send(publish.apply(access));
         }
-        request.setId(null);
-        return send(request);
     }
 
     private String self() {

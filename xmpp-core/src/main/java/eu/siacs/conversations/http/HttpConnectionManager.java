@@ -70,6 +70,9 @@ public class HttpConnectionManager extends AbstractConnectionManager {
     static {
         OK_HTTP_CLIENT =
                 new OkHttpClient.Builder()
+                        // a redirect could lead to a server the link policy never saw
+                        .followRedirects(false)
+                        .followSslRedirects(false)
                         .addInterceptor(
                                 chain -> {
                                     final Request original = chain.request();

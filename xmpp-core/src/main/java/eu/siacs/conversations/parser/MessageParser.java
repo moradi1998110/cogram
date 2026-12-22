@@ -144,9 +144,17 @@ public class MessageParser extends AbstractParser
         return null;
     }
 
-    // Phogram: an encrypted message is only corrected by an encrypted one. A correction in plain text could come
-    // from the server, so it is shown as a message of its own and the original stays as it is.
+    // Phogram: an encrypted message is only corrected by one that was decrypted here and came from a trusted device.
+    // Any other could come from the server, so it is shown as a message of its own and the original stays as it is.
     private static boolean dropsEncryption(final Message original, final Message correction) {
+        if (original.getEncryption() == Message.ENCRYPTION_AXOLOTL) {
+            return correction.getEncryption() != Message.ENCRYPTION_AXOLOTL
+                    || original.getConversation()
+                            .getAccount()
+                            .getAxolotlService()
+                            .isDistrusted(correction.getFingerprint());
+        }
+        // One that could not be read has no text to lose, but does not become plain text either.
         return isOmemo(original.getEncryption()) && !isOmemo(correction.getEncryption());
     }
 

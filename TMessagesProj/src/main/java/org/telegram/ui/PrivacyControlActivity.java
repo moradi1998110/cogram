@@ -43,6 +43,7 @@ import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
+import org.telegram.cogram.CogramGateway;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.BotWebViewVibrationEffect;
@@ -1138,7 +1139,10 @@ public class PrivacyControlActivity extends BaseFragment implements Notification
                     finished();
                 }
             } else {
-                showErrorAlert();
+                pendingRequests.decrementAndGet();
+                showErrorAlert(CogramGateway.ERROR_PHOTO_PUBLIC.equals(error.text) ? R.string.PhogramPhotoPublic
+                        : CogramGateway.ERROR_PRIVACY_NOT_APPLIED.equals(error.text) ? R.string.PhogramPrivacyNotApplied
+                        : R.string.PrivacyFloodControlError);
             }
         }), ConnectionsManager.RequestFlagFailOnServerErrors);
 
@@ -1214,12 +1218,16 @@ public class PrivacyControlActivity extends BaseFragment implements Notification
     }
 
     private void showErrorAlert() {
+        showErrorAlert(R.string.PrivacyFloodControlError);
+    }
+
+    private void showErrorAlert(int text) {
         if (getParentActivity() == null) {
             return;
         }
         AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
         builder.setTitle(LocaleController.getString(R.string.AppName));
-        builder.setMessage(LocaleController.getString(R.string.PrivacyFloodControlError));
+        builder.setMessage(LocaleController.getString(text));
         builder.setPositiveButton(LocaleController.getString(R.string.OK), null);
         showDialog(builder.create());
     }
@@ -1545,27 +1553,13 @@ public class PrivacyControlActivity extends BaseFragment implements Notification
                 }
             }
         } else if (rulesType != PRIVACY_RULES_TYPE_VOICE_MESSAGES || getUserConfig().isPremium()) {
-            shareSectionRow = rowCount++;
-            if (currentType == TYPE_NOBODY || currentType == TYPE_CONTACTS) {
-                alwaysShareRow = rowCount++;
-            }
-            if (currentType == TYPE_EVERYBODY || currentType == TYPE_CONTACTS) {
-                neverShareRow = rowCount++;
-            }
-            shareDetailRow = rowCount++;
+            // Phogram: no exceptions for single people, which nothing would enforce.
             if (rulesType == PRIVACY_RULES_TYPE_CALLS) {
                 p2pSectionRow = rowCount++;
                 p2pRow = rowCount++;
                 p2pDetailRow = rowCount++;
             }
 
-            if (rulesType == PRIVACY_RULES_TYPE_PHOTO && (currentMinus.size() > 0 || currentType == TYPE_CONTACTS || currentType == TYPE_NOBODY)) {
-                photoForRestRow = rowCount++;
-                if (avatarForRest != null) {
-                    currentPhotoForRestRow = rowCount++;
-                }
-                photoForRestDescriptionRow = rowCount++;
-            }
             if (rulesType == PRIVACY_RULES_TYPE_LASTSEEN && (currentType != TYPE_EVERYBODY || currentMinus != null && !currentMinus.isEmpty())) {
                 readRow = rowCount++;
                 readDetailRow = rowCount++;

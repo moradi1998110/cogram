@@ -1107,8 +1107,15 @@ public class PasscodeView extends FrameLayout implements NotificationCenter.Noti
                 onPasscodeError();
                 return;
             }
+            if (!SharedConfig.beginPasscodeTry()) {
+                passwordEditText.setText("");
+                passwordEditText2.eraseAllCharacters(true);
+                onPasscodeError();
+                android.widget.Toast.makeText(getContext(), LocaleController.getString(R.string.PhogramPasscodeNotCounted), android.widget.Toast.LENGTH_LONG).show();
+                return;
+            }
             if (!SharedConfig.checkPasscode(password)) {
-                SharedConfig.increaseBadPasscodeTries();
+                SharedConfig.onWrongPasscodeTry();
                 if (SharedConfig.passcodeRetryInMs > 0) {
                     checkRetryTextView();
                 }

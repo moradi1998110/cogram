@@ -2269,7 +2269,8 @@ public class MessagesStorage extends BaseController {
         for (MessagesStorage storage : Instance) {
             if (storage != null) {
                 storage.storageQueue.postRunnable(() -> {
-                    if (storage.cacheKey == null || storage.cacheFile == null) {
+                    // A plain database moves too, unless the native library cannot encrypt one.
+                    if (storage.cacheFile == null || !SQLiteDatabase.canEncrypt()) {
                         return;
                     }
                     String wanted = org.telegram.cogram.DataVault.cacheName();
