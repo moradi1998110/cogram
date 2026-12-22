@@ -181,8 +181,10 @@ final class XmppBackend implements GatewayBackend {
     private final XmppConnectionService.OnConversationUpdate conversationListener = this::scheduleSync;
     private final XmppConnectionService.OnRosterUpdate rosterListener = this::scheduleSync;
     private final ArrayList<Runnable> waiting = new ArrayList<>();
-    // Waits for encryption keys one message at a time, so a chat's messages keep their order.
-    private final ExecutorService outbox = Executors.newSingleThreadExecutor();
+    // Waits for encryption keys one message at a time in each chat, so its messages keep their order.
+    private final ChatQueues outbox = new ChatQueues();
+    private static final String NEW_ROOM_QUEUE = "";
+    private final SendTimings sendTimings = new SendTimings();
     private final Map<Long, PendingSend> pendingSends = new LinkedHashMap<>();
     // Messages the engine deleted, which Telegram learns about with the next sync.
     private final Set<Integer> pendingDeletes = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -232,6 +234,11 @@ final class XmppBackend implements GatewayBackend {
                 newDevices.add(owner.asBareJid());
                 scheduleSync();
             }
+        }
+
+        @Override
+        public void onMessageEncrypted(Message message, int keys, int keyBytes, long millis) {
+            sendTimings.encrypted(message.getUuid(), keys, keyBytes, millis);
         }
     };
     // Contacts who have a device they did not have before, whom the next sync tells about in their chats.
@@ -945,6 +952,7 @@ final class XmppBackend implements GatewayBackend {
                 continue;
             }
             iterator.remove();
+            sendTimings.finished(send.message.getUuid(), delivered);
             ids.forgetSend(send.randomId);
             Message caption = captionsAfter.remove(send.randomId);
             if (caption != null && BuildVars.LOGS_ENABLED) {
@@ -1045,7 +1053,12 @@ final class XmppBackend implements GatewayBackend {
      */
     private void whenEncryptionDecided(Conversation conversation, Message message,
                                        java.util.function.Consumer<String> failed, Runnable send) {
-        outbox.execute(() -> {
+        String uuid = message.getUuid();
+        if (isRoom(conversation) && message.getType() == Message.TYPE_TEXT) {
+            sendTimings.queued(uuid, conversation.getMucOptions().getMembers().size());
+        }
+        outbox.execute(conversation.getUuid(), () -> {
+            sendTimings.turn(uuid);
             if (needsRoomConsent(conversation) && !settledWithoutConsent(conversation)) {
                 // A room that is not joined now may have turned private since, so it is not called public.
                 failed.accept(conversation.getMucOptions().online() ? CogramGateway.ERROR_NO_ENCRYPTION : ERROR_SEND_FAILED);
@@ -1075,6 +1088,7 @@ final class XmppBackend implements GatewayBackend {
                 }
             }
             message.setEncryption(encryption);
+            sendTimings.ready(uuid);
             send.run();
         });
     }
@@ -7377,7 +7391,7 @@ final class XmppBackend implements GatewayBackend {
                 members.add(address.asBareJid());
             }
         }
-        outbox.execute(() -> {
+        outbox.execute(NEW_ROOM_QUEUE, () -> {
             if (!allHaveOmemo(account, members)) {
                 reply.complete(null, roomError(ERROR_NO_OMEMO));
                 return;
@@ -7413,7 +7427,7 @@ final class XmppBackend implements GatewayBackend {
                 members.add(address.asBareJid());
             }
         }
-        outbox.execute(() -> {
+        outbox.execute(room.getUuid(), () -> {
             if (room.getNextEncryption() == Message.ENCRYPTION_AXOLOTL && !allHaveOmemo(account, members)) {
                 reply.complete(null, roomError(ERROR_NO_OMEMO));
                 return;
@@ -7617,7 +7631,7 @@ final class XmppBackend implements GatewayBackend {
                 if (!source.exists()) {
                     continue;
                 }
-                File upload = new File(context.getCacheDir(), FORWARD_COPY + original.getUuid());
+                File upload = new File(context.getCacheDir(), FORWARD_COPY + java.util.UUID.randomUUID());
                 try {
                     copyFile(source, upload);
                 } catch (Exception e) {

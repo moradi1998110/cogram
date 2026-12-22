@@ -3,6 +3,7 @@ package eu.siacs.conversations.crypto.axolotl;
 import static eu.siacs.conversations.utils.Random.SECURE_RANDOM;
 
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.security.KeyChain;
 import android.util.Log;
 import android.util.Pair;
@@ -57,6 +58,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -94,9 +96,25 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
     private final Map<Jid, Set<Integer>> deviceIds;
     private final Map<String, XmppAxolotlMessage> messageCache;
     private final FetchStatusMap fetchStatusMap;
-    private final Map<Jid, Boolean> fetchDeviceListStatus = new HashMap<>();
+    private final Map<Jid, Boolean> fetchDeviceListStatus = new ConcurrentHashMap<>();
     private final Set<Jid> jidsWithoutDeviceList = ConcurrentHashMap.newKeySet();
     private static final long SESSION_POLL_MILLIS = 100;
+
+    /** How many members' device lists a room asks for at the same time. */
+    private static final int DEVICE_LIST_REQUESTS = 16;
+
+    /** How long a room's messages go without asking again for a member the server had no devices for. */
+    private static final long DEVICE_LIST_RETRY_MILLIS = 60_000;
+
+    /** How long, over all messages, a room waits for one member whose keys do not come. */
+    private static final long MEMBER_WAIT_MILLIS = 60_000;
+
+    /** When to ask again for the devices of those the server had none for, by elapsed time. */
+    private final Map<Jid, Long> deviceListRetryAt = new ConcurrentHashMap<>();
+
+    /** Since when rooms have been waiting for the keys of someone, by elapsed time. */
+    private final Map<Jid, Long> waitingSince = new ConcurrentHashMap<>();
+
     private final HashMap<Jid, List<OnDeviceIdsFetched>> fetchDeviceIdsMap = new HashMap<>();
     private final SerialSingleThreadExecutor executor;
     private final Set<SignalProtocolAddress> healingAttempts = new HashSet<>();
@@ -122,8 +140,8 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
         this.mXmppConnectionService = connectionService;
         this.account = account;
         this.axolotlStore = new SQLiteAxolotlStore(this.account, this.mXmppConnectionService);
-        this.deviceIds = new HashMap<>();
-        this.messageCache = new HashMap<>();
+        this.deviceIds = new ConcurrentHashMap<>();
+        this.messageCache = new ConcurrentHashMap<>();
         this.sessions = new SessionMap(mXmppConnectionService, axolotlStore, account);
         this.fetchStatusMap = new FetchStatusMap();
         this.executor = new SerialSingleThreadExecutor("Axolotl");
@@ -277,6 +295,7 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
     public void clearErrorsInFetchStatusMap(Jid jid) {
         fetchStatusMap.clearErrorFor(jid);
         fetchDeviceListStatus.remove(jid);
+        deviceListRetryAt.remove(jid);
     }
 
     public void regenerateKeys(boolean wipeOther) {
@@ -285,6 +304,8 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
         fetchStatusMap.clear();
         fetchDeviceIdsMap.clear();
         fetchDeviceListStatus.clear();
+        deviceListRetryAt.clear();
+        waitingSince.clear();
         publishBundlesIfNeeded(true, wipeOther);
     }
 
@@ -383,6 +404,11 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
         final Set<Integer> oldSet = this.deviceIds.get(jid);
         final boolean changed = oldSet == null || oldSet.hashCode() != hash;
         this.deviceIds.put(jid, deviceIds);
+        if (deviceIds.isEmpty()) {
+            askAgainLater(jid);
+        } else {
+            deviceListRetryAt.remove(jid);
+        }
         if (changed) {
             mXmppConnectionService.updateConversationUi(); // update the lock icon
             mXmppConnectionService.keyStatusUpdated(null);
@@ -1199,6 +1225,7 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
                                 fetchDeviceListStatus.remove(jid);
                             } else {
                                 fetchDeviceListStatus.put(jid, false);
+                                askAgainLater(jid);
                                 final var error = response.getError();
                                 if (error != null && error.getCondition() instanceof Condition.ItemNotFound) {
                                     jidsWithoutDeviceList.add(jid);
@@ -1536,6 +1563,7 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
                 Config.LOGTAG,
                 AxolotlService.getLogprefix(account) + "Creating axolotl sessions if needed...");
         boolean newSessions = false;
+        final List<SignalProtocolAddress> toFetch = new ArrayList<>();
         Set<SignalProtocolAddress> addresses = findDevicesWithoutSession(conversation);
         for (SignalProtocolAddress address : addresses) {
             Log.d(
@@ -1543,10 +1571,16 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
                     AxolotlService.getLogprefix(account)
                             + "Processing device: "
                             + address.toString());
-            FetchStatus status = fetchStatusMap.get(address);
+            final FetchStatus status;
+            // Two chats that share a member get ready at the same time; only one of them asks.
+            synchronized (this.fetchStatusMap) {
+                status = fetchStatusMap.get(address);
+                if (status == null || status == FetchStatus.TIMEOUT) {
+                    fetchStatusMap.put(address, FetchStatus.PENDING);
+                    toFetch.add(address);
+                }
+            }
             if (status == null || status == FetchStatus.TIMEOUT) {
-                fetchStatusMap.put(address, FetchStatus.PENDING);
-                this.buildSessionFromPEP(address);
                 newSessions = true;
             } else if (status == FetchStatus.PENDING) {
                 newSessions = true;
@@ -1557,6 +1591,9 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
                                 + "Already fetching bundle for "
                                 + address);
             }
+        }
+        for (final SignalProtocolAddress address : toFetch) {
+            this.buildSessionFromPEP(address);
         }
 
         return newSessions;
@@ -1657,20 +1694,119 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
             if (members.isEmpty()) {
                 return SessionReadiness.READY;
             }
-            for (final Jid member : members) {
-                if (hasEmptyDeviceList(member)) {
-                    fetchDevicesBlocking(member, deadline);
-                }
-            }
+            forgetFinishedWaits(members);
+            final boolean othersCanRead = hasTrustedSession(conversation);
+            fetchDevicesOfMembers(members, othersCanRead, deadline);
             createSessionsIfNeededActual(conversation);
-            while (hasPendingKeyFetches(members) && System.currentTimeMillis() < deadline) {
+            while (isWorthWaitingFor(members) && System.currentTimeMillis() < deadline) {
                 Thread.sleep(SESSION_POLL_MILLIS);
+            }
+            if (othersCanRead) {
+                askAgainInBackground(members);
             }
         } catch (final InterruptedException e) {
             Thread.currentThread().interrupt();
             return SessionReadiness.FAILED;
         }
         return hasTrustedSession(conversation) ? SessionReadiness.READY : SessionReadiness.FAILED;
+    }
+
+    /**
+     * Asks for the device lists of the members who have none here, several at a time, and waits for
+     * the answers. Someone the server had none for is left to askAgainInBackground, unless the room
+     * has nobody else to encrypt to.
+     */
+    private void fetchDevicesOfMembers(
+            final Collection<Jid> members, final boolean skipKnownWithout, final long deadline)
+            throws InterruptedException {
+        final Semaphore requests = new Semaphore(DEVICE_LIST_REQUESTS);
+        for (final Jid member : members) {
+            if (!hasEmptyDeviceList(member)
+                    || (skipKnownWithout && deviceListRetryAt.containsKey(member))) {
+                continue;
+            }
+            if (!requests.tryAcquire(remaining(deadline), TimeUnit.MILLISECONDS)) {
+                return;
+            }
+            fetchDeviceIds(member, (jid, ids) -> requests.release());
+        }
+        requests.tryAcquire(DEVICE_LIST_REQUESTS, remaining(deadline), TimeUnit.MILLISECONDS);
+    }
+
+    private static long remaining(final long deadline) {
+        return Math.max(0, deadline - System.currentTimeMillis());
+    }
+
+    /**
+     * Asks again for members the server had no devices for, a few with each message and nobody more
+     * than once a minute. No message waits for it: who has devices by then gets the next one.
+     */
+    private void askAgainInBackground(final Collection<Jid> members) {
+        final long now = SystemClock.elapsedRealtime();
+        int asked = 0;
+        for (final Jid member : members) {
+            final Long retryAt = deviceListRetryAt.get(member);
+            if (retryAt == null || now < retryAt || !hasEmptyDeviceList(member)) {
+                continue;
+            }
+            // Counted from the question too, so one that is not answered leaves room for others.
+            askAgainLater(member);
+            fetchDeviceIds(member);
+            if (++asked == DEVICE_LIST_REQUESTS) {
+                return;
+            }
+        }
+    }
+
+    private void askAgainLater(final Jid jid) {
+        deviceListRetryAt.put(jid, SystemClock.elapsedRealtime() + DEVICE_LIST_RETRY_MILLIS);
+    }
+
+    private void forgetFinishedWaits(final Collection<Jid> members) {
+        final Jid self = account.getJid().asBareJid();
+        if (!hasPendingKeyFetch(self)) {
+            waitingSince.remove(self);
+        }
+        for (final Jid member : members) {
+            if (!hasPendingKeyFetch(member)) {
+                waitingSince.remove(member);
+            }
+        }
+    }
+
+    /**
+     * Whether keys of a member, or of our own devices, are still coming. Someone whose keys have not
+     * come after a minute no longer holds back each message; they are used once they come.
+     */
+    private boolean isWorthWaitingFor(final Collection<Jid> members) {
+        final long now = SystemClock.elapsedRealtime();
+        boolean waiting = isWorthWaitingFor(account.getJid().asBareJid(), now);
+        for (final Jid member : members) {
+            waiting |= isWorthWaitingFor(member, now);
+        }
+        return waiting;
+    }
+
+    private boolean isWorthWaitingFor(final Jid jid, final long now) {
+        if (!hasPendingKeyFetch(jid)) {
+            waitingSince.remove(jid);
+            return false;
+        }
+        final Long since = waitingSince.putIfAbsent(jid, now);
+        return since == null || now - since < MEMBER_WAIT_MILLIS;
+    }
+
+    private boolean hasPendingKeyFetch(final Jid jid) {
+        if (fetchStatusMap.getAll(jid.asBareJid().toString()).containsValue(FetchStatus.PENDING)) {
+            return true;
+        }
+        if (deviceListRetryAt.containsKey(jid)) {
+            // Asked again in the background, see askAgainInBackground.
+            return false;
+        }
+        synchronized (this.fetchDeviceIdsMap) {
+            return this.fetchDeviceIdsMap.containsKey(jid);
+        }
     }
 
     private Set<Integer> fetchDevicesBlocking(final Jid jid, final long deadline)
@@ -1820,6 +1956,7 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
                 new Runnable() {
                     @Override
                     public void run() {
+                        final long started = SystemClock.elapsedRealtime();
                         XmppAxolotlMessage axolotlMessage = encrypt(message);
                         if (axolotlMessage == null) {
                             mXmppConnectionService.markMessage(message, Message.STATUS_SEND_FAILED);
@@ -1830,6 +1967,11 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
                                     AxolotlService.getLogprefix(account)
                                             + "Generated message, caching: "
                                             + message.getUuid());
+                            mXmppConnectionService.notifyMessageEncrypted(
+                                    message,
+                                    axolotlMessage.countKeys(),
+                                    axolotlMessage.countKeyBytes(),
+                                    SystemClock.elapsedRealtime() - started);
                             messageCache.put(message.getUuid(), axolotlMessage);
                             mXmppConnectionService.resendMessage(message, delay);
                         }
@@ -2339,7 +2481,8 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
                 if (devices == null) {
                     return new HashMap<>();
                 }
-                return devices;
+                // A copy, since it is gone through while other threads add devices.
+                return new HashMap<>(devices);
             }
         }
 
@@ -2351,7 +2494,9 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
         }
 
         public void clear() {
-            map.clear();
+            synchronized (MAP_LOCK) {
+                map.clear();
+            }
         }
     }
 
