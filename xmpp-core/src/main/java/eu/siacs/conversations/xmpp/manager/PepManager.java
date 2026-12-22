@@ -60,6 +60,11 @@ public class PepManager extends AbstractManager {
         return pubSubManager().getNodeConfiguration(pepService(), node);
     }
 
+    public ListenableFuture<Void> reconfigureNode(
+            final String node, final NodeConfiguration nodeConfiguration) {
+        return pubSubManager().reconfigureNode(pepService(), node, nodeConfiguration);
+    }
+
     public boolean isAvailable() {
         final var infoQuery = getManager(DiscoManager.class).get(pepService());
         if (infoQuery == null) {

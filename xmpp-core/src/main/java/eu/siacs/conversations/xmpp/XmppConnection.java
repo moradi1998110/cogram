@@ -1748,7 +1748,12 @@ public class XmppConnection implements Runnable {
         final Collection<ChannelBinding> channelBindings = ChannelBinding.of(cbExtension);
         final SaslMechanism.Factory factory = new SaslMechanism.Factory(account);
         final SaslMechanism saslMechanism =
-                factory.of(mechanisms, channelBindings, version, SSLSockets.version(this.socket));
+                factory.of(
+                        mechanisms,
+                        channelBindings,
+                        version,
+                        SSLSockets.version(this.socket),
+                        sslSocketOrNull(this.socket));
         this.validate(saslMechanism, mechanisms);
         final DowngradeProtection downgradeProtection;
         if (cbExtension != null) {
@@ -2512,11 +2517,16 @@ public class XmppConnection implements Runnable {
         final boolean secureConnection = sslVersion != SSLSockets.Version.NONE;
         final SaslMechanism quickStartMechanism;
         if (secureConnection) {
-            quickStartMechanism =
+            final var available =
                     SaslMechanism.ensureAvailable(
                             account.getQuickStartMechanism(),
                             sslVersion,
                             isRequireChannelBinding());
+            quickStartMechanism =
+                    available instanceof HashedToken hashedToken
+                                    && !hashedToken.canBind(sslSocketOrNull(this.socket))
+                            ? null
+                            : available;
         } else {
             quickStartMechanism = null;
         }

@@ -52,6 +52,11 @@ public final class CogramGateway {
     // A poll with what XMPP cannot carry, or in a chat where votes cannot be told apart.
     private static final String ERROR_POLL_UNAVAILABLE = "COGRAM_POLL_UNAVAILABLE";
 
+    /** The server keeps a copy of the profile photo that anyone may read, so it cannot be hidden. */
+    public static final String ERROR_PHOTO_PUBLIC = "COGRAM_PHOTO_PUBLIC";
+    /** The server did not take a privacy setting, which stays as it was. */
+    public static final String ERROR_PRIVACY_NOT_APPLIED = "COGRAM_PRIVACY_NOT_APPLIED";
+
     public interface Reply {
         void run(TLObject response, TLRPC.TL_error error);
     }
@@ -1096,9 +1101,9 @@ public final class CogramGateway {
     }
 
     private static final String PRIVACY_PREFIX = "privacy_";
-    private static final int PRIVACY_EVERYBODY = 0;
-    private static final int PRIVACY_CONTACTS = 1;
-    private static final int PRIVACY_NOBODY = 2;
+    static final int PRIVACY_EVERYBODY = 0;
+    static final int PRIVACY_CONTACTS = 1;
+    static final int PRIVACY_NOBODY = 2;
 
     /** Being added to groups and being rung reach us from strangers, so both start at contacts only. */
     private static int privacyMode(TLRPC.InputPrivacyKey key) {
@@ -1109,22 +1114,48 @@ public final class CogramGateway {
     /** Telegram's privacy screens decide what the engine accepts. */
     private static void applyPrivacy() {
         AppSettings settings = new AppSettings(ApplicationLoader.applicationContext);
-        settings.setAcceptInvitesFromStrangers(privacyMode(new TLRPC.TL_inputPrivacyKeyChatInvite()) == PRIVACY_EVERYBODY);
-        settings.setUseRelays(privacyMode(new TLRPC.TL_inputPrivacyKeyPhoneP2P()) == PRIVACY_NOBODY);
+        int invites = privacyMode(new TLRPC.TL_inputPrivacyKeyChatInvite());
+        settings.setAcceptInvitesFromStrangers(invites == PRIVACY_EVERYBODY);
+        settings.setRefuseInvites(invites == PRIVACY_NOBODY);
+        int direct = privacyMode(new TLRPC.TL_inputPrivacyKeyPhoneP2P());
+        settings.setUseRelays(direct == PRIVACY_NOBODY);
+        settings.setUseRelaysWithStrangers(direct != PRIVACY_EVERYBODY);
         int calls = privacyMode(new TLRPC.TL_inputPrivacyKeyPhoneCall());
         ExternalCallUi.setCallPolicy(calls == PRIVACY_EVERYBODY ? ExternalCallUi.CALLS_EVERYONE
                 : calls == PRIVACY_CONTACTS ? ExternalCallUi.CALLS_CONTACTS : ExternalCallUi.CALLS_NOBODY);
     }
 
+    /** The settings something enforces; the screens show no others (see PrivacySettingsActivity). */
+    private static boolean isEnforced(TLRPC.InputPrivacyKey key) {
+        return key instanceof TLRPC.TL_inputPrivacyKeyChatInvite || key instanceof TLRPC.TL_inputPrivacyKeyPhoneP2P
+                || key instanceof TLRPC.TL_inputPrivacyKeyPhoneCall || key instanceof TLRPC.TL_inputPrivacyKeyProfilePhoto;
+    }
+
+    static int photoPrivacy() {
+        return privacyMode(new TLRPC.TL_inputPrivacyKeyProfilePhoto());
+    }
+
+    static void keepPhotoPrivacy(int mode) {
+        keepPrivacy(new TLRPC.TL_inputPrivacyKeyProfilePhoto(), mode);
+    }
+
+    private static void keepPrivacy(TLRPC.InputPrivacyKey key, int mode) {
+        preferences().edit().putInt(PRIVACY_PREFIX + key.getClass().getSimpleName(), mode).apply();
+    }
+
     private static TL_account.privacyRules privacyRules(TLRPC.InputPrivacyKey key) {
-        int mode = privacyMode(key);
+        // What nothing enforces is said to be open, whatever was once chosen.
+        int mode = isEnforced(key) ? privacyMode(key) : PRIVACY_EVERYBODY;
         TL_account.privacyRules rules = new TL_account.privacyRules();
         rules.rules.add(mode == PRIVACY_EVERYBODY ? new TLRPC.TL_privacyValueAllowAll()
                 : mode == PRIVACY_CONTACTS ? new TLRPC.TL_privacyValueAllowContacts() : new TLRPC.TL_privacyValueDisallowAll());
         return rules;
     }
 
-    private static TL_account.privacyRules setPrivacy(TL_account.setPrivacy request) {
+    private TLObject setPrivacy(TL_account.setPrivacy request) {
+        if (!isEnforced(request.key)) {
+            return privacyRules(request.key);
+        }
         int mode = PRIVACY_NOBODY;
         for (TLRPC.InputPrivacyRule rule : request.rules) {
             if (rule instanceof TLRPC.TL_inputPrivacyValueAllowAll) {
@@ -1133,7 +1164,14 @@ public final class CogramGateway {
                 mode = PRIVACY_CONTACTS;
             }
         }
-        preferences().edit().putInt(PRIVACY_PREFIX + request.key.getClass().getSimpleName(), mode).apply();
+        if (request.key instanceof TLRPC.TL_inputPrivacyKeyProfilePhoto) {
+            int chosen = mode;
+            return backend.setPhotoPrivacy(chosen, () -> {
+                keepPhotoPrivacy(chosen);
+                return privacyRules(request.key);
+            });
+        }
+        keepPrivacy(request.key, mode);
         applyPrivacy();
         return privacyRules(request.key);
     }

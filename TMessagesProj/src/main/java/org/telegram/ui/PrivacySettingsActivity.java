@@ -733,23 +733,19 @@ public class PrivacySettingsActivity extends BaseFragment implements Notificatio
         sessionsDetailRow = rowCount++;
 
         privacySectionRow = rowCount++;
-        phoneNumberRow = rowCount++;
-        lastSeenRow = rowCount++;
+        // Phogram: only what is really enforced is offered (see CogramGateway.isEnforced).
+        phoneNumberRow = -1;
+        lastSeenRow = -1;
         profilePhotoRow = rowCount++;
-        forwardsRow = rowCount++;
+        forwardsRow = -1;
         callsRow = rowCount++;
         groupsDetailRow = -1;
-        if (!getMessagesController().premiumFeaturesBlocked() || getUserConfig().isPremium()) {
-            voicesRow = rowCount++;
-            noncontactsRow = rowCount++;
-        } else {
-            voicesRow = -1;
-            noncontactsRow = -1;
-        }
-        birthdayRow = rowCount++;
-        giftsRow = rowCount++;
-        bioRow = rowCount++;
-        musicRow = rowCount++;
+        voicesRow = -1;
+        noncontactsRow = -1;
+        birthdayRow = -1;
+        giftsRow = -1;
+        bioRow = -1;
+        musicRow = -1;
         groupsRow = rowCount++;
         privacyShadowRow = rowCount++;
 

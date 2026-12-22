@@ -2432,8 +2432,11 @@ public class JingleRtpConnection extends AbstractJingleConnection
                 .ensureConnectionIsRegistered(this);
         this.webRTCWrapper.setup(this.xmppConnectionService);
         final var appSettings = new AppSettings(xmppConnectionService.getApplicationContext());
-        this.webRTCWrapper.initializePeerConnection(
-                media, iceServers, trickle, appSettings.isUseRelays());
+        final boolean useRelays =
+                appSettings.isUseRelays()
+                        || (appSettings.isUseRelaysWithStrangers()
+                                && !id.getContact().showInContactList());
+        this.webRTCWrapper.initializePeerConnection(media, iceServers, trickle, useRelays);
         // this.webRTCWrapper.setMicrophoneEnabledOrThrow(callIntegration.isMicrophoneEnabled());
         this.webRTCWrapper.setMicrophoneEnabledOrThrow(true);
     }

@@ -318,7 +318,7 @@ public class PubSubManager extends AbstractManager {
                 MoreExecutors.directExecutor());
     }
 
-    private ListenableFuture<Void> reconfigureNode(
+    public ListenableFuture<Void> reconfigureNode(
             final Jid address, final String node, final NodeConfiguration nodeConfiguration) {
         return Futures.transformAsync(
                 getNodeConfiguration(address, node),
