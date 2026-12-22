@@ -918,6 +918,11 @@ public final class CogramGateway {
         return instance instanceof XmppCallInstance ? ((XmppCallInstance) instance).encryptionKey() : null;
     }
 
+    /** Whether the chat's encryption vouches for the call's keys. */
+    public static boolean isCallVerified(NativeInstance instance) {
+        return instance instanceof XmppCallInstance && ((XmppCallInstance) instance).isVerified();
+    }
+
     private long userId(TLRPC.InputUser inputUser) {
         if (inputUser instanceof TLRPC.TL_inputUser) {
             return inputUser.user_id;

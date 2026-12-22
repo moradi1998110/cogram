@@ -1177,6 +1177,7 @@ public class JingleRtpConnection extends AbstractJingleConnection
                                 id.account.getJid().asBareJid()
                                         + ": received verifiable DTLS fingerprint via "
                                         + omemoVerification);
+                        requireNotDistrusted(omemoVerifiedPayload.getFingerprint());
                         return omemoVerifiedPayload.getPayload();
                     },
                     MoreExecutors.directExecutor());
@@ -1188,12 +1189,21 @@ public class JingleRtpConnection extends AbstractJingleConnection
         }
     }
 
+    /** Phogram: a DTLS fingerprint vouched for by a device that is not trusted is not verified. */
+    private void requireNotDistrusted(final String fingerprint) {
+        if (isOmemoEnabled() && id.account.getAxolotlService().isDistrusted(fingerprint)) {
+            throw new SecurityException("The other device is not trusted");
+        }
+    }
+
     private void receiveSessionInitiate(final Iq jinglePacket, final Jingle jingle) {
         if (isInitiator()) {
             receiveOutOfOrderAction(jinglePacket, Jingle.Action.SESSION_INITIATE);
             return;
         }
-        final ListenableFuture<RtpContentMap> future = receiveRtpContentMap(jingle, false);
+        // Phogram: where messages are encrypted, a call must be verified too
+        final ListenableFuture<RtpContentMap> future =
+                receiveRtpContentMap(jingle, isOmemoEnabled());
         Futures.addCallback(
                 future,
                 new FutureCallback<>() {
@@ -1278,7 +1288,8 @@ public class JingleRtpConnection extends AbstractJingleConnection
             return;
         }
         final ListenableFuture<RtpContentMap> future =
-                receiveRtpContentMap(jingle, this.omemoVerification.hasFingerprint());
+                receiveRtpContentMap(
+                        jingle, this.omemoVerification.hasFingerprint() || isOmemoEnabled());
         Futures.addCallback(
                 future,
                 new FutureCallback<>() {
@@ -2027,10 +2038,11 @@ public class JingleRtpConnection extends AbstractJingleConnection
                             verifiedPayload -> {
                                 omemoVerification.setSessionFingerprint(
                                         verifiedPayload.getFingerprint());
+                                requireNotDistrusted(verifiedPayload.getFingerprint());
                                 return verifiedPayload.getPayload();
                             },
                             MoreExecutors.directExecutor());
-            if (Config.REQUIRE_RTP_VERIFICATION) {
+            if (Config.REQUIRE_RTP_VERIFICATION || isOmemoEnabled()) {
                 return future;
             }
             return Futures.catching(
@@ -2046,6 +2058,9 @@ public class JingleRtpConnection extends AbstractJingleConnection
                         return rtpContentMap;
                     },
                     MoreExecutors.directExecutor());
+        } else if (isOmemoEnabled()) {
+            return Futures.immediateFailedFuture(
+                    new SecurityException("The other device did not offer DTLS verification"));
         } else {
             return Futures.immediateFuture(rtpContentMap);
         }
@@ -2253,6 +2268,11 @@ public class JingleRtpConnection extends AbstractJingleConnection
             return Preconditions.checkNotNull(
                     this.proposedMedia, "RTP connection has not been initialized properly");
         }
+    }
+
+    /** Phogram: whether OMEMO vouches for the DTLS fingerprints of this call. */
+    public boolean isOmemoVerified() {
+        return this.omemoVerification.hasFingerprint();
     }
 
     public boolean isVerified() {

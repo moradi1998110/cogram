@@ -11937,6 +11937,9 @@
     <string name="PhogramAssistantFailed">The assistant couldn\'t answer this time. Try again in a moment.</string>
     <string name="PhogramNoEncryptionTitle">Not encrypted</string>
     <string name="PhogramFromUnverified">Unverified device</string>
+    <string name="PhogramCallNotVerified">The call was refused because its encryption could not be verified. Encryption must be on in this chat for both of you, with the latest Phogram.</string>
+    <string name="PhogramCallUnverified">This call is not verified</string>
+    <string name="PhogramCallUnverifiedHint">Encryption is off in this chat, so these emoji alone do not prove that nobody listens in. Turn encryption on for a verified call.</string>
     <string name="PhogramAppReport">App report</string>
     <string name="PhogramAppReportHint">What the app recorded about faults, its connection and the lock, to send to support. A crash may quote what was open, so look through it before you send it.</string>
     <string name="PhogramPasscodeNotCounted">The phone could not save this try, so the passcode was not checked. Free some storage and try again.</string>
