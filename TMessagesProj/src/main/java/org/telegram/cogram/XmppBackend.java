@@ -8112,6 +8112,7 @@ final class XmppBackend implements GatewayBackend {
     @Override
     public synchronized void signOut() {
         signedOut = true;
+        outbox.stop();
         listener = null;
         if (service != null && calls != null) {
             service.removeRtpConnectionUpdateListener(calls);

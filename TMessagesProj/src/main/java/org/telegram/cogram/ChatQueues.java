@@ -22,6 +22,7 @@ final class ChatQueues {
 
     private final Executor threads;
     private final Map<String, Executor> queues = new ConcurrentHashMap<>();
+    private volatile boolean stopped;
 
     ChatQueues() {
         ThreadPoolExecutor pool = new ThreadPoolExecutor(THREADS, THREADS, IDLE_SECONDS, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
@@ -29,13 +30,24 @@ final class ChatQueues {
         threads = pool;
     }
 
+    /** For good, once the account signed out: what waits its turn is dropped, and what runs no longer finds the engine. */
+    void stop() {
+        stopped = true;
+    }
+
     void execute(String chat, Runnable work) {
         queues.computeIfAbsent(chat, key -> MoreExecutors.newSequentialExecutor(threads)).execute(() -> {
+            if (stopped) {
+                return;
+            }
             try {
                 work.run();
             } catch (RuntimeException e) {
-                // As on the single thread this replaces, it is not hidden: it reaches the crash report.
                 FileLog.e(e);
+                if (stopped) {
+                    return;
+                }
+                // As on the single thread this replaces, it is not hidden: it reaches the crash report.
                 Thread thread = Thread.currentThread();
                 Thread.UncaughtExceptionHandler handler = thread.getUncaughtExceptionHandler();
                 if (handler != null) {
