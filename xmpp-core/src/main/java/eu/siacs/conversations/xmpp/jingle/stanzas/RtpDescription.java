@@ -427,6 +427,9 @@ public class RtpDescription extends GenericDescription {
             if (Strings.isNullOrEmpty(name)) {
                 return String.format("%s %s", id, value);
             } else {
+                SessionDescription.checkNoWhitespace(
+                        name,
+                        String.format("parameter names for %s must not contain whitespaces", id));
                 return String.format("%s %s=%s", id, name, value);
             }
         }
