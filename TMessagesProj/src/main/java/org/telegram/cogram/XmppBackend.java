@@ -340,6 +340,8 @@ final class XmppBackend implements GatewayBackend {
     });
     private UpdatesListener listener;
     private XmppConnectionService service;
+    /** For good: signing in again makes a new backend, while work of this one may still come to its turn. */
+    private volatile boolean signedOut;
     private int pts;
 
     private final ServiceConnection connection = new ServiceConnection() {
@@ -428,6 +430,9 @@ final class XmppBackend implements GatewayBackend {
     private volatile boolean locking;
 
     private void onServiceReady(XmppConnectionService connected) {
+        if (signedOut) {
+            return;
+        }
         // Before the engine connects, so no caption that comes while it catches up is missed.
         eu.siacs.conversations.utils.MessageAttachments.setListener((message, target) -> {
             if (isMedia(message)) {
@@ -462,6 +467,9 @@ final class XmppBackend implements GatewayBackend {
         }
         ArrayList<Runnable> ready;
         synchronized (this) {
+            if (signedOut) {
+                return;
+            }
             service = connected;
             ready = new ArrayList<>();
             // Requests read messages' text, which waits for the passcode while the content key is shut.
@@ -738,6 +746,9 @@ final class XmppBackend implements GatewayBackend {
     }
 
     private void scheduleSync() {
+        if (signedOut) {
+            return;
+        }
         // What arrived must reach Telegram's notification before the phone sleeps again. Telegram posts it on its
         // own queues after sync() returns, so the lock runs out by itself rather than being released here.
         if (syncWakeLock != null) {
@@ -991,6 +1002,10 @@ final class XmppBackend implements GatewayBackend {
         long locked;
         int ptsBefore;
         synchronized (this) {
+            if (service == null) {
+                // Signed out since this was scheduled; its ids are erased and must not be made again.
+                return;
+            }
             locked = System.currentTimeMillis();
             ptsBefore = pts;
             target = listener;
@@ -2623,6 +2638,9 @@ final class XmppBackend implements GatewayBackend {
 
     /** The one account Phogram carries: the first one that is turned on, see disableExtraAccounts. */
     private Account account() {
+        if (service == null) {
+            return null;
+        }
         List<Account> accounts = service.getAccounts();
         for (Account account : accounts) {
             if (account.isEnabled()) {
@@ -2734,6 +2752,9 @@ final class XmppBackend implements GatewayBackend {
 
     private List<Conversation> chats() {
         ArrayList<Conversation> all = new ArrayList<>();
+        if (service == null) {
+            return all;
+        }
         service.populateWithOrderedConversations(all);
         // Only the one account's chats; another account's would mix in as if they were its own.
         Account account = account();
@@ -8056,6 +8077,7 @@ final class XmppBackend implements GatewayBackend {
 
     @Override
     public synchronized void signOut() {
+        signedOut = true;
         listener = null;
         if (service != null && calls != null) {
             service.removeRtpConnectionUpdateListener(calls);
@@ -8065,6 +8087,14 @@ final class XmppBackend implements GatewayBackend {
             for (Account account : new ArrayList<>(service.getAccounts())) {
                 service.deleteAccount(account);
             }
+            // The engine lives on, and would go on calling this backend beside the one of the next sign-in.
+            service.removeOnConversationListChangedListener(conversationListener);
+            service.removeOnRosterUpdateListener(rosterListener);
+            service.setOnMessageChangeListener(null);
+            DisplayedManager.roomReadListener = null;
+            eu.siacs.conversations.xmpp.manager.ChatStateManager.incomingListener = null;
+            PubSubManager.appEvents = null;
+            eu.siacs.conversations.utils.MessageAttachments.setListener(null);
             context.unbindService(connection);
             service = null;
         }

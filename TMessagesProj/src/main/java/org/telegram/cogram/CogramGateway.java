@@ -463,6 +463,11 @@ public final class CogramGateway {
             final long ready = System.currentTimeMillis();
             target.accept(() -> {
             final long started = System.currentTimeMillis();
+            if (backend != current) {
+                // Signed out while the request waited its turn.
+                replyUnsupported(request, reply);
+                return;
+            }
             TLObject response;
             try {
                 response = handle(request);
@@ -472,6 +477,14 @@ public final class CogramGateway {
                 error.code = 400;
                 error.text = e.getMessage();
                 reply.run(null, error);
+                return;
+            } catch (RuntimeException e) {
+                if (backend == current) {
+                    throw e;
+                }
+                // Signed out on another queue in the middle of it.
+                FileLog.e(e);
+                replyUnsupported(request, reply);
                 return;
             }
             logTiming(request, received, ready, started, response instanceof DeferredReply ? "deferred" : response != null ? "done" : "unsupported");
