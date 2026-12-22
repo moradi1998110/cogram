@@ -16,7 +16,7 @@ final class SendTimings {
     private static final long SLOW_MS = 5_000;
     private static final int MAX_WAITING = 64;
 
-    private static final class Entry {
+    private static final class Timing {
         final int members;
         final long queued;
         long turn;
@@ -26,65 +26,65 @@ final class SendTimings {
         int keyBytes;
         long encryptMs;
 
-        Entry(int members, long queued) {
+        Timing(int members, long queued) {
             this.members = members;
             this.queued = queued;
         }
     }
 
-    private final Map<String, Entry> entries = new LinkedHashMap<String, Entry>() {
+    private final Map<String, Timing> timings = new LinkedHashMap<String, Timing>() {
         @Override
-        protected boolean removeEldestEntry(Map.Entry<String, Entry> eldest) {
+        protected boolean removeEldestEntry(Map.Entry<String, Timing> eldest) {
             return size() > MAX_WAITING;
         }
     };
 
     synchronized void queued(String uuid, int members) {
-        entries.put(uuid, new Entry(members, SystemClock.elapsedRealtime()));
+        timings.put(uuid, new Timing(members, SystemClock.elapsedRealtime()));
     }
 
     synchronized void turn(String uuid) {
-        Entry entry = entries.get(uuid);
-        if (entry != null) {
-            entry.turn = SystemClock.elapsedRealtime();
+        Timing timing = timings.get(uuid);
+        if (timing != null) {
+            timing.turn = SystemClock.elapsedRealtime();
         }
     }
 
     synchronized void ready(String uuid) {
-        Entry entry = entries.get(uuid);
-        if (entry != null) {
-            entry.ready = SystemClock.elapsedRealtime();
+        Timing timing = timings.get(uuid);
+        if (timing != null) {
+            timing.ready = SystemClock.elapsedRealtime();
         }
     }
 
     synchronized void encrypted(String uuid, int keys, int keyBytes, long millis) {
-        Entry entry = entries.get(uuid);
-        if (entry != null) {
-            entry.encrypted = SystemClock.elapsedRealtime();
-            entry.keys = keys;
-            entry.keyBytes = keyBytes;
-            entry.encryptMs = millis;
+        Timing timing = timings.get(uuid);
+        if (timing != null) {
+            timing.encrypted = SystemClock.elapsedRealtime();
+            timing.keys = keys;
+            timing.keyBytes = keyBytes;
+            timing.encryptMs = millis;
         }
     }
 
     /** The room sent the message back, or it failed. */
     void finished(String uuid, boolean delivered) {
-        Entry entry;
+        Timing timing;
         synchronized (this) {
-            entry = entries.remove(uuid);
+            timing = timings.remove(uuid);
         }
-        if (entry == null) {
+        if (timing == null) {
             return;
         }
         long now = SystemClock.elapsedRealtime();
-        if (entry.members < LARGE_ROOM && now - entry.queued < SLOW_MS) {
+        if (timing.members < LARGE_ROOM && now - timing.queued < SLOW_MS) {
             return;
         }
-        LockLog.event("room message " + (delivered ? "sent" : "failed") + " in " + (now - entry.queued) + " ms: members "
-                + entry.members + ", waited its turn " + between(entry.queued, entry.turn)
-                + ", keys ready after " + between(entry.turn, entry.ready)
-                + ", encrypted for " + entry.keys + " devices in " + entry.encryptMs + " ms, keys of " + entry.keyBytes
-                + " bytes, server answered after " + between(entry.encrypted, now));
+        LockLog.event("room message " + (delivered ? "sent" : "failed") + " in " + (now - timing.queued) + " ms: members "
+                + timing.members + ", waited its turn " + between(timing.queued, timing.turn)
+                + ", keys ready after " + between(timing.turn, timing.ready)
+                + ", encrypted for " + timing.keys + " devices in " + timing.encryptMs + " ms, keys of " + timing.keyBytes
+                + " bytes, server answered after " + between(timing.encrypted, now));
     }
 
     private static String between(long from, long to) {
