@@ -7141,6 +7141,7 @@ final class XmppBackend implements GatewayBackend {
         if (room == null) {
             return null;
         }
+        prepareKeys(room);
         MucOptions options = room.getMucOptions();
         List<MucOptions.User> members = roomMembers(room);
         int admins = 0;
@@ -7737,6 +7738,19 @@ final class XmppBackend implements GatewayBackend {
     @Override
     public void setTyping(long userId, TLRPC.SendMessageAction action) {
         chatStates.send(userId, action);
+    }
+
+    @Override
+    public synchronized void writingInRoom(long channelId) {
+        Conversation room = room(channelId);
+        if (room != null) {
+            prepareKeys(room);
+        }
+    }
+
+    /** Gets the members' keys before the user sends, so the first message to a large room does not wait for them. */
+    private static void prepareKeys(Conversation room) {
+        room.getAccount().getAxolotlService().prepareInBackground(room);
     }
 
     @Override

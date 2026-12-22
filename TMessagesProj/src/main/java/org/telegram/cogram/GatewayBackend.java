@@ -55,6 +55,10 @@ public interface GatewayBackend {
     default void setTyping(long userId, TLRPC.SendMessageAction action) {
     }
 
+    /** The user began to write in a room; the others are not told, but its keys can be got ready. */
+    default void writingInRoom(long channelId) {
+    }
+
     int pts();
 
     /**

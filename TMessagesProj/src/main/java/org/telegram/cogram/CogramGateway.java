@@ -727,6 +727,8 @@ public final class CogramGateway {
             TLRPC.TL_messages_setTyping typing = (TLRPC.TL_messages_setTyping) request;
             if (typing.peer instanceof TLRPC.TL_inputPeerUser) {
                 backend.setTyping(typing.peer.user_id, typing.action);
+            } else if (typing.peer instanceof TLRPC.TL_inputPeerChannel) {
+                backend.writingInRoom(typing.peer.channel_id);
             }
             return new TLRPC.TL_boolTrue();
         } else if (request instanceof TLRPC.TL_auth_logOut) {
