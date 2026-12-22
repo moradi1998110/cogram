@@ -1086,6 +1086,9 @@ final class XmppBackend implements GatewayBackend {
             }
             iterator.remove();
             sendTimings.finished(send.message.getUuid(), delivered);
+            if (delivered && isRoom(send.message)) {
+                prepareKeys((Conversation) send.message.getConversation(), true);
+            }
             ids.forgetSend(send.randomId);
             Message caption = captionsAfter.remove(send.randomId);
             if (caption != null && BuildVars.LOGS_ENABLED) {
@@ -7414,7 +7417,7 @@ final class XmppBackend implements GatewayBackend {
         if (room == null) {
             return null;
         }
-        prepareKeys(room);
+        prepareKeys(room, true);
         MucOptions options = room.getMucOptions();
         List<MucOptions.User> members = roomMembers(room);
         int admins = 0;
@@ -8017,13 +8020,16 @@ final class XmppBackend implements GatewayBackend {
     public synchronized void writingInRoom(long channelId) {
         Conversation room = room(channelId);
         if (room != null) {
-            prepareKeys(room);
+            prepareKeys(room, false);
         }
     }
 
-    /** Gets the members' keys before the user sends, so the first message to a large room does not wait for them. */
-    private static void prepareKeys(Conversation room) {
-        room.getAccount().getAxolotlService().prepareInBackground(room);
+    /**
+     * Gets the members' keys before the user sends, so the first message to a large room does not wait for them.
+     * With refresh, also looks for devices members added, which stops while a message is being sent.
+     */
+    private void prepareKeys(Conversation room, boolean refresh) {
+        room.getAccount().getAxolotlService().prepareInBackground(room, () -> refresh && !sendTimings.isSending());
     }
 
     @Override

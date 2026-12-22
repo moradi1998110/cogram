@@ -15,6 +15,7 @@ final class SendTimings {
     private static final int LARGE_ROOM = 50;
     private static final long SLOW_MS = 5_000;
     private static final int MAX_WAITING = 64;
+    private static final long SENDING_MS = 60_000;
 
     private static final class Timing {
         final int members;
@@ -65,6 +66,17 @@ final class SendTimings {
             timing.keyBytes = keyBytes;
             timing.encryptMs = millis;
         }
+    }
+
+    /** Whether a message is on its way to a room. One that takes longer than this, as when offline, does not count. */
+    synchronized boolean isSending() {
+        long now = SystemClock.elapsedRealtime();
+        for (Timing timing : timings.values()) {
+            if (now - timing.queued < SENDING_MS) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The room sent the message back, or it failed. */

@@ -65,6 +65,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.whispersystems.libsignal.IdentityKey;
 import org.whispersystems.libsignal.IdentityKeyPair;
@@ -1725,9 +1726,7 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
                 }
                 Thread.sleep(SESSION_POLL_MILLIS);
             }
-            final SessionReadiness readiness = buildRoomSessions(conversation, deadline);
-            prepareInBackground(conversation);
-            return readiness;
+            return buildRoomSessions(conversation, deadline);
         } catch (final InterruptedException e) {
             Thread.currentThread().interrupt();
             return SessionReadiness.FAILED;
@@ -1761,9 +1760,12 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
 
     /**
      * Gets a room's keys ready before a message needs them, and looks for devices that members who
-     * are no contacts added or removed. Returns at once, and asks for little when all is fresh.
+     * are no contacts added or removed. Returns at once, and asks for little when all is fresh. It
+     * looks for those devices only while mayRefresh says so, since it takes a request for each member
+     * and a server that limits how fast we send would hold a message back behind them.
      */
-    public void prepareInBackground(final Conversation conversation) {
+    public void prepareInBackground(
+            final Conversation conversation, final BooleanSupplier mayRefresh) {
         if (conversation.getMode() != Conversation.MODE_MULTI
                 || conversation.getNextEncryption() != Message.ENCRYPTION_AXOLOTL
                 || !preparing.add(conversation.getUuid())) {
@@ -1782,7 +1784,7 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
                         final var members = getCryptoTargets(conversation);
                         fetchDevicesOfMembers(members, true, deadline);
                         createSessionsIfNeededActual(conversation);
-                        if (refreshDevices(members, deadline)) {
+                        if (refreshDevices(members, mayRefresh, deadline)) {
                             createSessionsIfNeededActual(conversation);
                         }
                     } catch (final InterruptedException e) {
@@ -1841,7 +1843,8 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
      * Asks again for members the server had no devices for a minute ago, and for those whose changes
      * we are not told of. No message waits for it: a device found here gets the next one.
      */
-    private boolean refreshDevices(final Collection<Jid> members, final long deadline)
+    private boolean refreshDevices(
+            final Collection<Jid> members, final BooleanSupplier mayRefresh, final long deadline)
             throws InterruptedException {
         final Semaphore requests = new Semaphore(BACKGROUND_REQUESTS);
         boolean asked = false;
@@ -1849,7 +1852,9 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
             if (!isDeviceListStale(member)) {
                 continue;
             }
-            if (!requests.tryAcquire(remaining(deadline), TimeUnit.MILLISECONDS)) {
+            if (!requests.tryAcquire(remaining(deadline), TimeUnit.MILLISECONDS)
+                    || !mayRefresh.getAsBoolean()) {
+                // The rest stay stale, so the next time goes on with them.
                 return asked;
             }
             asked = true;
