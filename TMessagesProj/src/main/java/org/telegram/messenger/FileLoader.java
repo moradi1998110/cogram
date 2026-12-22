@@ -685,6 +685,12 @@ public class FileLoader extends BaseController {
     }
 
 
+    /** Phogram: cancels every load, also those waiting, and calls back on another thread once they were told to stop. */
+    public void cancelAllLoads(Runnable told) {
+        cancelLoadFiles(new ArrayList<>(loadOperationPathsUI.keySet()));
+        fileLoaderQueue.postRunnable(() -> Utilities.stageQueue.postRunnable(told));
+    }
+
     public void cancelLoadAllFiles() {
         for (String fileName : loadOperationPathsUI.keySet()) {
             LoadOperationUIObject uiObject = loadOperationPathsUI.get(fileName);

@@ -724,7 +724,8 @@ public class AvatarManager extends AbstractManager {
                 AVATAR_COMPRESSION_EXECUTOR);
     }
 
-    private ListenableFuture<Void> publish(final List<Info> avatars, final boolean open) {
+    private ListenableFuture<Void> publish(
+            final List<Info> avatars, final NodeConfiguration configuration) {
         final Info mainAvatarInfo;
         final byte[] mainAvatar;
         try {
@@ -735,8 +736,6 @@ public class AvatarManager extends AbstractManager {
         } catch (final IOException | NoSuchElementException e) {
             return Futures.immediateFailedFuture(e);
         }
-        final NodeConfiguration configuration =
-                open ? NodeConfiguration.OPEN : NodeConfiguration.PRESENCE;
         final var avatarData = new Data();
         avatarData.setContent(mainAvatar);
         final var future =
@@ -801,10 +800,27 @@ public class AvatarManager extends AbstractManager {
     }
 
     public ListenableFuture<Void> uploadAndPublish(final Uri image, final boolean open) {
+        return uploadAndPublish(
+                image, open ? NodeConfiguration.OPEN : NodeConfiguration.PRESENCE);
+    }
+
+    /** Changes who may read the avatar that is already published. */
+    public ListenableFuture<Void> reconfigure(final NodeConfiguration configuration) {
+        final var pepManager = getManager(PepManager.class);
+        return Futures.transform(
+                Futures.allAsList(
+                        pepManager.reconfigureNode(Namespace.AVATAR_DATA, configuration),
+                        pepManager.reconfigureNode(Namespace.AVATAR_METADATA, configuration)),
+                vs -> null,
+                MoreExecutors.directExecutor());
+    }
+
+    public ListenableFuture<Void> uploadAndPublish(
+            final Uri image, final NodeConfiguration configuration) {
         final var infoFuture = uploadAvatar(image);
         return Futures.transformAsync(
                 infoFuture,
-                avatars -> publish(ordered(avatars), open),
+                avatars -> publish(ordered(avatars), configuration),
                 MoreExecutors.directExecutor());
     }
 

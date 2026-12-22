@@ -3698,6 +3698,11 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 		forceRating = true;
 	}
 
+	/** Phogram: whether the chat's encryption vouches for the call's keys. */
+	public boolean isCallVerified() {
+		return CogramGateway.isCallVerified(tgVoip[CAPTURE_DEVICE_CAMERA]);
+	}
+
 	private String[] getEmoji() {
 		ByteArrayOutputStream os = new ByteArrayOutputStream();
 		try {

@@ -144,9 +144,12 @@ public abstract class SaslMechanism {
                 final Collection<String> mechanisms,
                 final Collection<ChannelBinding> bindings,
                 final Version version,
-                final SSLSockets.Version sslVersion) {
+                final SSLSockets.Version sslVersion,
+                final SSLSocket sslSocket) {
             final HashedToken fastMechanism = account.getFastMechanism();
-            if (version == Version.SASL_2 && fastMechanism != null) {
+            if (version == Version.SASL_2
+                    && fastMechanism != null
+                    && fastMechanism.canBind(sslSocket)) {
                 return fastMechanism;
             }
             final ChannelBinding channelBinding = ChannelBinding.best(bindings, sslVersion);

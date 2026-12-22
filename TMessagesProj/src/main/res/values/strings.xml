@@ -11936,6 +11936,15 @@
     <string name="PhogramAssistantSampleReply">This is a sample reply, written out the way the assistant\'s answers will appear. The assistant will be connected to the AI service in the next step.\n\nYou wrote: %1$s</string>
     <string name="PhogramAssistantFailed">The assistant couldn\'t answer this time. Try again in a moment.</string>
     <string name="PhogramNoEncryptionTitle">Not encrypted</string>
+    <string name="PhogramFromUnverified">Unverified device</string>
+    <string name="PhogramCallNotVerified">The call was refused because its encryption could not be verified. Encryption must be on in this chat for both of you, with the latest Phogram.</string>
+    <string name="PhogramCallUnverified">This call is not verified</string>
+    <string name="PhogramCallUnverifiedHint">Encryption is off in this chat, so these emoji alone do not prove that nobody listens in. Turn encryption on for a verified call.</string>
+    <string name="PhogramAppReport">App report</string>
+    <string name="PhogramAppReportHint">What the app recorded about faults, its connection and the lock, to send to support. A crash may quote what was open, so look through it before you send it.</string>
+    <string name="PhogramPhotoPublic">Your server keeps a copy of your profile photo that anyone can see, so the photo can\'t be hidden. To hide it, remove the photo or ask the server\'s administrator.</string>
+    <string name="PhogramPrivacyNotApplied">The server did not take this change, so the setting stays as it was. Check the connection and try again.</string>
+    <string name="PhogramPasscodeNotCounted">The phone could not save this try, so the passcode was not checked. Free some storage and try again.</string>
     <string name="PhogramNoEncryptionText">**%1$s** has no encryption keys, so your message wasn\'t sent. If you send it unencrypted, the server can read it and keep it.\n\nAfter you agree, tap the failed message to send it again.</string>
     <string name="PhogramNoEncryptionRoomText">**%1$s** is public or hides its members, so its messages can\'t be encrypted, and yours wasn\'t sent. If you send it unencrypted, the server can read it and keep it.\n\nAfter you agree, tap the failed message to send it again.</string>
     <string name="PhogramNewDevice">%1$s now has a new device. New messages will be readable on it too.</string>

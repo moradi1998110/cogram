@@ -54,6 +54,11 @@ final class XmppCallInstance extends NativeInstance {
         AndroidUtilities.runOnUIThread(this::watchPhoneCalls);
     }
 
+    /** Whether the chat's encryption vouches for the call's keys; otherwise the emoji are the only check, and a weak one. */
+    boolean isVerified() {
+        return connection.isOmemoVerified();
+    }
+
     /** A key both users derive the same way from the call's DTLS fingerprints, for Telegram's emoji. */
     byte[] encryptionKey() {
         List<String> fingerprints = connection.getDtlsFingerprints();

@@ -62,7 +62,13 @@ jobs:
           mkdir -p ~/.gradle
           echo "org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g" >> ~/.gradle/gradle.properties
 
+      - name: Test xmpp-core
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :xmpp-core:testDebugUnitTest
+
       - name: Compile
+        if: ${{ !cancelled() }}
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon --continue :xmpp-core:compileDebugJavaWithJavac :TMessagesProj:compileDebugJavaWithJavac :TMessagesProj_App:processAfatDebugResources :TMessagesProj_App:checkAfatDebugDuplicateClasses :TMessagesProj_App:mergeAfatDebugJavaResource :TMessagesProj_App:minifyAfatDebugWithR8

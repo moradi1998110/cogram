@@ -63,6 +63,8 @@ public class AppSettings {
     public static final String SHOW_CONNECTION_OPTIONS = "show_connection_options";
     public static final String USE_TOR = "use_tor";
     public static final String USE_RELAYS = "use_relays";
+    private static final String USE_RELAYS_WITH_STRANGERS = "use_relays_with_strangers";
+    private static final String REFUSE_INVITES = "refuse_invites";
     public static final String CHANNEL_DISCOVERY_METHOD = "channel_discovery_method";
     public static final String SEND_CRASH_REPORTS = "send_crash_reports";
     public static final String COLORFUL_CHAT_BUBBLES = "use_green_background";
@@ -225,6 +227,32 @@ public class AppSettings {
         PreferenceManager.getDefaultSharedPreferences(context)
                 .edit()
                 .putBoolean(USE_RELAYS, useRelays)
+                .apply();
+    }
+
+    /** Whether calls with people outside the contact list go through relays only. */
+    public boolean isUseRelaysWithStrangers() {
+        return PreferenceManager.getDefaultSharedPreferences(context)
+                .getBoolean(USE_RELAYS_WITH_STRANGERS, false);
+    }
+
+    public void setUseRelaysWithStrangers(final boolean useRelays) {
+        PreferenceManager.getDefaultSharedPreferences(context)
+                .edit()
+                .putBoolean(USE_RELAYS_WITH_STRANGERS, useRelays)
+                .apply();
+    }
+
+    /** Whether invites to rooms are refused from everyone, contacts included. */
+    public boolean isRefuseInvites() {
+        return PreferenceManager.getDefaultSharedPreferences(context)
+                .getBoolean(REFUSE_INVITES, false);
+    }
+
+    public void setRefuseInvites(final boolean refuse) {
+        PreferenceManager.getDefaultSharedPreferences(context)
+                .edit()
+                .putBoolean(REFUSE_INVITES, refuse)
                 .apply();
     }
 

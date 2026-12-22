@@ -1556,6 +1556,15 @@
     <string name="PhogramAssistantSampleReply">هذا رد تجريبي يظهر بالطريقة التي ستظهر بها إجابات المساعد. سيُربط المساعد بخدمة الذكاء الاصطناعي في المرحلة القادمة.\n\nكتبتَ: %1$s</string>
     <string name="PhogramAssistantFailed">تعذّر على المساعد الرد هذه المرة. حاول مجدداً بعد قليل.</string>
     <string name="PhogramNoEncryptionTitle">غير مشفّرة</string>
+    <string name="PhogramFromUnverified">جهاز غير موثّق</string>
+    <string name="PhogramCallNotVerified">رُفضت المكالمة لتعذّر التحقق من تشفيرها. يجب أن يكون التشفير مفعّلاً في هذه المحادثة عند الطرفين، مع أحدث إصدار من فوكرام.</string>
+    <string name="PhogramCallUnverified">هذه المكالمة غير موثّقة</string>
+    <string name="PhogramCallUnverifiedHint">التشفير متوقف في هذه المحادثة، فلا تكفي هذه الرموز وحدها لإثبات أن لا أحد يتنصّت. فعّل التشفير لتكون المكالمة موثّقة.</string>
+    <string name="PhogramAppReport">تقرير التطبيق</string>
+    <string name="PhogramAppReportHint">ما سجّله التطبيق عن الأعطال والاتصال والقفل، لإرساله إلى الدعم. قد يقتبس العطل مما كان مفتوحاً، فراجعه قبل إرساله.</string>
+    <string name="PhogramPhotoPublic">يحتفظ خادمك بنسخة من صورتك الشخصية يستطيع أي شخص رؤيتها، فلا يمكن إخفاء الصورة. لإخفائها احذف الصورة أو راجع مسؤول الخادم.</string>
+    <string name="PhogramPrivacyNotApplied">لم يقبل الخادم هذا التغيير، فبقي الإعداد كما كان. تحقق من الاتصال ثم حاول مجدداً.</string>
+    <string name="PhogramPasscodeNotCounted">تعذّر على الهاتف حفظ هذه المحاولة، فلم يُفحص الرمز. أفرغ بعض مساحة التخزين ثم حاول مجدداً.</string>
     <string name="PhogramNoEncryptionText">لا توجد مفاتيح تشفير لدى **%1$s**، فلم تُرسل رسالتك. إذا أرسلتها دون تشفير فسيستطيع الخادم قراءتها وحفظها.\n\nبعد الموافقة، اضغط على الرسالة الفاشلة لإرسالها مجدداً.</string>
     <string name="PhogramNoEncryptionRoomText">مجموعة **%1$s** عامة أو تخفي أعضاءها، فلا يمكن تشفير رسائلها، ولم تُرسل رسالتك. إذا أرسلتها دون تشفير فسيستطيع الخادم قراءتها وحفظها.\n\nبعد الموافقة، اضغط على الرسالة الفاشلة لإرسالها مجدداً.</string>
     <string name="PhogramNewDevice">أُضيف جهاز جديد إلى حساب %1$s، وستُقرأ الرسائل الجديدة عليه أيضاً.</string>

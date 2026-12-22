@@ -2552,6 +2552,29 @@ public class DatabaseBackend extends EncryptedOpenHelper {
                 args);
     }
 
+    /** Whether any key of this name was verified, active or not, and also when it has no session yet. */
+    public boolean hasVerifiedKeys(final Account account, final String name) {
+        final String[] args = {
+            account.getUuid(),
+            name,
+            FingerprintStatus.Trust.VERIFIED.toString(),
+            FingerprintStatus.Trust.VERIFIED_X509.toString()
+        };
+        return DatabaseUtils.queryNumEntries(
+                        getReadableDatabase(),
+                        SQLiteAxolotlStore.IDENTITIES_TABLENAME,
+                        SQLiteAxolotlStore.ACCOUNT
+                                + " = ? AND "
+                                + SQLiteAxolotlStore.NAME
+                                + " = ? AND "
+                                + SQLiteAxolotlStore.OWN
+                                + " = 0 AND "
+                                + SQLiteAxolotlStore.TRUST
+                                + " IN (?, ?)",
+                        args)
+                > 0;
+    }
+
     private void storeIdentityKey(
             Account account,
             String name,

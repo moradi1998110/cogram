@@ -705,7 +705,7 @@ public class MultiUserChatManager extends AbstractManager {
             return false;
         }
         final var password = directInvite.getPassword();
-        handleInvite(new Invite(jid, from, password));
+        handleInvite(new Invite(jid, from, password), true);
         return true;
     }
 
@@ -731,8 +731,16 @@ public class MultiUserChatManager extends AbstractManager {
         final var pw =
                 mucUser.getExtension(im.conversations.android.xmpp.model.muc.user.Password.class);
         final var password = pw == null ? null : pw.getContent();
-        this.handleInvite(new Invite(from, by, password));
+        // who invited is the room's word, which only counts for a room on our own server
+        this.handleInvite(new Invite(from, by, password), isOnOwnServer(from));
         return true;
+    }
+
+    private boolean isOnOwnServer(final Jid room) {
+        final var service = room.getDomain();
+        // the services are not known yet when a stored invite arrives right after the login
+        return service.toString().endsWith("." + getAccount().getDomain())
+                || getServices().contains(service);
     }
 
     public boolean handleStatusMessage(final Message message) {
@@ -769,10 +777,15 @@ public class MultiUserChatManager extends AbstractManager {
         return true;
     }
 
-    private void handleInvite(final Invite invite) {
-        Log.d(Config.LOGTAG, "received " + invite);
+    private void handleInvite(final Invite invite, final boolean inviterKnown) {
+        Log.d(Config.LOGTAG, "received invite to " + invite.to + " by " + invite.by);
 
         final var account = getAccount();
+        final AppSettings appSettings = new AppSettings(context);
+        if (appSettings.isRefuseInvites()) {
+            Log.d(Config.LOGTAG, account.getJid().asBareJid() + ": not accepting invites");
+            return;
+        }
         if (getManager(BlockingManager.class).isBlocked(invite.by)) {
             Log.d(
                     Config.LOGTAG,
@@ -784,9 +797,11 @@ public class MultiUserChatManager extends AbstractManager {
         }
 
         final var contact =
-                getManager(RosterManager.class).getContactFromContactList(invite.by.asBareJid());
+                inviterKnown
+                        ? getManager(RosterManager.class)
+                                .getContactFromContactList(invite.by.asBareJid())
+                        : null;
 
-        final AppSettings appSettings = new AppSettings(context);
         if ((contact != null && contact.showInContactList())
                 || appSettings.isAcceptInvitesFromStrangers()) {
             final var preexistingState = this.getState(invite.to);

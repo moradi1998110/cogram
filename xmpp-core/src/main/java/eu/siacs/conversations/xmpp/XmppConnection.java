@@ -588,12 +588,6 @@ public class XmppConnection implements Runnable {
             this.changeState(target);
         } catch (final SocksSocketFactory.SocksProxyNotFoundException e) {
             this.changeState(Account.State.TOR_NOT_AVAILABLE);
-        } catch (final XmlReader.XmlMaxDepthReachedException e) {
-            Log.d(
-                    Config.LOGTAG,
-                    account.getJid().asBareJid()
-                            + ": elements in XML stream reached maximum depth");
-            this.changeState(Account.State.INCOMPATIBLE_SERVER);
         } catch (final EndOfStreamException e) {
             Log.d(Config.LOGTAG, account.getJid().asBareJid() + ": received stream close");
             this.changeState(Account.State.OFFLINE);
@@ -1754,7 +1748,12 @@ public class XmppConnection implements Runnable {
         final Collection<ChannelBinding> channelBindings = ChannelBinding.of(cbExtension);
         final SaslMechanism.Factory factory = new SaslMechanism.Factory(account);
         final SaslMechanism saslMechanism =
-                factory.of(mechanisms, channelBindings, version, SSLSockets.version(this.socket));
+                factory.of(
+                        mechanisms,
+                        channelBindings,
+                        version,
+                        SSLSockets.version(this.socket),
+                        sslSocketOrNull(this.socket));
         this.validate(saslMechanism, mechanisms);
         final DowngradeProtection downgradeProtection;
         if (cbExtension != null) {
@@ -2518,11 +2517,16 @@ public class XmppConnection implements Runnable {
         final boolean secureConnection = sslVersion != SSLSockets.Version.NONE;
         final SaslMechanism quickStartMechanism;
         if (secureConnection) {
-            quickStartMechanism =
+            final var available =
                     SaslMechanism.ensureAvailable(
                             account.getQuickStartMechanism(),
                             sslVersion,
                             isRequireChannelBinding());
+            quickStartMechanism =
+                    available instanceof HashedToken hashedToken
+                                    && !hashedToken.canBind(sslSocketOrNull(this.socket))
+                            ? null
+                            : available;
         } else {
             quickStartMechanism = null;
         }

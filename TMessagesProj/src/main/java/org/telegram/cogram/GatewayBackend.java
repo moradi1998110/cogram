@@ -157,6 +157,14 @@ public interface GatewayBackend {
         return null;
     }
 
+    /**
+     * Makes the server show the profile photo only to those chosen (CogramGateway.PRIVACY_*), then answers with
+     * {@code applied}; with an error when it could not.
+     */
+    default TLObject setPhotoPrivacy(int mode, java.util.function.Supplier<TLObject> applied) {
+        return applied.get();
+    }
+
     /** Returns the user's full user@server address, or null for a user the backend does not know. */
     default String address(long userId) {
         return null;

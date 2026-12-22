@@ -1,5 +1,8 @@
 package org.telegram.cogram;
 
+import android.util.JsonReader;
+import android.util.JsonToken;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -7,6 +10,8 @@ import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.tgnet.tl.TL_stories;
 
+import java.io.IOException;
+import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Pattern;
@@ -402,35 +407,47 @@ final class Stories {
     }
 
     /**
-     * Whether the brackets of a marker nest no deeper than its format allows. Checked before parsing, since a body
-     * nested thousands deep would overflow the parser's stack and stop the app. Strings are skipped as the parser
-     * reads them (in double or single quotes), and comments, which the parser allows and could hide a quote in, are
-     * refused.
+     * Whether a marker is strict JSON that nests no deeper than its format allows. Checked before parsing, since a
+     * body nested thousands deep would overflow the parser's stack and stop the app. This reader does not recurse,
+     * and refuses what the parser would forgive (values without quotes, comments) and could hide brackets in.
      */
     private static boolean isShallow(String body) {
         int depth = 0;
-        char quote = 0;
-        for (int i = PREFIX.length(); i < body.length() - SUFFIX.length(); i++) {
-            char c = body.charAt(i);
-            if (quote != 0) {
-                if (c == '\\') {
-                    i++;
-                } else if (c == quote) {
-                    quote = 0;
+        try (JsonReader reader = new JsonReader(new StringReader(body.substring(PREFIX.length(), body.length() - SUFFIX.length())))) {
+            while (true) {
+                switch (reader.peek()) {
+                    case BEGIN_OBJECT:
+                    case BEGIN_ARRAY:
+                        if (++depth > MAX_DEPTH) {
+                            return false;
+                        }
+                        if (reader.peek() == JsonToken.BEGIN_OBJECT) {
+                            reader.beginObject();
+                        } else {
+                            reader.beginArray();
+                        }
+                        break;
+                    case END_OBJECT:
+                        reader.endObject();
+                        depth--;
+                        break;
+                    case END_ARRAY:
+                        reader.endArray();
+                        depth--;
+                        break;
+                    case NAME:
+                        reader.nextName();
+                        break;
+                    case END_DOCUMENT:
+                        return true;
+                    default:
+                        // A string, a number, a boolean or null: no brackets to count.
+                        reader.skipValue();
                 }
-            } else if (c == '"' || c == '\'') {
-                quote = c;
-            } else if (c == '/' || c == '#') {
-                return false;
-            } else if (c == '{' || c == '[') {
-                if (++depth > MAX_DEPTH) {
-                    return false;
-                }
-            } else if (c == '}' || c == ']') {
-                depth--;
             }
+        } catch (IOException | RuntimeException e) {
+            return false;
         }
-        return true;
     }
 
     static boolean isPeriod(int seconds) {

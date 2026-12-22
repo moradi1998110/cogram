@@ -45,10 +45,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
@@ -77,14 +78,18 @@ import eu.siacs.conversations.utils.MimeUtils;
 import eu.siacs.conversations.services.XmppConnectionService;
 import eu.siacs.conversations.ui.interfaces.OnAvatarPublication;
 import eu.siacs.conversations.xmpp.Jid;
+import im.conversations.android.xmpp.IqErrorException;
+import im.conversations.android.xmpp.NodeConfiguration;
 import im.conversations.android.xmpp.model.muc.Affiliation;
 import eu.siacs.conversations.xmpp.jingle.RtpCapability;
+import eu.siacs.conversations.xmpp.manager.AvatarManager;
 import eu.siacs.conversations.xmpp.manager.DiscoManager;
 import eu.siacs.conversations.xmpp.manager.DisplayedManager;
 import eu.siacs.conversations.xmpp.manager.HttpUploadManager;
 import eu.siacs.conversations.xmpp.manager.MessageArchiveManager;
 import eu.siacs.conversations.xmpp.manager.ModerationManager;
 import eu.siacs.conversations.xmpp.manager.MultiUserChatManager;
+import eu.siacs.conversations.xmpp.manager.PepManager;
 import eu.siacs.conversations.xmpp.manager.PresenceManager;
 import eu.siacs.conversations.xmpp.manager.PubSubManager;
 import eu.siacs.conversations.xmpp.manager.ReactionManager;
@@ -136,6 +141,8 @@ final class XmppBackend implements GatewayBackend {
     private static final String PREFERENCE_UNENCRYPTED = "unencrypted_";
     // Timed files: their marker by sender and file id, when each opened one is to go, and who takes them.
     private static final String PREFERENCE_TIMED = "timed_";
+    /** On a marker that came unencrypted or from a device not trusted: it does not count for an encrypted file. */
+    private static final String TIMED_UNTRUSTED = "untrusted";
     private static final String PREFERENCE_TIMED_OPENED = "timed_opened_";
     private static final String PREFERENCE_TIMED_PEER = "timed_peer_";
     private static final String PREFERENCE_STORIES_PEER = "stories_peer_";
@@ -230,6 +237,11 @@ final class XmppBackend implements GatewayBackend {
 
         @Override
         public void onDevicesSeen(Account account, Jid owner, Set<Integer> devices, boolean listed) {
+            if (listed && owner.asBareJid().equals(account.getJid().asBareJid())) {
+                // Also on every connection, and while the app is locked.
+                XmppBackend.this.devices.onOwnListSeen(account);
+                return;
+            }
             if (rememberDevices(account, owner.asBareJid(), devices, listed)) {
                 newDevices.add(owner.asBareJid());
                 scheduleSync();
@@ -365,6 +377,7 @@ final class XmppBackend implements GatewayBackend {
             devices.onEvent(account, message);
         };
         DiscoManager.APP_FEATURES.add(AccountDevices.NODE + "+notify");
+        DiscoManager.APP_FEATURES.add(AccountDevices.ENDED_NODE + "+notify");
         // Before the engine starts, so it fetches no file from anyone else's server.
         MediaHosts.start(preferences, address.getDomain().toString());
         HttpConnectionManager.linkPolicy = MediaHosts::allows;
@@ -425,6 +438,12 @@ final class XmppBackend implements GatewayBackend {
         // Before the engine connects, so no caption that comes while it catches up is missed.
         eu.siacs.conversations.utils.MessageAttachments.setListener((message, target) -> {
             if (isMedia(message)) {
+                Message first = message.getConversation() instanceof Conversation
+                        ? messageWithId((Conversation) message.getConversation(), target) : null;
+                if (first != null && !mayChange(message, first)) {
+                    // Shown on its own, with its mark.
+                    return;
+                }
                 // A file of an album, attached to the album's first file (the first file to itself).
                 ids.putAlbumItem(message.getUuid(), target, captionSender(message));
                 if (BuildVars.LOGS_ENABLED) {
@@ -435,7 +454,7 @@ final class XmppBackend implements GatewayBackend {
             if (message.getType() != Message.TYPE_TEXT || TextUtils.isEmpty(message.getBody())) {
                 return;
             }
-            rememberCaption(message, target, captionSender(message), message.getBody());
+            rememberCaption(message, target, (isAuthentic(message) ? "" : CAPTION_UNTRUSTED) + captionSender(message), message.getBody());
             if (BuildVars.LOGS_ENABLED) {
                 FileLog.d("cogram: caption " + message.getUuid() + " received for " + target
                         + " from " + captionSender(message) + " status=" + message.getStatus());
@@ -485,6 +504,7 @@ final class XmppBackend implements GatewayBackend {
         if (account != null) {
             disableExtraAccounts(connected, account);
             calls = new XmppCalls(connected, account, selfId, callPeers);
+            devices.onReady(account);
         }
         events.execute(this::moveToPrivateStorage);
         if (BuildVars.LOGS_ENABLED) {
@@ -765,6 +785,116 @@ final class XmppBackend implements GatewayBackend {
         });
     }
 
+    // What the user chose in the privacy settings and the server keeps: who reads our posts and our photo.
+    private final ExecutorService privacyWork = Executors.newSingleThreadExecutor();
+    private volatile long privacySession;
+    private volatile long nextPrivacySync;
+    private static final long PRIVACY_RETRY_MS = 60_000;
+    private static final long SAME_SESSION_MS = 2_000;
+    // Set once the choice for the photo was applied on the server; versions before only kept it here.
+    private static final String PREFERENCE_PHOTO_PRIVACY_APPLIED = "photo_privacy_applied";
+    private static final long PRIVACY_TIMEOUT_SECONDS = 20;
+
+    /** Once in each session: takes from the server what another of our devices may have changed. */
+    private void syncPrivacy() {
+        Account account;
+        synchronized (this) {
+            account = service == null ? null : account();
+        }
+        long time = System.currentTimeMillis();
+        if (account == null || !account.isOnlineAndConnected() || time < nextPrivacySync) {
+            return;
+        }
+        // Computed from the time since, so it is not to the millisecond the same each time.
+        long session = account.getXmppConnection().getLastSessionEstablished();
+        if (Math.abs(session - privacySession) < SAME_SESSION_MS) {
+            return;
+        }
+        nextPrivacySync = time + PRIVACY_RETRY_MS;
+        privacyWork.execute(() -> {
+            if (!account.getXmppConnection().getManager(PepManager.class).isAvailable()) {
+                return;
+            }
+            privacySession = session;
+            posts.syncPrivacy();
+            syncPhotoPrivacy(account);
+            commentsWork.execute(this::updateCommentsNow);
+        });
+    }
+
+    /**
+     * Whether the server copies the photo to the profile card (vCard), which anyone may read, so that the photo
+     * cannot be kept from anyone.
+     */
+    private static boolean copiesPhotoOpenly(Account account) {
+        return account.getXmppConnection().getManager(AvatarManager.class).hasPepToVCardConversion();
+    }
+
+    /** Applies a choice made before versions that could, and else shows who may see the photo as the server has it. */
+    private void syncPhotoPrivacy(Account account) {
+        if (copiesPhotoOpenly(account)) {
+            CogramGateway.keepPhotoPrivacy(CogramGateway.PRIVACY_EVERYBODY);
+            return;
+        }
+        int chosen = CogramGateway.photoPrivacy();
+        if (chosen != CogramGateway.PRIVACY_EVERYBODY && !preferences.getBoolean(PREFERENCE_PHOTO_PRIVACY_APPLIED, false)) {
+            applyPhotoPrivacy(account, chosen);
+            return;
+        }
+        try {
+            NodeConfiguration.AccessModel access = account.getXmppConnection().getManager(AvatarManager.class)
+                    .getPepAccessModel().get(PRIVACY_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            CogramGateway.keepPhotoPrivacy(access == NodeConfiguration.AccessModel.OPEN ? CogramGateway.PRIVACY_EVERYBODY
+                    : access == NodeConfiguration.AccessModel.PRESENCE ? CogramGateway.PRIVACY_CONTACTS : CogramGateway.PRIVACY_NOBODY);
+        } catch (Exception e) {
+            // No photo was published yet, or the server did not answer: the choice here stays.
+            FileLog.d("cogram: photo privacy not read: " + e.getMessage());
+        }
+    }
+
+    /** Tells the server who may read our photo. Returns whether it holds now, also for a photo published later. */
+    private boolean applyPhotoPrivacy(Account account, int mode) {
+        try {
+            account.getXmppConnection().getManager(AvatarManager.class).reconfigure(photoAccess(mode))
+                    .get(PRIVACY_TIMEOUT_SECONDS * 2, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            Throwable cause = e.getCause();
+            eu.siacs.conversations.xml.Element error = cause instanceof IqErrorException ? ((IqErrorException) cause).getResponse().findChild("error") : null;
+            if (error == null || error.findChild("item-not-found") == null) {
+                FileLog.e("cogram: photo privacy not applied", e);
+                return false;
+            }
+        }
+        preferences.edit().putBoolean(PREFERENCE_PHOTO_PRIVACY_APPLIED, true).apply();
+        return true;
+    }
+
+    private static NodeConfiguration photoAccess(int mode) {
+        return mode == CogramGateway.PRIVACY_EVERYBODY ? NodeConfiguration.OPEN
+                : mode == CogramGateway.PRIVACY_CONTACTS ? NodeConfiguration.PRESENCE : NodeConfiguration.WHITELIST;
+    }
+
+    @Override
+    public TLObject setPhotoPrivacy(int mode, Supplier<TLObject> applied) {
+        DeferredReply reply = new DeferredReply();
+        privacyWork.execute(() -> {
+            Account account;
+            synchronized (XmppBackend.this) {
+                account = service == null ? null : account();
+            }
+            if (account == null || !account.isOnlineAndConnected()) {
+                reply.complete(null, roomError(CogramGateway.ERROR_PRIVACY_NOT_APPLIED));
+            } else if (mode != CogramGateway.PRIVACY_EVERYBODY && copiesPhotoOpenly(account)) {
+                reply.complete(null, roomError(CogramGateway.ERROR_PHOTO_PUBLIC));
+            } else if (applyPhotoPrivacy(account, mode)) {
+                reply.complete(applied.get(), null);
+            } else {
+                reply.complete(null, roomError(CogramGateway.ERROR_PRIVACY_NOT_APPLIED));
+            }
+        });
+        return reply;
+    }
+
     /**
      * Adds to the devices a contact is known to have, and says whether one is new. Those on the first list
      * seen of a contact are not, nor those met before it.
@@ -851,6 +981,8 @@ final class XmppBackend implements GatewayBackend {
             if (engine != null) {
                 LockedNotice.update(context, engine);
             }
+            // Reads no text, and a lost phone, which stays locked, has to learn that it was ended.
+            devices.tick();
             return;
         }
         if (System.currentTimeMillis() >= nextTimedDeletion) {
@@ -858,6 +990,7 @@ final class XmppBackend implements GatewayBackend {
         }
         learnMediaHost();
         devices.tick();
+        syncPrivacy();
         ArrayList<TLRPC.Updates> updates = new ArrayList<>();
         ArrayList<Runnable> finishedSends = new ArrayList<>();
         UpdatesListener target;
@@ -1316,12 +1449,17 @@ final class XmppBackend implements GatewayBackend {
                 continue;
             }
             String key = PREFERENCE_TIMED + captionSender(message) + "|" + marker.file;
-            if (!preferences.contains(key)) {
+            boolean authentic = isAuthentic(message);
+            String known = preferences.getString(key, null);
+            if (known == null || authentic && known.contains("\"" + TIMED_UNTRUSTED + "\":true")) {
                 try {
                     org.json.JSONObject json = new org.json.JSONObject();
                     json.put("seconds", marker.seconds);
                     json.put("marker", message.getUuid());
                     json.put("caption", marker.caption);
+                    if (!authentic) {
+                        json.put(TIMED_UNTRUSTED, true);
+                    }
                     preferences.edit().putString(key, json.toString()).apply();
                 } catch (org.json.JSONException e) {
                     FileLog.e(e);
@@ -1338,6 +1476,9 @@ final class XmppBackend implements GatewayBackend {
         }
         try {
             org.json.JSONObject json = new org.json.JSONObject(stored);
+            if (json.optBoolean(TIMED_UNTRUSTED) && file.getEncryption() == Message.ENCRYPTION_AXOLOTL) {
+                return null;
+            }
             return new TimedMedia.Marker(json.getString("marker"), json.getInt("seconds"), json.optString("caption"));
         } catch (org.json.JSONException e) {
             FileLog.e(e);
@@ -1475,7 +1616,7 @@ final class XmppBackend implements GatewayBackend {
         String author = captionSender(list);
         for (Message message : allMessages((Conversation) list.getConversation())) {
             TodoLists.Change change = message.getType() == Message.TYPE_TEXT ? TodoLists.parseChange(message.getBody()) : null;
-            if (change != null && change.list.equals(list.getMessageId())) {
+            if (change != null && change.list.equals(list.getMessageId()) && mayChange(message, list)) {
                 state.apply(change, captionSender(message).equals(author), todoPeer(message), (int) (message.getTimeSent() / 1000));
             }
         }
@@ -1496,7 +1637,8 @@ final class XmppBackend implements GatewayBackend {
             }
         }
         TLRPC.TodoList todo = list == null ? null : TodoLists.parseList(list.getBody());
-        if (todo == null || !TodoLists.allows(todo, change, captionSender(message).equals(captionSender(list)))) {
+        if (todo == null || !mayChange(message, list)
+                || !TodoLists.allows(todo, change, captionSender(message).equals(captionSender(list)))) {
             // Shown as the text it is, rather than as a change that was not made.
             return null;
         }
@@ -1642,6 +1784,7 @@ final class XmppBackend implements GatewayBackend {
             return;
         }
         String key = pollKey(conversation, change.poll);
+        Conversation pollChat = conversation;
         if (!isRoom(conversation) && change.kind == Polls.Change.VOTE) {
             boolean ours = message.getStatus() != Message.STATUS_RECEIVED;
             Jid author = ours ? conversation.getAddress() : account.getJid();
@@ -1651,7 +1794,11 @@ final class XmppBackend implements GatewayBackend {
                     return;
                 }
                 key = room + "/" + change.poll;
+                pollChat = service.find(account, Jid.of(room));
             }
+        }
+        if (!mayChange(message, pollChat, change.poll)) {
+            return;
         }
         Polls.Record record = pollRecord(key);
         long time = message.getTimeSent();
@@ -2993,12 +3140,22 @@ final class XmppBackend implements GatewayBackend {
         return "u:" + (message.getCounterpart() == null ? "" : message.getCounterpart().asBareJid());
     }
 
+    /**
+     * Before the sender of a caption that came unencrypted or from a device not trusted. The caption may come before its
+     * file, so it is kept, but only an unencrypted file takes it; with any other it stays a message of its own.
+     */
+    private static final String CAPTION_UNTRUSTED = "untrusted:";
+
     /** The caption of a file message, or null. */
     private String captionOf(Message media) {
         if (captionUuids.isEmpty() && captionsLoaded) {
             return null;
         }
-        return ids.captionFor(captionSender(media), media.getUuid(), media.getRemoteMsgId());
+        String caption = ids.captionFor(captionSender(media), media.getUuid(), media.getRemoteMsgId());
+        if (caption == null && media.getEncryption() != Message.ENCRYPTION_AXOLOTL) {
+            caption = ids.captionFor(CAPTION_UNTRUSTED + captionSender(media), media.getUuid(), media.getRemoteMsgId());
+        }
+        return caption;
     }
 
     /** The caption messages among these whose file is among them too, from the same sender. */
@@ -3012,11 +3169,16 @@ final class XmppBackend implements GatewayBackend {
             return attached;
         }
         HashMap<String, String> mediaSenders = new HashMap<>();
+        HashSet<String> encryptedMedia = new HashSet<>();
         for (Message message : messages) {
             if (isMedia(message)) {
                 String sender = captionSender(message);
                 mediaSenders.put(message.getUuid(), sender);
                 if (message.getRemoteMsgId() != null) mediaSenders.put(message.getRemoteMsgId(), sender);
+                if (message.getEncryption() == Message.ENCRYPTION_AXOLOTL) {
+                    encryptedMedia.add(message.getUuid());
+                    if (message.getRemoteMsgId() != null) encryptedMedia.add(message.getRemoteMsgId());
+                }
             }
         }
         for (Message message : messages) {
@@ -3032,7 +3194,9 @@ final class XmppBackend implements GatewayBackend {
                 }
             }
             String[] caption = ids.captionOf(message.getUuid());
-            if (caption != null && caption[1].equals(mediaSenders.get(caption[0]))) {
+            String sender = caption == null ? null : mediaSenders.get(caption[0]);
+            if (sender != null && (caption[1].equals(sender)
+                    || caption[1].equals(CAPTION_UNTRUSTED + sender) && !encryptedMedia.contains(caption[0]))) {
                 attached.add(message.getUuid());
                 // Shown on its own before its file came: Telegram drops that message now.
                 int shownId = ids.findMessage(message.getUuid());
@@ -3203,6 +3367,46 @@ final class XmppBackend implements GatewayBackend {
                 && ((Conversation) message.getConversation()).getNextEncryption() == Message.ENCRYPTION_AXOLOTL;
     }
 
+    // A message may act on another one: a vote, a change to a list, a caption, a timer. Acting on an encrypted one takes
+    // an encrypted message from a trusted device, since any other could be the server's. It is the message acted on
+    // that decides, not the chat, so what was sent unencrypted goes on working.
+
+    /** Whether a message was decrypted here and came from a device we trust, or this one. */
+    private boolean isAuthentic(Message message) {
+        return message.getEncryption() == Message.ENCRYPTION_AXOLOTL && !isFromDistrusted(message);
+    }
+
+    /**
+     * Whether an encrypted message came from a device that is not trusted: one of a contact whose devices were verified
+     * that was not, one refused, or one of ours after it was ended. What ours sent before that stays as it was.
+     */
+    private boolean isFromDistrusted(Message message) {
+        if (message.getEncryption() != Message.ENCRYPTION_AXOLOTL || !(message.getConversation() instanceof Conversation)
+                || !message.getConversation().getAccount().getAxolotlService().isDistrusted(message.getFingerprint())) {
+            return false;
+        }
+        return message.getTimeSent() / 1000 > devices.endedAt(message.getFingerprint());
+    }
+
+    private boolean mayChange(Message change, Message target) {
+        return target.getEncryption() != Message.ENCRYPTION_AXOLOTL || isAuthentic(change);
+    }
+
+    /** As above, for a message known by its id only. One that isn't here counts as encrypted. */
+    private boolean mayChange(Message change, Conversation chat, String targetId) {
+        if (isAuthentic(change)) {
+            return true;
+        }
+        Message target = chat == null ? null : messageWithId(chat, targetId);
+        return target != null && mayChange(change, target);
+    }
+
+    /** A message by the id its sender gave it, from memory or storage, or null. */
+    private Message messageWithId(Conversation chat, String id) {
+        Message message = chat.findMessageWithUuidOrRemoteId(id, null, null);
+        return message != null ? message : DatabaseBackend.getInstance(context).getMessageWithUuidOrRemoteId(chat, id);
+    }
+
     private TLRPC.Message toTl(Message message, long peerId) {
         if (message.getType() == Message.TYPE_RTP_SESSION) {
             return callToTl(message, peerId);
@@ -3304,6 +3508,9 @@ final class XmppBackend implements GatewayBackend {
         if (cameUnencrypted(message)) {
             // Shown before the time, where Telegram puts the name of a channel post's author.
             tl.post_author = LocaleController.getString(R.string.PhogramNoEncryptionTitle);
+            tl.flags |= TLObject.FLAG_16;
+        } else if (isFromDistrusted(message)) {
+            tl.post_author = LocaleController.getString(R.string.PhogramFromUnverified);
             tl.flags |= TLObject.FLAG_16;
         }
         // What Telegram now holds, so a later download, edit or reaction reaches it as an edit.
@@ -4160,7 +4367,10 @@ final class XmppBackend implements GatewayBackend {
             return;
         }
         // Someone blocked can no longer read or follow our posts; unblocked, they may again.
-        postsWork.execute(() -> posts.setBlocked(userId, blocked));
+        postsWork.execute(() -> {
+            posts.setBlocked(userId, blocked);
+            updateComments();
+        });
         if (!blocked) {
             service.sendUnblockRequest(contact);
             return;
@@ -4708,32 +4918,27 @@ final class XmppBackend implements GatewayBackend {
         }
         String previous = account.getAvatar();
         File file = new File(context.getCacheDir(), "cogram_profile_photo.jpg");
-        CountDownLatch published = new CountDownLatch(1);
-        boolean[] succeeded = new boolean[1];
+        boolean succeeded = false;
         try (FileOutputStream output = new FileOutputStream(file)) {
             output.write(image);
         } catch (Exception e) {
             FileLog.e(e);
             return null;
         }
-        // Telegram shows profile photos to everybody by default, so the avatar is published openly.
-        service.publishAvatar(account, Uri.fromFile(file), true, new OnAvatarPublication() {
-            @Override
-            public void onAvatarPublicationSucceeded() {
-                succeeded[0] = true;
-                published.countDown();
-            }
-
-            @Override
-            public void onAvatarPublicationFailed(int res) {
-                published.countDown();
-            }
-        });
         String avatar = null;
         try {
-            published.await(AVATAR_PUBLISH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            // Published for those the user chose, on this device or another.
+            syncPhotoPrivacy(account);
+            try {
+                account.getXmppConnection().getManager(AvatarManager.class)
+                        .uploadAndPublish(Uri.fromFile(file), photoAccess(CogramGateway.photoPrivacy()))
+                        .get(AVATAR_PUBLISH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                succeeded = true;
+            } catch (ExecutionException | TimeoutException e) {
+                FileLog.e("cogram: photo not published", e);
+            }
             // The account takes the new avatar when the server echoes the publication back.
-            for (int waited = 0; succeeded[0] && waited < AVATAR_ECHO_WAIT_MS; waited += AVATAR_ECHO_POLL_MS) {
+            for (int waited = 0; succeeded && waited < AVATAR_ECHO_WAIT_MS; waited += AVATAR_ECHO_POLL_MS) {
                 avatar = account.getAvatar();
                 if (avatar != null && !avatar.equals(previous)) {
                     break;
@@ -4745,7 +4950,7 @@ final class XmppBackend implements GatewayBackend {
         } finally {
             file.delete();
         }
-        if (!succeeded[0] || avatar == null) {
+        if (!succeeded || avatar == null) {
             return null;
         }
         synchronized (this) {
@@ -5044,6 +5249,54 @@ final class XmppBackend implements GatewayBackend {
     private final Map<Long, Long> postsFetched = new java.util.concurrent.ConcurrentHashMap<>();
     private static final long POSTS_FETCH_MS = 5 * 60 * 1000;
     private static final long FEED_WAIT_MS = 6 * 1000;
+
+    // Whether the comments of our posts still have to be brought in line with who may read the posts, and whom they
+    // were last opened to: COMMENTS_OPEN, COMMENTS_FOLLOWERS, or nothing while some still differ.
+    private static final String PREFERENCE_COMMENTS_BEHIND = "posts_comments_behind";
+    private static final String PREFERENCE_COMMENTS_ACCESS = "posts_comments_access";
+    private static final String COMMENTS_OPEN = "open";
+    private static final String COMMENTS_FOLLOWERS = "followers";
+    // Apart from posts' other work: it takes several requests for each of our posts.
+    private final ExecutorService commentsWork = Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.atomic.AtomicInteger commentsChanges = new java.util.concurrent.atomic.AtomicInteger();
+
+    /** Who may read our posts changed, so who may read their comments has to follow. */
+    private void updateComments() {
+        commentsChanges.incrementAndGet();
+        preferences.edit().putBoolean(PREFERENCE_COMMENTS_BEHIND, true).apply();
+        commentsWork.execute(this::updateCommentsNow);
+    }
+
+    /** Also run at each connection, for what was left undone and for posts of versions that kept all comments open. */
+    private void updateCommentsNow() {
+        int change = commentsChanges.get();
+        String applied = preferences.getString(PREFERENCE_COMMENTS_ACCESS, COMMENTS_OPEN);
+        String wanted = posts.privateAccount ? COMMENTS_FOLLOWERS : COMMENTS_OPEN;
+        boolean reconfigure = !wanted.equals(applied);
+        if (!reconfigure && !preferences.getBoolean(PREFERENCE_COMMENTS_BEHIND, true)) {
+            return;
+        }
+        boolean done;
+        try {
+            done = !reconfigure && !preferences.contains(PREFERENCE_COMMENTS_BEHIND) && posts.openToAll();
+            if (!done) {
+                if (reconfigure) {
+                    preferences.edit().putString(PREFERENCE_COMMENTS_ACCESS, "").apply();
+                }
+                done = posts.updateComments(reconfigure);
+            }
+        } catch (RuntimeException e) {
+            FileLog.e("cogram: comments not updated", e);
+            return;
+        }
+        if (done) {
+            SharedPreferences.Editor editor = preferences.edit().putString(PREFERENCE_COMMENTS_ACCESS, wanted);
+            if (change == commentsChanges.get()) {
+                editor.putBoolean(PREFERENCE_COMMENTS_BEHIND, false);
+            }
+            editor.apply();
+        }
+    }
 
     @Override
     public TLObject posts(TLObject request) {
@@ -5584,6 +5837,7 @@ final class XmppBackend implements GatewayBackend {
     private TLObject setPrivate(long channelId, boolean enabled) {
         DeferredReply reply = new DeferredReply();
         postsWork.execute(() -> {
+            // Kept, and applied to the comments too, through PostsHost.privacyChanged.
             boolean done = posts.setPrivate(enabled);
             if (done && !enabled) {
                 // Public again: who asked to follow while it was private follows now.
@@ -5595,7 +5849,6 @@ final class XmppBackend implements GatewayBackend {
                     reply.complete(null, roomError(ERROR_SEND_FAILED));
                     return;
                 }
-                preferences.edit().putBoolean(PREFERENCE_POSTS_PRIVATE, enabled).apply();
                 reply.complete(channelUpdate(channelId), null);
             }
         });
@@ -5685,6 +5938,9 @@ final class XmppBackend implements GatewayBackend {
         DeferredReply reply = new DeferredReply();
         postsWork.execute(() -> {
             boolean done = peer != 0 && posts.removeFollower(peer);
+            if (done && posts.privateAccount) {
+                updateComments();
+            }
             synchronized (XmppBackend.this) {
                 if (!done) {
                     reply.complete(null, roomError(ERROR_SEND_FAILED));
@@ -5706,6 +5962,9 @@ final class XmppBackend implements GatewayBackend {
         postsWork.execute(() -> {
             for (long peer : answered) {
                 posts.answerRequest(peer, approved);
+            }
+            if (approved) {
+                updateComments();
             }
             synchronized (XmppBackend.this) {
                 List<Long> left = new ArrayList<>(followRequests);
@@ -5930,12 +6189,15 @@ final class XmppBackend implements GatewayBackend {
         Utilities.globalQueue.postRunnable(answer, FEED_WAIT_MS);
         readsWork.execute(() -> {
             try {
+                posts.syncPrivacy();
                 posts.syncFollowing();
                 if (preferences.getBoolean(Posts.AUTO_FOLLOW, true)) {
                     posts.followContacts(new HashSet<>(preferences.getStringSet(PREFERENCE_POSTS_UNFOLLOWED, Collections.emptySet())));
                 }
                 if (posts.privateAccount) {
-                    posts.approveRequests(false);
+                    if (posts.approveRequests(false)) {
+                        updateComments();
+                    }
                 }
                 posts.catchUp();
             } catch (RuntimeException e) {
@@ -6460,6 +6722,17 @@ final class XmppBackend implements GatewayBackend {
         public void postsChanged() {
             scheduleSync();
         }
+
+        @Override
+        public void privacyChanged(boolean isPrivate) {
+            preferences.edit().putBoolean(PREFERENCE_POSTS_PRIVATE, isPrivate).apply();
+            updateComments();
+        }
+
+        @Override
+        public void commentsBehind() {
+            updateComments();
+        }
     }
 
     private final class StoriesHost implements XmppStories.Host {
@@ -6470,7 +6743,7 @@ final class XmppBackend implements GatewayBackend {
 
         @Override
         public long ownerOf(Message message) {
-            if (!(message.getConversation() instanceof Conversation) || isRoom(message)) {
+            if (!(message.getConversation() instanceof Conversation) || isRoom(message) || isFromDistrusted(message)) {
                 return 0;
             }
             return message.getStatus() == Message.STATUS_RECEIVED ? peerOf(message) : selfId;

@@ -1728,6 +1728,12 @@ public class VoIPFragment implements
             return;
         }
         emojiExpanded = expanded;
+        // Phogram: without the chat's encryption behind them the emoji prove less than Telegram's text says.
+        final VoIPService callService = VoIPService.getSharedInstance();
+        if (expanded && callService != null && !callService.isCallVerified()) {
+            emojiRationalTopTextView.setText(LocaleController.getString(R.string.PhogramCallUnverified));
+            emojiRationalTextView.setText(LocaleController.getString(R.string.PhogramCallUnverifiedHint));
+        }
         voIpCoverView.onEmojiExpanded(expanded);
         if (expanded) {
             if (SharedConfig.callEncryptionHintDisplayedCount < 2) {

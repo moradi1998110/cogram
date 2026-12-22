@@ -1042,7 +1042,8 @@ public class Message extends AbstractEntity
     public synchronized boolean isGeoUri() {
         if (isGeoUri == null) {
             isGeoUri =
-                    Patterns.URI_GEO.matcher(body).matches()
+                    body.length() <= MiniUri.MAX_LENGTH
+                            && Patterns.URI_GEO.matcher(body).matches()
                             && MiniUri.getOrNull(body) instanceof MiniUri.Geo;
         }
         return isGeoUri;
