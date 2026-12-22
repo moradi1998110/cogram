@@ -152,6 +152,21 @@ public class ModerationManager extends AbstractManager {
         final var fallback = packet.addExtension(new Fallback());
         fallback.setAttribute("for", Namespace.RETRACTION);
         packet.setBody(RETRACTION_FALLBACK);
+        if (message.getEncryption() == eu.siacs.conversations.entities.Message.ENCRYPTION_AXOLOTL) {
+            // The same request, encrypted, so that receivers can come to tell ours from one the server made up. In an
+            // element of its own, which apps that don't know it pass over.
+            final var proof =
+                    getAccount()
+                            .getAxolotlService()
+                            .encrypt(
+                                    new eu.siacs.conversations.entities.Message(
+                                            conversation,
+                                            RETRACTION_PROOF + id,
+                                            eu.siacs.conversations.entities.Message.ENCRYPTION_AXOLOTL));
+            if (proof != null) {
+                packet.addChild("proof", NAMESPACE_RETRACTION_PROOF).addChild(proof.toElement());
+            }
+        }
         packet.addExtension(new Store());
         this.connection.sendMessagePacket(packet);
         deleteLocally(message);
@@ -220,6 +235,9 @@ public class ModerationManager extends AbstractManager {
         }
         deleteLocally(message);
     }
+
+    private static final String NAMESPACE_RETRACTION_PROOF = "urn:phogram:retract:0";
+    private static final String RETRACTION_PROOF = "retract:";
 
     private static final String RETRACTION_FALLBACK =
             "This person attempted to retract a previous message, but it's unsupported by your client.";

@@ -188,7 +188,17 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
                 return true;
             }
         }
-        return false;
+        // Phogram: a key may have been verified, by scanning a code, before there is a session with it.
+        return mXmppConnectionService.databaseBackend.hasVerifiedKeys(account, name);
+    }
+
+    /** Phogram: whether a message with this fingerprint came from a device that is known and not trusted. */
+    public boolean isDistrusted(final String fingerprint) {
+        if (fingerprint == null || fingerprint.equals(getOwnFingerprint())) {
+            return false;
+        }
+        final FingerprintStatus status = getFingerprintTrust(fingerprint);
+        return status != null && !status.isTrusted();
     }
 
     public String getOwnFingerprint() {

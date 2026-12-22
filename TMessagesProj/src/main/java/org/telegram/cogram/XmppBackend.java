@@ -136,6 +136,8 @@ final class XmppBackend implements GatewayBackend {
     private static final String PREFERENCE_UNENCRYPTED = "unencrypted_";
     // Timed files: their marker by sender and file id, when each opened one is to go, and who takes them.
     private static final String PREFERENCE_TIMED = "timed_";
+    /** On a marker that came unencrypted or from a device not trusted: it does not count for an encrypted file. */
+    private static final String TIMED_UNTRUSTED = "untrusted";
     private static final String PREFERENCE_TIMED_OPENED = "timed_opened_";
     private static final String PREFERENCE_TIMED_PEER = "timed_peer_";
     private static final String PREFERENCE_STORIES_PEER = "stories_peer_";
@@ -424,6 +426,12 @@ final class XmppBackend implements GatewayBackend {
         // Before the engine connects, so no caption that comes while it catches up is missed.
         eu.siacs.conversations.utils.MessageAttachments.setListener((message, target) -> {
             if (isMedia(message)) {
+                Message first = message.getConversation() instanceof Conversation
+                        ? messageWithId((Conversation) message.getConversation(), target) : null;
+                if (first != null && !mayChange(message, first)) {
+                    // Shown on its own, with its mark.
+                    return;
+                }
                 // A file of an album, attached to the album's first file (the first file to itself).
                 ids.putAlbumItem(message.getUuid(), target, captionSender(message));
                 if (BuildVars.LOGS_ENABLED) {
@@ -434,7 +442,7 @@ final class XmppBackend implements GatewayBackend {
             if (message.getType() != Message.TYPE_TEXT || TextUtils.isEmpty(message.getBody())) {
                 return;
             }
-            rememberCaption(message, target, captionSender(message), message.getBody());
+            rememberCaption(message, target, (isAuthentic(message) ? "" : CAPTION_UNTRUSTED) + captionSender(message), message.getBody());
             if (BuildVars.LOGS_ENABLED) {
                 FileLog.d("cogram: caption " + message.getUuid() + " received for " + target
                         + " from " + captionSender(message) + " status=" + message.getStatus());
@@ -1311,12 +1319,17 @@ final class XmppBackend implements GatewayBackend {
                 continue;
             }
             String key = PREFERENCE_TIMED + captionSender(message) + "|" + marker.file;
-            if (!preferences.contains(key)) {
+            boolean authentic = isAuthentic(message);
+            String known = preferences.getString(key, null);
+            if (known == null || authentic && known.contains("\"" + TIMED_UNTRUSTED + "\":true")) {
                 try {
                     org.json.JSONObject json = new org.json.JSONObject();
                     json.put("seconds", marker.seconds);
                     json.put("marker", message.getUuid());
                     json.put("caption", marker.caption);
+                    if (!authentic) {
+                        json.put(TIMED_UNTRUSTED, true);
+                    }
                     preferences.edit().putString(key, json.toString()).apply();
                 } catch (org.json.JSONException e) {
                     FileLog.e(e);
@@ -1333,6 +1346,9 @@ final class XmppBackend implements GatewayBackend {
         }
         try {
             org.json.JSONObject json = new org.json.JSONObject(stored);
+            if (json.optBoolean(TIMED_UNTRUSTED) && file.getEncryption() == Message.ENCRYPTION_AXOLOTL) {
+                return null;
+            }
             return new TimedMedia.Marker(json.getString("marker"), json.getInt("seconds"), json.optString("caption"));
         } catch (org.json.JSONException e) {
             FileLog.e(e);
@@ -1470,7 +1486,7 @@ final class XmppBackend implements GatewayBackend {
         String author = captionSender(list);
         for (Message message : allMessages((Conversation) list.getConversation())) {
             TodoLists.Change change = message.getType() == Message.TYPE_TEXT ? TodoLists.parseChange(message.getBody()) : null;
-            if (change != null && change.list.equals(list.getMessageId())) {
+            if (change != null && change.list.equals(list.getMessageId()) && mayChange(message, list)) {
                 state.apply(change, captionSender(message).equals(author), todoPeer(message), (int) (message.getTimeSent() / 1000));
             }
         }
@@ -1491,7 +1507,8 @@ final class XmppBackend implements GatewayBackend {
             }
         }
         TLRPC.TodoList todo = list == null ? null : TodoLists.parseList(list.getBody());
-        if (todo == null || !TodoLists.allows(todo, change, captionSender(message).equals(captionSender(list)))) {
+        if (todo == null || !mayChange(message, list)
+                || !TodoLists.allows(todo, change, captionSender(message).equals(captionSender(list)))) {
             // Shown as the text it is, rather than as a change that was not made.
             return null;
         }
@@ -1637,6 +1654,7 @@ final class XmppBackend implements GatewayBackend {
             return;
         }
         String key = pollKey(conversation, change.poll);
+        Conversation pollChat = conversation;
         if (!isRoom(conversation) && change.kind == Polls.Change.VOTE) {
             boolean ours = message.getStatus() != Message.STATUS_RECEIVED;
             Jid author = ours ? conversation.getAddress() : account.getJid();
@@ -1646,7 +1664,11 @@ final class XmppBackend implements GatewayBackend {
                     return;
                 }
                 key = room + "/" + change.poll;
+                pollChat = service.find(account, Jid.of(room));
             }
+        }
+        if (!mayChange(message, pollChat, change.poll)) {
+            return;
         }
         Polls.Record record = pollRecord(key);
         long time = message.getTimeSent();
@@ -2988,12 +3010,22 @@ final class XmppBackend implements GatewayBackend {
         return "u:" + (message.getCounterpart() == null ? "" : message.getCounterpart().asBareJid());
     }
 
+    /**
+     * Before the sender of a caption that came unencrypted or from a device not trusted. The caption may come before its
+     * file, so it is kept, but only an unencrypted file takes it; with any other it stays a message of its own.
+     */
+    private static final String CAPTION_UNTRUSTED = "untrusted:";
+
     /** The caption of a file message, or null. */
     private String captionOf(Message media) {
         if (captionUuids.isEmpty() && captionsLoaded) {
             return null;
         }
-        return ids.captionFor(captionSender(media), media.getUuid(), media.getRemoteMsgId());
+        String caption = ids.captionFor(captionSender(media), media.getUuid(), media.getRemoteMsgId());
+        if (caption == null && media.getEncryption() != Message.ENCRYPTION_AXOLOTL) {
+            caption = ids.captionFor(CAPTION_UNTRUSTED + captionSender(media), media.getUuid(), media.getRemoteMsgId());
+        }
+        return caption;
     }
 
     /** The caption messages among these whose file is among them too, from the same sender. */
@@ -3007,11 +3039,16 @@ final class XmppBackend implements GatewayBackend {
             return attached;
         }
         HashMap<String, String> mediaSenders = new HashMap<>();
+        HashSet<String> encryptedMedia = new HashSet<>();
         for (Message message : messages) {
             if (isMedia(message)) {
                 String sender = captionSender(message);
                 mediaSenders.put(message.getUuid(), sender);
                 if (message.getRemoteMsgId() != null) mediaSenders.put(message.getRemoteMsgId(), sender);
+                if (message.getEncryption() == Message.ENCRYPTION_AXOLOTL) {
+                    encryptedMedia.add(message.getUuid());
+                    if (message.getRemoteMsgId() != null) encryptedMedia.add(message.getRemoteMsgId());
+                }
             }
         }
         for (Message message : messages) {
@@ -3027,7 +3064,9 @@ final class XmppBackend implements GatewayBackend {
                 }
             }
             String[] caption = ids.captionOf(message.getUuid());
-            if (caption != null && caption[1].equals(mediaSenders.get(caption[0]))) {
+            String sender = caption == null ? null : mediaSenders.get(caption[0]);
+            if (sender != null && (caption[1].equals(sender)
+                    || caption[1].equals(CAPTION_UNTRUSTED + sender) && !encryptedMedia.contains(caption[0]))) {
                 attached.add(message.getUuid());
                 // Shown on its own before its file came: Telegram drops that message now.
                 int shownId = ids.findMessage(message.getUuid());
@@ -3198,6 +3237,46 @@ final class XmppBackend implements GatewayBackend {
                 && ((Conversation) message.getConversation()).getNextEncryption() == Message.ENCRYPTION_AXOLOTL;
     }
 
+    // A message may act on another one: a vote, a change to a list, a caption, a timer. Acting on an encrypted one takes
+    // an encrypted message from a trusted device, since any other could be the server's. It is the message acted on
+    // that decides, not the chat, so what was sent unencrypted goes on working.
+
+    /** Whether a message was decrypted here and came from a device we trust, or this one. */
+    private boolean isAuthentic(Message message) {
+        return message.getEncryption() == Message.ENCRYPTION_AXOLOTL && !isFromDistrusted(message);
+    }
+
+    /**
+     * Whether an encrypted message came from a device that is not trusted: one of a contact whose devices were verified
+     * that was not, one refused, or one of ours after it was ended. What ours sent before that stays as it was.
+     */
+    private boolean isFromDistrusted(Message message) {
+        if (message.getEncryption() != Message.ENCRYPTION_AXOLOTL || !(message.getConversation() instanceof Conversation)
+                || !message.getConversation().getAccount().getAxolotlService().isDistrusted(message.getFingerprint())) {
+            return false;
+        }
+        return message.getTimeSent() / 1000 > devices.endedAt(message.getFingerprint());
+    }
+
+    private boolean mayChange(Message change, Message target) {
+        return target.getEncryption() != Message.ENCRYPTION_AXOLOTL || isAuthentic(change);
+    }
+
+    /** As above, for a message known by its id only. One that isn't here counts as encrypted. */
+    private boolean mayChange(Message change, Conversation chat, String targetId) {
+        if (isAuthentic(change)) {
+            return true;
+        }
+        Message target = chat == null ? null : messageWithId(chat, targetId);
+        return target != null && mayChange(change, target);
+    }
+
+    /** A message by the id its sender gave it, from memory or storage, or null. */
+    private Message messageWithId(Conversation chat, String id) {
+        Message message = chat.findMessageWithUuidOrRemoteId(id, null, null);
+        return message != null ? message : DatabaseBackend.getInstance(context).getMessageWithUuidOrRemoteId(chat, id);
+    }
+
     private TLRPC.Message toTl(Message message, long peerId) {
         if (message.getType() == Message.TYPE_RTP_SESSION) {
             return callToTl(message, peerId);
@@ -3299,6 +3378,9 @@ final class XmppBackend implements GatewayBackend {
         if (cameUnencrypted(message)) {
             // Shown before the time, where Telegram puts the name of a channel post's author.
             tl.post_author = LocaleController.getString(R.string.PhogramNoEncryptionTitle);
+            tl.flags |= TLObject.FLAG_16;
+        } else if (isFromDistrusted(message)) {
+            tl.post_author = LocaleController.getString(R.string.PhogramFromUnverified);
             tl.flags |= TLObject.FLAG_16;
         }
         // What Telegram now holds, so a later download, edit or reaction reaches it as an edit.
@@ -6465,7 +6547,7 @@ final class XmppBackend implements GatewayBackend {
 
         @Override
         public long ownerOf(Message message) {
-            if (!(message.getConversation() instanceof Conversation) || isRoom(message)) {
+            if (!(message.getConversation() instanceof Conversation) || isRoom(message) || isFromDistrusted(message)) {
                 return 0;
             }
             return message.getStatus() == Message.STATUS_RECEIVED ? peerOf(message) : selfId;

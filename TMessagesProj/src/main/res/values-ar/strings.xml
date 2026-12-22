@@ -1556,6 +1556,7 @@
     <string name="PhogramAssistantSampleReply">هذا رد تجريبي يظهر بالطريقة التي ستظهر بها إجابات المساعد. سيُربط المساعد بخدمة الذكاء الاصطناعي في المرحلة القادمة.\n\nكتبتَ: %1$s</string>
     <string name="PhogramAssistantFailed">تعذّر على المساعد الرد هذه المرة. حاول مجدداً بعد قليل.</string>
     <string name="PhogramNoEncryptionTitle">غير مشفّرة</string>
+    <string name="PhogramFromUnverified">جهاز غير موثّق</string>
     <string name="PhogramNoEncryptionText">لا توجد مفاتيح تشفير لدى **%1$s**، فلم تُرسل رسالتك. إذا أرسلتها دون تشفير فسيستطيع الخادم قراءتها وحفظها.\n\nبعد الموافقة، اضغط على الرسالة الفاشلة لإرسالها مجدداً.</string>
     <string name="PhogramNoEncryptionRoomText">مجموعة **%1$s** عامة أو تخفي أعضاءها، فلا يمكن تشفير رسائلها، ولم تُرسل رسالتك. إذا أرسلتها دون تشفير فسيستطيع الخادم قراءتها وحفظها.\n\nبعد الموافقة، اضغط على الرسالة الفاشلة لإرسالها مجدداً.</string>
     <string name="PhogramNewDevice">أُضيف جهاز جديد إلى حساب %1$s، وستُقرأ الرسائل الجديدة عليه أيضاً.</string>

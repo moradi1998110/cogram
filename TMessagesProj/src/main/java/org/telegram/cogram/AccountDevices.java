@@ -82,6 +82,8 @@ final class AccountDevices {
 
     private static final String PREFERENCES = "phogram_devices";
     private static final String KEY_TTL_DAYS = "ttl_days";
+    /** When the device with a key was ended, in seconds, by its fingerprint. */
+    private static final String KEY_ENDED_AT = "ended_at_";
     /** Our device id once we saw it ended, so that a sign-out cut short goes on at the next start. */
     private static final String KEY_ENDED = "ended";
     /** Six months, Telegram's own default. */
@@ -163,6 +165,11 @@ final class AccountDevices {
         return keys.get(hash);
     }
 
+    /** When our device with this key was ended, in seconds; 0 when it was not. */
+    long endedAt(String fingerprint) {
+        return preferences.getLong(KEY_ENDED_AT + fingerprint, 0);
+    }
+
     /** Answers Telegram's requests for its devices page; null for any other request. */
     TLObject handle(TLObject request) {
         if (request instanceof TL_account.getAuthorizations) {
@@ -239,7 +246,7 @@ final class AccountDevices {
         }
         for (Card card : cards.values()) {
             if (card.ended > 0) {
-                refuse(account, card.deviceId);
+                refuse(account, card.deviceId, card.ended);
             }
         }
     }
@@ -348,7 +355,7 @@ final class AccountDevices {
             if (card.deviceId == own) {
                 worker.execute(() -> signOut(own));
             } else {
-                worker.execute(() -> refuse(account, card.deviceId));
+                worker.execute(() -> refuse(account, card.deviceId, card.ended));
             }
         }
     }
@@ -413,7 +420,7 @@ final class AccountDevices {
         for (int deviceId : deviceIds) {
             Card card = cards.get(deviceId);
             if (card != null && card.ended > 0) {
-                refuse(account, deviceId);
+                refuse(account, deviceId, card.ended);
                 continue;
             }
             XmppAxolotlSession session = sessions.get(deviceId);
@@ -571,13 +578,13 @@ final class AccountDevices {
             told = publish(account, card) || marked;
         }
         removed.remove(deviceId);
-        refuse(account, deviceId);
+        refuse(account, deviceId, card != null ? card.ended : System.currentTimeMillis() / 1000);
         FileLog.d("devices: ended a device" + (card != null ? " (Phogram)" : "") + (told ? "" : ", but it could not be told"));
         return told;
     }
 
     /** Takes a device that was ended off our OMEMO list, should it be there, and stops encrypting for it here. */
-    private void refuse(Account account, int deviceId) {
+    private void refuse(Account account, int deviceId, long ended) {
         AxolotlService axolotl = account.getAxolotlService();
         Set<Integer> listed = axolotl.getOwnDeviceIds();
         long now = SystemClock.elapsedRealtime();
@@ -588,6 +595,10 @@ final class AccountDevices {
         }
         for (XmppAxolotlSession session : axolotl.findOwnSessions()) {
             if (session.getDeviceId() == deviceId && session.getFingerprint() != null) {
+                String key = KEY_ENDED_AT + session.getFingerprint();
+                if (!preferences.contains(key)) {
+                    preferences.edit().putLong(key, ended).apply();
+                }
                 FingerprintStatus status = session.getTrust();
                 if (status != null && status.getTrust() != FingerprintStatus.Trust.UNTRUSTED) {
                     axolotl.setFingerprintTrust(session.getFingerprint(), status.toUntrusted());
@@ -616,7 +627,7 @@ final class AccountDevices {
                     retract(account, card.deviceId);
                 }
                 // An ended device puts itself back on the list when it connects, before it reads its mark.
-                refuse(account, card.deviceId);
+                refuse(account, card.deviceId, card.ended);
             } else if (card.active > 0 && seconds - card.active > idle) {
                 endDevice(account, card.deviceId, card);
             }
