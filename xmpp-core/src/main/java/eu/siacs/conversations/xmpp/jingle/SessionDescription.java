@@ -445,7 +445,7 @@ public class SessionDescription {
     }
 
     public static String checkNoNewline(final String input, final String message) {
-        if (CharMatcher.anyOf("\r\n").matchesAnyOf(message)) {
+        if (CharMatcher.anyOf("\r\n").matchesAnyOf(input)) {
             throw new IllegalArgumentException(message);
         }
         return input;

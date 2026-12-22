@@ -6,6 +6,6 @@ import im.conversations.android.annotation.XmlElement;
 public class Message extends Purpose {
 
     public Message() {
-        super(Purpose.class);
+        super(Message.class);
     }
 }
