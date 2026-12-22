@@ -9,6 +9,11 @@ import java.util.regex.Pattern;
 
 public class Patterns {
 
+    // Two runs of these must never meet in a pattern: matching a long text would then take
+    // quadratic time.
+    private static final String URI_CHARACTERS =
+            "[\\p{L}\\p{M}\\p{N}\\-._~:/?#\\[\\]@!$&'*+,;=%]";
+
     private static List<String> PUBLIC_URI_SCHEMES =
             Arrays.asList(
                     "tel", "xmpp", "http", "https", "geo", "mailto", "web+ap", "gemini", "magnet",
@@ -24,7 +29,7 @@ public class Patterns {
     public static final Pattern URIS_GENERIC_IN_TEXT = genericUri(PUBLIC_URI_SCHEMES, true);
     public static final Pattern URI_INTERNAL = genericUri(INTERNAL_URI_SCHEMES);
     public static final Pattern URI_TEL =
-            Pattern.compile("^tel:\\+?(\\d{1,4}[-./()\\s]?)*\\d{1,4}(;.*)?$");
+            Pattern.compile("^tel:\\+?\\d(?:[-./()\\s]?\\d)*(;.*)?$");
 
     public static final Pattern URI_HTTP = Pattern.compile("https?://\\S+");
     public static final Pattern URI_MUMBLE = Pattern.compile("mumble://\\S+");
@@ -48,7 +53,13 @@ public class Patterns {
                                                     assert s != null;
                                                     return Pattern.quote(s);
                                                 }))
-                        + "):[\\p{L}\\p{M}\\p{N}\\-._~:/?#\\[\\]@!$&'*+,;=%]+(\\([\\p{L}\\p{M}\\p{N}\\-._~:/?#\\[\\]@!$&'*+,;=%]+\\))*[\\p{L}\\p{M}\\p{N}\\-._~:/?#\\[\\]@!$&'*+,;=%]*"
+                        + "):"
+                        + URI_CHARACTERS
+                        + "+(?:(?:\\("
+                        + URI_CHARACTERS
+                        + "+\\))+"
+                        + URI_CHARACTERS
+                        + "*)?"
                         + (negativeLookbehind ? "(?<![.,?!])" : ""));
     }
 

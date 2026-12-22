@@ -115,9 +115,6 @@ public class XmlReader implements Closeable {
     }
 
     private Element readElement(final Tag.Start parent, final int depth) throws IOException {
-        if (depth >= XML_ELEMENT_MAX_DEPTH) {
-            throw new XmlMaxDepthReachedException();
-        }
         final var id = parent.getId();
         final var element = ExtensionFactory.create(id);
         ;
@@ -125,6 +122,7 @@ public class XmlReader implements Closeable {
         while (true) {
             final var tag = this.readTag();
             switch (tag) {
+                case Tag.Start ignored when depth + 1 >= XML_ELEMENT_MAX_DEPTH -> skipElement();
                 case Tag.Start innerStart -> {
                     final var child = this.readElement(innerStart, depth + 1);
                     element.addChild(child);
@@ -146,9 +144,18 @@ public class XmlReader implements Closeable {
         }
     }
 
-    public static class XmlMaxDepthReachedException extends IOException {
-        public XmlMaxDepthReachedException() {
-            super("Reached maximum depth of XML stream");
+    /**
+     * Reads past the element whose start tag was just read. Failing instead would end the stream before
+     * the stanza is counted, and the server would send it again on every connection.
+     */
+    private void skipElement() throws IOException {
+        int open = 1;
+        while (open > 0) {
+            switch (this.readTag()) {
+                case Tag.Start ignored -> open++;
+                case Tag.End ignored -> open--;
+                default -> {}
+            }
         }
     }
 

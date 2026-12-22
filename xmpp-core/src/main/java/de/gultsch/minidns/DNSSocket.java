@@ -62,7 +62,8 @@ final class DNSSocket implements Closeable {
                 }
             }
             evictInFlightQueries(new EOFException());
-        } catch (final IOException e) {
+        } catch (final IOException | RuntimeException e) {
+            // a malformed response must fail the queries, not end the process
             evictInFlightQueries(e);
         } finally {
             FileBackend.close(this.dataOutputStream);
@@ -162,10 +163,7 @@ final class DNSSocket implements Closeable {
     private DnsMessage readDNSMessage() throws IOException {
         final int length = this.dataInputStream.readUnsignedShort();
         byte[] data = new byte[length];
-        int read = 0;
-        while (read < length) {
-            read += this.dataInputStream.read(data, read, length - read);
-        }
+        this.dataInputStream.readFully(data);
         return NetworkDataSource.readDNSMessage(data);
     }
 

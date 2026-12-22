@@ -588,12 +588,6 @@ public class XmppConnection implements Runnable {
             this.changeState(target);
         } catch (final SocksSocketFactory.SocksProxyNotFoundException e) {
             this.changeState(Account.State.TOR_NOT_AVAILABLE);
-        } catch (final XmlReader.XmlMaxDepthReachedException e) {
-            Log.d(
-                    Config.LOGTAG,
-                    account.getJid().asBareJid()
-                            + ": elements in XML stream reached maximum depth");
-            this.changeState(Account.State.INCOMPATIBLE_SERVER);
         } catch (final EndOfStreamException e) {
             Log.d(Config.LOGTAG, account.getJid().asBareJid() + ": received stream close");
             this.changeState(Account.State.OFFLINE);
