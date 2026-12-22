@@ -719,31 +719,39 @@ public class SharedConfig {
         }
     }
 
-    public static void increaseBadPasscodeTries() {
-        badPasscodeTries++;
-        // Phogram: everything is erased after as many wrong passcodes as chosen, off unless chosen.
+    /**
+     * Phogram: counts a try and stores it, with the wait a wrong one brings, before the passcode is checked, so that
+     * ending the app during the check wins no try. When it cannot be stored the passcode must not be checked, and the
+     * count stays as it was. A right passcode sets the count back.
+     */
+    public static boolean beginPasscodeTry() {
+        synchronized (sync) {
+            SharedPreferences preferences = org.telegram.cogram.EncryptedPreferences.of(ApplicationLoader.applicationContext, "userconfing");
+            int tries = badPasscodeTries + 1;
+            if (preferences.edit().putInt("badPasscodeTries", tries)
+                    .putLong("passcodeRetryInMs", retryDelay(tries))
+                    .putLong("lastUptimeMillis", SystemClock.elapsedRealtime()).commit()) {
+                badPasscodeTries = tries;
+                return true;
+            }
+            // Memory took the change though the storage did not; it is put back, so that the next try is written again.
+            preferences.edit().putInt("badPasscodeTries", badPasscodeTries)
+                    .putLong("passcodeRetryInMs", passcodeRetryInMs)
+                    .putLong("lastUptimeMillis", lastUptimeMillis).apply();
+            return false;
+        }
+    }
+
+    private static long retryDelay(int tries) {
+        return tries < 3 ? 0 : Math.min(tries - 2, 6) * 5000L;
+    }
+
+    /** Phogram: the passcode of a try counted by {@link #beginPasscodeTry} was wrong. */
+    public static void onWrongPasscodeTry() {
+        // Everything is erased after as many wrong passcodes as chosen, off unless chosen.
         org.telegram.cogram.StrongLock.onWrongPasscode(badPasscodeTries);
         if (badPasscodeTries >= 3) {
-            switch (badPasscodeTries) {
-                case 3:
-                    passcodeRetryInMs = 5000;
-                    break;
-                case 4:
-                    passcodeRetryInMs = 10000;
-                    break;
-                case 5:
-                    passcodeRetryInMs = 15000;
-                    break;
-                case 6:
-                    passcodeRetryInMs = 20000;
-                    break;
-                case 7:
-                    passcodeRetryInMs = 25000;
-                    break;
-                default:
-                    passcodeRetryInMs = 30000;
-                    break;
-            }
+            passcodeRetryInMs = retryDelay(badPasscodeTries);
             lastUptimeMillis = SystemClock.elapsedRealtime();
         }
         saveConfig();

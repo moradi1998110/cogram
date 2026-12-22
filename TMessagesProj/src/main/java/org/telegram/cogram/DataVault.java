@@ -143,17 +143,17 @@ public final class DataVault {
     }
 
     /**
-     * The database Telegram opens for the account, or null while the data is kept plain. With a content key it is the
-     * one that key opens; while a passcode keeps that key shut, an empty one under a key that lives only until the app
+     * The database Telegram opens for the account, or null while the data is kept plain. With a content key, also when the
+     * data itself did not move to the app's key, it is the one that key opens; while a passcode keeps that key shut, an empty one under a key that lives only until the app
      * stops, so that nothing Telegram shows is readable before the passcode, and the one it opens after is kept as it
      * was. Without a content key it is the one the app's key opens. The ones no longer used are deleted.
      */
     public static CacheChoice cacheChoice(int account, File folder) {
         DataKey data = ready;
-        if (data == null) {
+        String name = cacheName();
+        if (CACHE_PLAIN.equals(name)) {
             return null;
         }
-        String name = cacheName();
         byte[] key = null;
         if (CACHE_CONTENT.equals(name)) {
             key = ContentKey.of(org.telegram.messenger.ApplicationLoader.applicationContext).derive("telegram-cache4-" + account);
@@ -161,7 +161,7 @@ public final class DataVault {
                 // Shut since it was asked.
                 name = CACHE_LOCKED;
             }
-        } else if (CACHE_DATA.equals(name)) {
+        } else if (CACHE_DATA.equals(name) && data != null) {
             key = data.derive("telegram-cache4-" + account);
         }
         if (CACHE_LOCKED.equals(name)) {
@@ -169,6 +169,8 @@ public final class DataVault {
             new java.security.SecureRandom().nextBytes(key);
             // What an earlier start left of it cannot be opened again.
             deleteCache(folder, CACHE_LOCKED);
+            // Nor does a plain one stay beside it, readable without the passcode; the engine fills the next one again.
+            deleteCache(folder, CACHE_PLAIN);
             return new CacheChoice(name, key, false);
         }
         if (key == null) {
@@ -187,7 +189,7 @@ public final class DataVault {
     public static String cacheName() {
         ContentKey content = ContentKey.of(org.telegram.messenger.ApplicationLoader.applicationContext);
         if (!content.exists()) {
-            return CACHE_DATA;
+            return ready == null ? CACHE_PLAIN : CACHE_DATA;
         }
         if (content.isOpen() || !content.needsPasscode() && content.openWithoutPasscode()) {
             return CACHE_CONTENT;

@@ -11937,6 +11937,9 @@
     <string name="PhogramAssistantFailed">The assistant couldn\'t answer this time. Try again in a moment.</string>
     <string name="PhogramNoEncryptionTitle">Not encrypted</string>
     <string name="PhogramFromUnverified">Unverified device</string>
+    <string name="PhogramAppReport">App report</string>
+    <string name="PhogramAppReportHint">What the app recorded about faults, its connection and the lock, to send to support. A crash may quote what was open, so look through it before you send it.</string>
+    <string name="PhogramPasscodeNotCounted">The phone could not save this try, so the passcode was not checked. Free some storage and try again.</string>
     <string name="PhogramNoEncryptionText">**%1$s** has no encryption keys, so your message wasn\'t sent. If you send it unencrypted, the server can read it and keep it.\n\nAfter you agree, tap the failed message to send it again.</string>
     <string name="PhogramNoEncryptionRoomText">**%1$s** is public or hides its members, so its messages can\'t be encrypted, and yours wasn\'t sent. If you send it unencrypted, the server can read it and keep it.\n\nAfter you agree, tap the failed message to send it again.</string>
     <string name="PhogramNewDevice">%1$s now has a new device. New messages will be readable on it too.</string>

@@ -2,6 +2,7 @@ package org.telegram.cogram;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.os.Build;
 import android.view.View;
 
@@ -24,6 +25,7 @@ public class BackgroundActivity extends UniversalFragment {
     private static final int ID_BATTERY = 3;
     private static final int ID_USAGE = 4;
     private static final int ID_VENDOR = 5;
+    private static final int ID_REPORT = 6;
 
     @Override
     protected CharSequence getTitle() {
@@ -68,6 +70,8 @@ public class BackgroundActivity extends UniversalFragment {
                     LocaleController.formatDateAudio(lastStop / 1000, false)));
         }
         items.add(UItem.asShadow(hint));
+        items.add(UItem.asButton(ID_REPORT, R.drawable.msg_log, LocaleController.getString(R.string.PhogramAppReport)));
+        items.add(UItem.asShadow(LocaleController.getString(R.string.PhogramAppReportHint)));
     }
 
     @Override
@@ -89,6 +93,9 @@ public class BackgroundActivity extends UniversalFragment {
                 break;
             case ID_VENDOR:
                 BackgroundHealth.openVendorSettings(activity);
+                break;
+            case ID_REPORT:
+                activity.startActivity(new Intent(activity, CrashReportActivity.class));
                 break;
         }
     }

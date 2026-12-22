@@ -215,18 +215,14 @@
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
 
+        <!-- Opened by the app only; test builds add an icon for it (config/debug/AndroidManifest.xml). -->
         <activity
             android:name="org.telegram.cogram.CrashReportActivity"
             android:label="Phogram Log"
             android:process=":report"
             android:taskAffinity="org.telegram.cogram.report"
             android:theme="@android:style/Theme.DeviceDefault"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+            android:exported="false" />
 
         <!-- In the report's process, where the app and its engine do not start. -->
         <activity

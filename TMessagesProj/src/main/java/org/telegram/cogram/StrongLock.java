@@ -411,7 +411,8 @@ public final class StrongLock {
 
     /**
      * The settings as they are now, written to the lock's log: the report's process cannot open the encrypted settings,
-     * and reads them there. Whether each is on, never a code.
+     * and reads them there. Never that the app erases itself, by a code or after wrong passcodes: whoever holds the
+     * phone could read it.
      */
     private static synchronized void logSettings() {
         try {
@@ -427,10 +428,7 @@ public final class StrongLock {
     }
 
     private static String settingsLine(ContentKey key, SharedPreferences preferences) {
-        int erase = preferences.getInt(ERASE_AFTER, 0);
         return "lock on screen off " + (preferences.getBoolean(SCREEN_OFF, false) ? "on" : "off")
-                + ", erase after " + (erase == 0 ? "never" : erase + " wrong passcodes")
-                + ", duress code " + (preferences.getString(DURESS_HASH, null) == null ? "none" : "set")
                 + ", fingerprint copy of the key " + (key.hasBiometric() ? "kept" : "none");
     }
 
@@ -447,8 +445,6 @@ public final class StrongLock {
         // are read in the app only, and the log below has them as of the last unlock or change.
         boolean inApp = !CrashReporter.isReportProcess();
         SharedPreferences preferences = inApp ? preferences() : null;
-        String duress = inApp ? preferences.getString(DURESS_HASH, null) : null;
-        int erase = inApp ? preferences.getInt(ERASE_AFTER, 0) : 0;
         if (inApp) {
             report.append("Settings: ").append(settingsLine(key, preferences)).append('\n');
         } else {
@@ -462,17 +458,6 @@ public final class StrongLock {
         }
         if (on && !key.describe().contains(", pair")) {
             problems.add("no key pair: what comes while locked cannot be sealed");
-        }
-        if (!inApp && hasDuressKey() && !on) {
-            problems.add("a duress code's keystore key is kept without a passcode");
-        }
-        if (duress != null && !duress.startsWith(DURESS_FORMAT)) {
-            problems.add("the duress code is kept in an earlier form");
-        } else if (duress != null && !hasDuressKey()) {
-            problems.add("the duress code's keystore key is missing, so the code would not be recognised");
-        }
-        if (!on && (duress != null || erase > 0)) {
-            problems.add("erase settings are kept without a passcode");
         }
         report.append("Checks now: ").append(problems.isEmpty() ? "ok" : LockLog.PROBLEM + android.text.TextUtils.join("; ", problems))
                 .append('\n');
@@ -497,23 +482,11 @@ public final class StrongLock {
         }
     }
 
-    private static boolean hasDuressKey() {
-        try {
-            java.security.KeyStore store = java.security.KeyStore.getInstance("AndroidKeyStore");
-            store.load(null);
-            return store.containsAlias(DURESS_ALIAS);
-        } catch (java.security.GeneralSecurityException | java.io.IOException | RuntimeException e) {
-            return false;
-        }
-    }
-
     /** Called with each wrong passcode; erases everything once there were as many as chosen. */
     public static void onWrongPasscode(int tries) {
         int limit = eraseAfter();
-        LockLog.event("wrong passcode, try " + tries + (limit > 0 ? " of " + limit : ""));
+        LockLog.event("wrong passcode, try " + tries);
         if (limit > 0 && tries >= limit) {
-            Log.w(TAG, "erasing after " + tries + " wrong passcodes");
-            LockLog.event("erasing after " + tries + " wrong passcodes");
             erase();
         }
     }
@@ -544,7 +517,8 @@ public final class StrongLock {
             makeDuressKey();
             hash = duressHash(code, salt);
         } catch (java.security.GeneralSecurityException | java.io.IOException | RuntimeException e) {
-            LockLog.problem("the duress code was not kept: " + e.getClass().getSimpleName());
+            // Not in the lock's log, which must not tell that there is such a code.
+            Log.w(TAG, "a code was not kept: " + e.getClass().getSimpleName());
             return false;
         }
         preferences().edit()
@@ -621,7 +595,6 @@ public final class StrongLock {
      */
     public static boolean checkDuress(String passcode) {
         if (matchesDuress(passcode)) {
-            LockLog.event("duress code entered: erasing");
             erase();
             return true;
         }
@@ -638,7 +611,6 @@ public final class StrongLock {
         }
         if (!hash.startsWith(DURESS_FORMAT)) {
             // Kept in an earlier form, which a copy of the settings could test: it goes, and is to be set again.
-            LockLog.event("a duress code of an earlier form was removed; it is to be set again");
             removeDuressCode();
             return false;
         }
@@ -651,7 +623,7 @@ public final class StrongLock {
                     duressHash(passcode, saltBytes).getBytes(java.nio.charset.StandardCharsets.US_ASCII));
         } catch (java.security.GeneralSecurityException | java.io.IOException | RuntimeException e) {
             // The keystore lost its key, or the phone is locked: no code is taken for the duress code.
-            LockLog.problem("the duress code was not checked: " + e.getClass().getSimpleName());
+            Log.w(TAG, "a code was not checked: " + e.getClass().getSimpleName());
             return false;
         }
     }

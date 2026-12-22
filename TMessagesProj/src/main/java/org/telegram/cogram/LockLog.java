@@ -38,7 +38,9 @@ import javax.crypto.spec.SecretKeySpec;
 public final class LockLog {
 
     private static final String TAG = "LockLog";
-    private static final String FILE = "phogram_lock.log";
+    private static final String FILE = "phogram_lock_2.log";
+    /** The log of earlier versions, which told more of the settings than it should; it is deleted. */
+    private static final String OLD_FILE = "phogram_lock.log";
     private static final String PURPOSE = "phogram-lock-log";
     private static final byte[] AAD = PURPOSE.getBytes(StandardCharsets.US_ASCII);
     static final String PROBLEM = "PROBLEM: ";
@@ -95,6 +97,10 @@ public final class LockLog {
     private static void append(Context context, byte[] key, String line) throws IOException, GeneralSecurityException {
         File file = new File(context.getFilesDir(), FILE);
         if (lines < 0) {
+            File old = new File(context.getFilesDir(), OLD_FILE);
+            if (old.exists() && !old.delete()) {
+                Log.w(TAG, "the old log was not deleted");
+            }
             lines = readLines(file).size();
         }
         try (OutputStream out = new FileOutputStream(file, true)) {

@@ -56,6 +56,7 @@ public final class MediaVault implements FileCodec.Codec {
         if (instance == null) {
             instance = new MediaVault(context);
             instance.deleteCopies();
+            UploadParts.forgetEarlier(instance.context);
             instance.wipeAtStart();
             // New files are written encrypted once there is a content key; Telegram reads them through the gateway.
             instance.setWriting(true);
@@ -482,6 +483,9 @@ public final class MediaVault implements FileCodec.Codec {
     /** Telegram's frames of animations and stickers, in its cache. */
     private static final String FRAMES = "acache";
     private static final String WIPING = ".wipe-";
+    /** A file Telegram has not finished loading (FileLoadOperation). */
+    private static final String UNFINISHED = ".temp";
+    private static final int CANCEL_WAIT_SECONDS = 2;
     /** What Telegram keeps of shown media at the top of its cache: pictures, previews, pieces of video and sound. */
     private static final String[] CACHED_MEDIA = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".mp4", ".webm", ".mov",
             ".ogg", ".oga", ".opus", ".mp3", ".m4a", ".wav", ".pdf", ".preload", ".pcache2"};
@@ -516,6 +520,8 @@ public final class MediaVault implements FileCodec.Codec {
                     return;
                 }
                 long started = android.os.SystemClock.elapsedRealtime();
+                // First what still loads, or it would go on writing to files that are deleted below.
+                cancelLoads();
                 int files = vault.wipeInPlace(System.currentTimeMillis());
                 LockLog.event("media: working set wiped as the app locked, files " + files + " in "
                         + (android.os.SystemClock.elapsedRealtime() - started) + " ms");
@@ -530,15 +536,65 @@ public final class MediaVault implements FileCodec.Codec {
         };
     }
 
+    /** Cancels Telegram's loads in every account, and waits a moment until they were told. */
+    private static void cancelLoads() {
+        java.util.List<Integer> accounts = new java.util.ArrayList<>();
+        for (int account = 0; account < org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT; account++) {
+            if (org.telegram.messenger.UserConfig.getInstance(account).isClientActivated()) {
+                accounts.add(account);
+            }
+        }
+        java.util.concurrent.CountDownLatch told = new java.util.concurrent.CountDownLatch(accounts.size());
+        for (int account : accounts) {
+            org.telegram.messenger.FileLoader.getInstance(account).cancelAllLoads(told::countDown);
+        }
+        try {
+            if (!told.await(CANCEL_WAIT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)) {
+                LockLog.problem("media: loads were not cancelled within " + CANCEL_WAIT_SECONDS + " s");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     /**
-     * What an earlier run left of the working set goes before Telegram starts: its media folders move aside at once,
-     * and are deleted in the background with the media of its cache from before this start.
+     * Deletes files older than cutoff that Telegram had not finished loading, with their notes of which parts are there.
+     * The file goes first: Telegram ignores notes without a file, but would take a file without its notes for whole.
+     */
+    private int wipeUnfinished(long cutoff) {
+        int count = 0;
+        File cache = context.getCacheDir();
+        File[] unfinished = cache.listFiles((folder, name) -> name.endsWith(UNFINISHED));
+        if (unfinished != null) {
+            for (File file : unfinished) {
+                if (!file.isFile() || file.lastModified() >= cutoff || !file.delete()) {
+                    continue;
+                }
+                count++;
+                String name = file.getName().substring(0, file.getName().length() - UNFINISHED.length());
+                for (String notes : new String[]{"_64.pt", "_64.iv"}) {
+                    File left = new File(cache, name + notes);
+                    if (left.exists() && !left.delete()) {
+                        android.util.Log.w("MediaVault", "not deleted: the notes of an unfinished load");
+                    }
+                }
+            }
+        }
+        return count;
+    }
+
+    /**
+     * What an earlier run left of the working set goes before Telegram starts: its unfinished loads and its media
+     * folders, which move aside, at once; those are deleted in the background with the media of its cache from before
+     * this start.
      */
     private void wipeAtStart() {
         if (!key.exists()) {
             return;
         }
         long cutoff = System.currentTimeMillis();
+        // Not in the background, where Telegram may already go on with one of them.
+        wipeUnfinished(Long.MAX_VALUE);
         File files = context.getFilesDir();
         File telegram = new File(files, TELEGRAM_FILES);
         if (telegram.isDirectory() && !telegram.renameTo(new File(files, TELEGRAM_FILES + WIPING + cutoff))) {
@@ -563,7 +619,7 @@ public final class MediaVault implements FileCodec.Codec {
 
     /** Deletes the working set's files older than cutoff, keeping the folders Telegram holds on to. */
     private int wipeInPlace(long cutoff) {
-        int count = 0;
+        int count = wipeUnfinished(cutoff);
         File files = context.getFilesDir();
         File telegram = new File(files, TELEGRAM_FILES);
         File[] folders = telegram.listFiles();

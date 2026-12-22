@@ -1181,8 +1181,14 @@ public class PasscodeActivity extends BaseFragment implements NotificationCenter
                 onPasscodeError();
                 return;
             }
-            if (!SharedConfig.checkPasscode(password)) {
-                SharedConfig.increaseBadPasscodeTries();
+            boolean counted = SharedConfig.beginPasscodeTry();
+            if (!counted) {
+                Toast.makeText(getParentActivity(), LocaleController.getString(R.string.PhogramPasscodeNotCounted), Toast.LENGTH_LONG).show();
+            }
+            if (!counted || !SharedConfig.checkPasscode(password)) {
+                if (counted) {
+                    SharedConfig.onWrongPasscodeTry();
+                }
                 passwordEditText.setText("");
                 for (CodeNumberField f : codeFieldContainer.codeField) {
                     f.setText("");
