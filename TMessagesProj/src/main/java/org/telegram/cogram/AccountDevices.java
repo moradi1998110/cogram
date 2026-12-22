@@ -707,7 +707,7 @@ final class AccountDevices {
         Card card = new Card();
         card.deviceId = ended == null ? 0 : deviceId(item);
         // The mark says that the device was ended, whatever its time says.
-        card.ended = ended == null ? 0 : Math.max(1, endedAt(ended.getAttribute("at")));
+        card.ended = ended == null ? 0 : Math.max(1, endTime(ended.getAttribute("at")));
         card.marked = true;
         return card.deviceId > 0 ? card : null;
     }
@@ -739,7 +739,7 @@ final class AccountDevices {
         card.resource = clean(device.getAttribute("resource"));
         card.created = seconds(device.getAttribute("created"));
         card.active = seconds(device.getAttribute("active"));
-        card.ended = endedAt(device.getAttribute("ended"));
+        card.ended = endTime(device.getAttribute("ended"));
         return card;
     }
 
@@ -845,7 +845,7 @@ final class AccountDevices {
      * When a device was ended; 0 when it was not. Not compared with this phone's clock, which whoever holds an ended
      * phone can set.
      */
-    private static long endedAt(String text) {
+    private static long endTime(String text) {
         try {
             return text == null ? 0 : Math.max(0, Long.parseLong(text));
         } catch (NumberFormatException e) {

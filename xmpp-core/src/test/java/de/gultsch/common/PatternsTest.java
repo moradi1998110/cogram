@@ -14,7 +14,7 @@ public class PatternsTest {
     @Test
     public void matchesUris() {
         assertTrue(Patterns.URI_GEO.matcher("geo:33.3,44.4?q=33.3,44.4(Baghdad)").matches());
-        assertTrue(Patterns.URI_GENERIC.matcher("https://example.com/a_(b)_(c)d").matches());
+        assertTrue(Patterns.URI_GENERIC.matcher("https://example.com/a_(b)(c)d").matches());
         assertFalse(Patterns.URI_GENERIC.matcher("https://example.com/a(b").matches());
         assertFalse(Patterns.URI_GEO.matcher("geo:").matches());
     }
