@@ -407,6 +407,12 @@ public class ConnectionsManager extends BaseController {
             } else if (response instanceof TLRPC.Updates) {
                 AccountInstance.getInstance(currentAccount).getMessagesController().processUpdates((TLRPC.Updates) response, false);
             }
+            // As the native path does: a file part's bytes, sent or received, are outside Java's memory until freed. A
+            // caller that keeps an answer's has set disableFree.
+            object.freeResources();
+            if (response != null) {
+                response.freeResources();
+            }
         }));
     }
 

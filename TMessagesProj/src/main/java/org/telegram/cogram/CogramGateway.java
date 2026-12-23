@@ -152,14 +152,23 @@ public final class CogramGateway {
     private final int account;
     private final DispatchQueue queue = new DispatchQueue("cogramGateway");
     private final DispatchQueue mediaQueue = new DispatchQueue("cogramGatewayMedia");
-    // A post's file is served as it downloads, each part waiting for its bytes, so each request has a thread.
-    private static final java.util.concurrent.ExecutorService POST_MEDIA = java.util.concurrent.Executors.newCachedThreadPool();
+    // A post's file is served as it downloads, each part waiting for its bytes on a thread of its own. Telegram may ask
+    // for many parts at once, so only this many wait and the rest queue: a thread for each used up the process.
+    private static final int POST_MEDIA_THREADS = 32;
+    private static final java.util.concurrent.ExecutorService POST_MEDIA = postMediaThreads();
     private final UploadParts uploads = new UploadParts();
     private volatile GatewayBackend backend;
 
     private final NotifySettingsStore notifySettings;
     // Only the first account has a backend, so only it keeps scheduled messages.
     private final ScheduledMessages scheduled;
+
+    private static java.util.concurrent.ExecutorService postMediaThreads() {
+        java.util.concurrent.ThreadPoolExecutor threads = new java.util.concurrent.ThreadPoolExecutor(POST_MEDIA_THREADS,
+                POST_MEDIA_THREADS, 60, java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.LinkedBlockingQueue<>());
+        threads.allowCoreThreadTimeOut(true);
+        return threads;
+    }
 
     private CogramGateway(int account) {
         this.account = account;
