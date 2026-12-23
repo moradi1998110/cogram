@@ -1,13 +1,14 @@
 name: Unit tests
 
-# Phogram's unit tests and how much of its code they run. They need no device, and no R8 as check.yml does.
+# Phogram's unit tests and how much of its code they run. They need no device, and no R8 as check.yml does. Not on
+# pushes to main: what gets there ran on dev or in its pull request, and check.yml and security.yml already download
+# every library at once there, which Maven Central has refused before (429).
 on:
   workflow_dispatch:
   pull_request:
   push:
     branches:
       - dev
-      - main
 
 permissions:
   contents: read
@@ -44,7 +45,18 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: gradle
+
+      # The libraries check.yml and the builds saved, read but never saved here: this job needs fewer of them, and a
+      # smaller copy under the shared key would leave the release builds to download the rest.
+      - name: Restore the Gradle cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          # Written as setup-java writes them, or GitHub takes it for another cache.
+          path: |
+            /home/runner/.gradle/caches
+            /home/runner/.gradle/wrapper
+          key: unit-tests-read-only
+          restore-keys: setup-java-Linux-x64-gradle-
 
       - name: Install Android SDK packages
         run: |

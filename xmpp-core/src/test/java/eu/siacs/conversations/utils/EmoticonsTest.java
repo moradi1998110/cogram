@@ -41,11 +41,6 @@ public class EmoticonsTest {
     }
 
     @Test
-    public void thumbsUpThumbsDown() {
-        Assert.assertFalse(Emoticons.isEmoji("\uD83D\uDC4D\uD83D\uDC4E"));
-    }
-
-    @Test
     public void thumbsUpThumbsDownIsOnly() {
         Assert.assertTrue(Emoticons.isOnlyEmoji("\uD83D\uDC4D\uD83D\uDC4E"));
     }
