@@ -616,12 +616,20 @@ public class ConnectionsManager extends BaseController {
 
     public void cancelRequest(int token, boolean notifyServer, Runnable onCancelled) {
         Utilities.stageQueue.postRunnable(() -> {
+            if (CogramGateway.ENABLED) {
+                // Phogram: no native request confirms the cancel. Without this a load cancelled with parts on the way,
+                // as when the app locks, never ends, and Telegram goes on showing it as loading.
+                if (onCancelled != null) {
+                    Utilities.stageQueue.postRunnable(onCancelled);
+                }
+                return;
+            }
             if (onCancelled != null) {
                 listenCancel(token, () -> {
                     Utilities.stageQueue.postRunnable(onCancelled);
                 });
             }
-            if (!CogramGateway.ENABLED) native_cancelRequest(currentAccount, token, notifyServer);
+            native_cancelRequest(currentAccount, token, notifyServer);
         });
     }
 
