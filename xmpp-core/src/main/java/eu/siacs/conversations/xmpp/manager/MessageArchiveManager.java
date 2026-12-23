@@ -37,6 +37,9 @@ import java.util.concurrent.TimeoutException;
 
 public class MessageArchiveManager extends AbstractManager {
 
+    // An archive that keeps answering with nothing would be asked for ever.
+    private static final int MAX_EMPTY_PAGES = 10;
+
     private final XmppConnectionService mXmppConnectionService;
 
     private Preferences.Default currentArchivingPreferences;
@@ -348,7 +351,8 @@ public class MessageArchiveManager extends AbstractManager {
         Element relevant = query.getPagingOrder() == PagingOrder.NORMAL ? last : first;
         boolean abort =
                 (!query.isCatchup() && query.getTotalCount() >= Config.PAGE_SIZE)
-                        || query.getTotalCount() >= Config.MAM_MAX_MESSAGES;
+                        || query.getTotalCount() >= Config.MAM_MAX_MESSAGES
+                        || query.emptyPages() >= MAX_EMPTY_PAGES;
         if (query.getConversation() != null) {
             query.getConversation().setFirstMamReference(first == null ? null : first.getContent());
         }
@@ -563,6 +567,8 @@ public class MessageArchiveManager extends AbstractManager {
         private HashSet<ReceiptRequest> pendingReceiptRequests = new HashSet<>();
         private HashSet<ReceiptRequest> receiptRequests = new HashSet<>();
         private int totalCount = 0;
+        private int totalBefore = 0;
+        private int emptyBefore = 0;
         private int actualCount = 0;
         private int actualInThisQuery = 0;
         private long start;
@@ -591,10 +597,17 @@ public class MessageArchiveManager extends AbstractManager {
             this.queryId = new BigInteger(50, SECURE_RANDOM).toString(32);
         }
 
+        /** How many pages in a row, this one included, brought nothing. */
+        private int emptyPages() {
+            return totalCount == totalBefore ? emptyBefore + 1 : 0;
+        }
+
         private Query page(String reference) {
             Query query = new Query(new MamReference(this.start, reference), this.end);
             query.conversation = conversation;
             query.totalCount = totalCount;
+            query.totalBefore = totalCount;
+            query.emptyBefore = emptyPages();
             query.actualCount = actualCount;
             query.pendingReceiptRequests = pendingReceiptRequests;
             query.receiptRequests = receiptRequests;

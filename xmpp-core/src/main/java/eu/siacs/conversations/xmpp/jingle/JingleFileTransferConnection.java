@@ -49,6 +49,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedList;
 import java.util.List;
@@ -68,6 +69,8 @@ import org.webrtc.IceCandidate;
 
 public class JingleFileTransferConnection extends AbstractJingleConnection
         implements Transport.Callback, Transferable {
+
+    private static final int MAX_PENDING_ICE_CANDIDATES = 512;
 
     private final Message message;
 
@@ -751,7 +754,7 @@ public class JingleFileTransferConnection extends AbstractJingleConnection
         final var localContentMap = getLocalContentMap();
         if (localContentMap == null) {
             Log.d(Config.LOGTAG, "transport not ready. add pending ice candidate");
-            this.pendingIncomingIceCandidates.addAll(iceCandidates);
+            addPendingIceCandidates(iceCandidates);
         } else {
             webRTCDataChannelTransport.addIceCandidates(iceCandidates);
         }
@@ -764,7 +767,13 @@ public class JingleFileTransferConnection extends AbstractJingleConnection
         final var iceCandidates =
                 WebRTCDataChannelTransport.iceCandidatesOf(
                         contentName, credentials, webRTCDataChannelTransportInfo.getCandidates());
-        this.pendingIncomingIceCandidates.addAll(iceCandidates);
+        addPendingIceCandidates(iceCandidates);
+    }
+
+    private void addPendingIceCandidates(final Collection<IceCandidate> iceCandidates) {
+        if (this.pendingIncomingIceCandidates.size() < MAX_PENDING_ICE_CANDIDATES) {
+            this.pendingIncomingIceCandidates.addAll(iceCandidates);
+        }
     }
 
     private void receiveTransportInfo(
@@ -1531,6 +1540,7 @@ public class JingleFileTransferConnection extends AbstractJingleConnection
             Log.d(Config.LOGTAG, "file receiver attempting to receive " + total + " bytes");
             final var sha1Hasher = Hashing.sha1().newHasher();
             final var sha256Hasher = Hashing.sha256().newHasher();
+            List<FileTransferDescription.Hash> hashes = null;
             try (final var fileOutputStream = openFileOutputStream()) {
                 final var buffer = new byte[4096];
                 while (total - transmitted > 0) {
@@ -1548,7 +1558,7 @@ public class JingleFileTransferConnection extends AbstractJingleConnection
                 Log.d(
                         Config.LOGTAG,
                         "written " + transmitted + " bytes to " + file.getAbsolutePath());
-                final List<FileTransferDescription.Hash> hashes =
+                hashes =
                         ImmutableList.of(
                                 new FileTransferDescription.Hash(
                                         sha1Hasher.hash().asBytes(),
@@ -1556,13 +1566,17 @@ public class JingleFileTransferConnection extends AbstractJingleConnection
                                 new FileTransferDescription.Hash(
                                         sha256Hasher.hash().asBytes(),
                                         FileTransferDescription.Algorithm.SHA_256));
-                complete.set(hashes);
             } catch (final Exception e) {
+                hashes = null;
                 // Phogram: a transfer cut short is not resumed; its part would look whole once the codec put it in place.
                 if (file.delete()) {
                     Log.d(Config.LOGTAG, "deleted the part of a file transfer that failed");
                 }
                 complete.setException(e);
+            }
+            // Only now: closing the stream is what checks the authentication tag.
+            if (hashes != null) {
+                complete.set(hashes);
             }
             Log.d(Config.LOGTAG, "waiting for transport to terminate before stopping thread");
             awaitTransportTermination();

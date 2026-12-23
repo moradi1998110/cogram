@@ -22,7 +22,7 @@ from pathlib import Path
 import anthropic
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 log = logging.getLogger("assistant-proxy")
 
@@ -30,6 +30,8 @@ MODEL = os.environ.get("ASSISTANT_MODEL", "claude-opus-5-5")
 EFFORT = os.environ.get("ASSISTANT_EFFORT", "medium")
 MAX_TOKENS = int(os.environ.get("ASSISTANT_MAX_TOKENS", "64000"))
 DAILY_REQUESTS = int(os.environ.get("ASSISTANT_DAILY_REQUESTS", "200"))
+DAILY_TOKENS = int(os.environ.get("ASSISTANT_DAILY_TOKENS", "5000000"))
+MAX_BODY_BYTES = int(os.environ.get("ASSISTANT_MAX_BODY_BYTES", "4000000"))
 MAX_HISTORY_MESSAGES = int(os.environ.get("ASSISTANT_MAX_HISTORY", "60"))
 TOKENS_FILE = Path(os.environ.get("ASSISTANT_TOKENS_FILE", "tokens.json"))
 USAGE_DB = Path(os.environ.get("ASSISTANT_USAGE_DB", "usage.sqlite3"))
@@ -74,11 +76,12 @@ class Usage:
         )
         self.db.commit()
 
-    def take(self, user: str) -> bool:
-        day = time.strftime("%Y-%m-%d")
+    def take(self, user: str, day: str) -> bool:
         with self.lock:
-            row = self.db.execute("SELECT requests FROM usage WHERE user = ? AND day = ?", (user, day)).fetchone()
-            if row and row[0] >= DAILY_REQUESTS:
+            row = self.db.execute(
+                "SELECT requests, input_tokens + output_tokens FROM usage WHERE user = ? AND day = ?", (user, day)
+            ).fetchone()
+            if row and (row[0] >= DAILY_REQUESTS or row[1] >= DAILY_TOKENS):
                 return False
             self.db.execute(
                 "INSERT INTO usage VALUES (?, ?, 1, 0, 0) ON CONFLICT(user, day) DO UPDATE SET requests = requests + 1",
@@ -87,8 +90,7 @@ class Usage:
             self.db.commit()
             return True
 
-    def record(self, user: str, input_tokens: int, output_tokens: int) -> None:
-        day = time.strftime("%Y-%m-%d")
+    def record(self, user: str, day: str, input_tokens: int, output_tokens: int) -> None:
         with self.lock:
             self.db.execute(
                 "UPDATE usage SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ? WHERE user = ? AND day = ?",
@@ -109,8 +111,26 @@ class ChatRequest(BaseModel):
     messages: list[ChatMessage] = Field(min_length=1)
 
 
+async def read_body(request: Request) -> bytes:
+    """The request's body, refused as soon as it is larger than any conversation."""
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="the conversation is too long")
+    return bytes(body)
+
+
 def event(payload: dict) -> str:
     return "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
+
+
+def record_spent(user: str, day: str, response) -> None:
+    try:
+        spent = response.current_message_snapshot.usage
+    except AssertionError:
+        return  # Nothing had come yet.
+    usage.record(user, day, spent.input_tokens, spent.output_tokens)
 
 
 @app.get("/health")
@@ -119,19 +139,25 @@ async def health() -> dict:
 
 
 @app.post("/v1/chat")
-async def chat(body: ChatRequest, request: Request, authorization: str = Header(default="")):
+async def chat(request: Request, authorization: str = Header(default="")):
+    # The token first: nothing of a stranger's request is read.
     token = authorization.removeprefix("Bearer ").strip()
     user = load_tokens().get(token)
     if not token or user is None:
         raise HTTPException(status_code=401, detail="unknown token")
-    if not usage.take(user):
-        raise HTTPException(status_code=429, detail="daily limit reached")
+    try:
+        body = ChatRequest.model_validate_json(await read_body(request))
+    except ValidationError:
+        raise HTTPException(status_code=422, detail="not a conversation")
 
     history = [m.model_dump() for m in body.messages][-MAX_HISTORY_MESSAGES:]
     if history[0]["role"] != "user":
         history = history[1:]
     if not history or history[-1]["role"] != "user":
         raise HTTPException(status_code=400, detail="the conversation must end with the user's message")
+    day = time.strftime("%Y-%m-%d")
+    if not usage.take(user, day):
+        raise HTTPException(status_code=429, detail="daily limit reached")
 
     async def stream():
         try:
@@ -146,13 +172,16 @@ async def chat(body: ChatRequest, request: Request, authorization: str = Header(
                 betas=["server-side-fallback-2026-07-01"],
                 fallbacks="default",
             ) as response:
-                async for text in response.text_stream:
-                    if await request.is_disconnected():
-                        # The user pressed stop: leaving the block closes the request to Claude.
-                        return
-                    yield event({"type": "delta", "text": text})
-                final = await response.get_final_message()
-            usage.record(user, final.usage.input_tokens, final.usage.output_tokens)
+                try:
+                    async for text in response.text_stream:
+                        if await request.is_disconnected():
+                            # The user pressed stop: leaving the block closes the request to Claude.
+                            return
+                        yield event({"type": "delta", "text": text})
+                    final = await response.get_final_message()
+                finally:
+                    # Also for a reply stopped or failed on the way: at least its input was billed.
+                    record_spent(user, day, response)
             if final.stop_reason == "refusal":
                 yield event({"type": "error", "code": "refusal", "message": "The assistant cannot help with this request."})
                 return

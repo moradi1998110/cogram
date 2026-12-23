@@ -7,16 +7,11 @@ import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Build;
 import android.os.PersistableBundle;
-import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.core.content.pm.ShortcutInfoCompat;
 import androidx.core.content.pm.ShortcutManagerCompat;
 import com.google.common.base.Joiner;
-import com.google.common.collect.ImmutableList;
-import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
-import com.google.common.collect.Maps;
-import eu.siacs.conversations.Config;
 import eu.siacs.conversations.entities.Account;
 import eu.siacs.conversations.entities.Contact;
 import eu.siacs.conversations.entities.MucOptions;
@@ -24,9 +19,8 @@ import eu.siacs.conversations.ui.ConversationsActivity;
 import eu.siacs.conversations.ui.StartConversationActivity;
 import eu.siacs.conversations.utils.ReplacingSerialSingleThreadExecutor;
 import eu.siacs.conversations.xmpp.Jid;
-import java.util.Collection;
-import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class ShortcutService {
 
@@ -36,6 +30,8 @@ public class ShortcutService {
     private final ReplacingSerialSingleThreadExecutor replacingSerialSingleThreadExecutor =
             new ReplacingSerialSingleThreadExecutor(ShortcutService.class.getSimpleName());
 
+    private final AtomicBoolean removed = new AtomicBoolean();
+
     public ShortcutService(final XmppConnectionService xmppConnectionService) {
         this.xmppConnectionService = xmppConnectionService;
     }
@@ -44,10 +40,26 @@ public class ShortcutService {
         refresh(false);
     }
 
+    /**
+     * Phogram: Telegram makes the launcher's shortcuts, and only as its lock allows. The ones made here showed
+     * contacts' names and pictures at all times, so those of earlier versions are taken away and none is made.
+     */
     public void refresh(final boolean forceUpdate) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
-            final Runnable r = () -> refreshImpl(forceUpdate);
-            replacingSerialSingleThreadExecutor.execute(r);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1
+                && removed.compareAndSet(false, true)) {
+            replacingSerialSingleThreadExecutor.execute(this::removeShortcuts);
+        }
+    }
+
+    private void removeShortcuts() {
+        final var ids = new ArrayList<String>();
+        for (final var shortcut : ShortcutManagerCompat.getDynamicShortcuts(xmppConnectionService)) {
+            if (shortcut.getId().indexOf(ID_SEPARATOR) >= 0) {
+                ids.add(shortcut.getId());
+            }
+        }
+        if (!ids.isEmpty()) {
+            ShortcutManagerCompat.removeDynamicShortcuts(xmppConnectionService, ids);
         }
     }
 
@@ -57,49 +69,6 @@ public class ShortcutService {
             ShortcutManager shortcutManager =
                     xmppConnectionService.getSystemService(ShortcutManager.class);
             shortcutManager.reportShortcutUsed(getShortcutId(contact));
-        }
-    }
-
-    @TargetApi(25)
-    private void refreshImpl(final boolean forceUpdate) {
-        final var frequentContacts = xmppConnectionService.databaseBackend.getFrequentContacts(30);
-        final var accounts =
-                ImmutableMap.copyOf(
-                        Maps.uniqueIndex(xmppConnectionService.getAccounts(), Account::getUuid));
-        final var contactBuilder = new ImmutableMap.Builder<FrequentContact, Contact>();
-        final var count = new AtomicInteger();
-        for (final var frequentContact : frequentContacts) {
-            final Account account = accounts.get(frequentContact.account);
-            if (account == null) {
-                continue;
-            }
-            final var contact = account.getRoster().getContact(frequentContact.contact);
-            if (contact.isSelf()) {
-                continue;
-            }
-            if (count.getAndIncrement() < 4) {
-                contactBuilder.put(frequentContact, contact);
-            }
-        }
-        final var contacts = contactBuilder.build();
-        final var current = ShortcutManagerCompat.getDynamicShortcuts(xmppConnectionService);
-        boolean needsUpdate = forceUpdate || contactsChanged(contacts.values(), current);
-        if (!needsUpdate) {
-            Log.d(Config.LOGTAG, "skipping shortcut update");
-            return;
-        }
-        final var newDynamicShortcuts = new ImmutableList.Builder<ShortcutInfoCompat>();
-        for (final var entry : contacts.entrySet()) {
-            final var contact = entry.getValue();
-            final var conversation = entry.getKey().conversation;
-            final var shortcut = getShortcutInfo(contact, conversation);
-            newDynamicShortcuts.add(shortcut);
-        }
-        if (ShortcutManagerCompat.setDynamicShortcuts(
-                xmppConnectionService, newDynamicShortcuts.build())) {
-            Log.d(Config.LOGTAG, "updated dynamic shortcuts");
-        } else {
-            Log.d(Config.LOGTAG, "unable to update dynamic shortcuts");
         }
     }
 
@@ -139,29 +108,6 @@ public class ShortcutService {
         final var extras = new PersistableBundle();
         extras.putString(ConversationsActivity.EXTRA_CONVERSATION, conversation);
         builder.setExtras(extras);
-    }
-
-    private static boolean contactsChanged(
-            final Collection<Contact> needles, final List<ShortcutInfoCompat> haystack) {
-        for (final Contact needle : needles) {
-            if (!contactExists(needle, haystack)) {
-                return true;
-            }
-        }
-        return needles.size() != haystack.size();
-    }
-
-    @TargetApi(25)
-    private static boolean contactExists(
-            final Contact needle, final List<ShortcutInfoCompat> haystack) {
-        for (final ShortcutInfoCompat shortcutInfo : haystack) {
-            final var label = shortcutInfo.getShortLabel();
-            if (getShortcutId(needle).equals(shortcutInfo.getId())
-                    && needle.getDisplayName().equals(label.toString())) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static String getShortcutId(final Contact contact) {

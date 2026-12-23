@@ -109,6 +109,7 @@ final class XmppBackend implements GatewayBackend {
     // Marks, among a contact's known devices, that their whole list was seen and not only single ones.
     private static final String DEVICES_LISTED = "listed";
     private static final String PREFERENCE_DEVICES = "devices_";
+    private static final String PREFERENCE_NEW_DEVICE = "new_device_";
     private static final long MEDIA_HOST_RETRY_MS = 60_000;
     private static final long ROOM_SETTLE_MS = 3_000;
     private static final String TEXT_UNREADABLE = "🔒";
@@ -925,10 +926,15 @@ final class XmppBackend implements GatewayBackend {
             if (listed) {
                 all.add(DEVICES_LISTED);
             }
+            boolean isNew = added && known.contains(DEVICES_LISTED);
             if (all.size() != known.size()) {
-                preferences.edit().putStringSet(key, all).apply();
+                SharedPreferences.Editor editor = preferences.edit().putStringSet(key, all);
+                if (isNew) {
+                    editor.putBoolean(newDeviceKey(account, owner), true);
+                }
+                editor.apply();
             }
-            return added && known.contains(DEVICES_LISTED);
+            return isNew;
         }
     }
 
@@ -968,7 +974,8 @@ final class XmppBackend implements GatewayBackend {
         TLRPC.TL_messageActionCustomAction action = new TLRPC.TL_messageActionCustomAction();
         // With a verified contact the engine sends nothing to the new device yet.
         boolean held = conversation.getAccount().getAxolotlService().hasVerifiedKeys(owner.toString());
-        action.message = LocaleController.formatString(held ? R.string.PhogramNewDeviceHeld : R.string.PhogramNewDevice, UserObject.getUserName(user));
+        action.message = LocaleController.formatString(held ? R.string.PhogramNewDeviceHeld
+                : room ? R.string.PhogramNewDevice : R.string.PhogramNewDeviceAsk, UserObject.getUserName(user));
         TLRPC.TL_messageService tl = new TLRPC.TL_messageService();
         tl.id = ids.messageId("new-device:" + java.util.UUID.randomUUID(), time);
         tl.date = (int) (time / 1000);
@@ -1204,6 +1211,12 @@ final class XmppBackend implements GatewayBackend {
      */
     private void whenEncryptionDecided(Conversation conversation, Message message,
                                        java.util.function.Consumer<String> failed, Runnable send) {
+        whenEncryptionDecided(conversation, message, true, failed, send);
+    }
+
+    /** With {@code asks} false, for what goes out by itself, a contact's new device is not asked about first. */
+    private void whenEncryptionDecided(Conversation conversation, Message message, boolean asks,
+                                       java.util.function.Consumer<String> failed, Runnable send) {
         String uuid = message.getUuid();
         if (isRoom(conversation) && message.getType() == Message.TYPE_TEXT) {
             sendTimings.queued(uuid, conversation.getMucOptions().getMembers().size());
@@ -1237,11 +1250,31 @@ final class XmppBackend implements GatewayBackend {
                 } else if (preferences.contains(consent)) {
                     preferences.edit().remove(consent).apply();
                 }
+                if (asks && encryption == Message.ENCRYPTION_AXOLOTL && awaitsDeviceAnswer(conversation)) {
+                    failed.accept(CogramGateway.ERROR_DEVICE_NEW);
+                    return;
+                }
+            } else if (!mayGoUnencrypted(conversation)) {
+                failed.accept(CogramGateway.ERROR_NO_ENCRYPTION);
+                return;
             }
             message.setEncryption(encryption);
             sendTimings.ready(uuid);
             send.run();
         });
+    }
+
+    /** Whether a contact has a new device the user has not agreed to send to; with verified ones the engine holds it back itself. */
+    private boolean awaitsDeviceAnswer(Conversation conversation) {
+        return !isRoom(conversation)
+                && preferences.contains(newDeviceKey(conversation.getAccount(), conversation.getAddress()))
+                && !conversation.getAccount().getAxolotlService().hasVerifiedKeys(conversation.getAddress().asBareJid().toString());
+    }
+
+    /** Whether the user agreed to write here unencrypted, and nothing here is encrypted since. */
+    private boolean mayGoUnencrypted(Conversation conversation) {
+        return !(isRoom(conversation) && conversation.getNextEncryption() == Message.ENCRYPTION_AXOLOTL)
+                && preferences.getBoolean(unencryptedKey(conversation.getAccount(), conversation.getAddress()), false);
     }
 
     /** Whether messages to this room would go unencrypted without the user having agreed to it. */
@@ -1265,6 +1298,20 @@ final class XmppBackend implements GatewayBackend {
             }
         }
         return false;
+    }
+
+    /** Kept from when a contact has a device they did not have before until the user agrees to send to it. */
+    private static String newDeviceKey(Account account, Jid contact) {
+        return PREFERENCE_NEW_DEVICE + account.getJid().asBareJid() + "/" + contact.asBareJid();
+    }
+
+    @Override
+    public void acceptNewDevices(long userId) {
+        Account account = currentAccount();
+        Jid contact = addressOf(userId);
+        if (account != null && contact != null) {
+            preferences.edit().remove(newDeviceKey(account, contact)).apply();
+        }
     }
 
     private static String unencryptedKey(Account account, Jid contact) {
@@ -1941,7 +1988,8 @@ final class XmppBackend implements GatewayBackend {
         }
         Message vote = new Message(target, Polls.voteBody(ref.id, ref.poll, options), Message.ENCRYPTION_NONE);
         DeferredReply reply = new DeferredReply();
-        whenEncryptionDecided(target, vote, reason -> reply.complete(null, roomError(reason)), () -> {
+        // A vote for the author of a room's anonymous poll is not asked about: the room is no chat with them.
+        whenEncryptionDecided(target, vote, !ref.tallied, reason -> reply.complete(null, roomError(reason)), () -> {
             service.sendMessage(vote);
             TLRPC.Updates updates;
             synchronized (XmppBackend.this) {
@@ -3587,6 +3635,10 @@ final class XmppBackend implements GatewayBackend {
             return null;
         }
         de.gultsch.common.MiniUri.Geo geo = (de.gultsch.common.MiniUri.Geo) uri;
+        if (!(Math.abs(geo.getLatitude()) <= 90 && Math.abs(geo.getLongitude()) <= 180)) {
+            // No place on earth, nor a number at times: a map would fail on it, so it stays text.
+            return null;
+        }
         TLRPC.TL_geoPoint point = new TLRPC.TL_geoPoint();
         point.lat = geo.getLatitude();
         point._long = geo.getLongitude();
@@ -5257,6 +5309,7 @@ final class XmppBackend implements GatewayBackend {
     private static final String PREFERENCE_POSTS_PRIVATE = "posts_private";
     // The contacts we stopped following, by address, whom following contacts at once leaves alone.
     private static final String PREFERENCE_POSTS_UNFOLLOWED = "posts_unfollowed";
+    private static final String PREFERENCE_POSTS_DECLINED = "posts_declined";
     // Our followers and those asking to follow our private account, as the server last said; fetched again whenever
     // Telegram asks for our channel's info.
     private volatile List<Long> followers = new ArrayList<>();
@@ -5865,7 +5918,7 @@ final class XmppBackend implements GatewayBackend {
             boolean done = posts.setPrivate(enabled);
             if (done && !enabled) {
                 // Public again: who asked to follow while it was private follows now.
-                posts.approveRequests(true);
+                posts.approveRequests(true, Collections.emptySet());
                 followRequests = new ArrayList<>();
             }
             synchronized (XmppBackend.this) {
@@ -5962,6 +6015,9 @@ final class XmppBackend implements GatewayBackend {
         DeferredReply reply = new DeferredReply();
         postsWork.execute(() -> {
             boolean done = peer != 0 && posts.removeFollower(peer);
+            if (done) {
+                rememberDeclined(java.util.Collections.singletonList(peer), true);
+            }
             if (done && posts.privateAccount) {
                 updateComments();
             }
@@ -5979,6 +6035,20 @@ final class XmppBackend implements GatewayBackend {
         return reply;
     }
 
+    /** Whom we took off our followers or declined is not approved again by itself, though a contact, until we approve them. */
+    private void rememberDeclined(List<Long> people, boolean declined) {
+        Set<String> kept = new HashSet<>(preferences.getStringSet(PREFERENCE_POSTS_DECLINED, Collections.emptySet()));
+        for (long peer : people) {
+            String jid = ids.peerJid(peer);
+            if (jid != null && declined) {
+                kept.add(jid);
+            } else if (jid != null) {
+                kept.remove(jid);
+            }
+        }
+        preferences.edit().putStringSet(PREFERENCE_POSTS_DECLINED, kept).apply();
+    }
+
     /** Approves or declines requests to follow our private account; answers once the server took them. */
     private TLObject answerRequests(long channelId, List<Long> people, boolean approved) {
         List<Long> answered = new ArrayList<>(people);
@@ -5987,6 +6057,7 @@ final class XmppBackend implements GatewayBackend {
             for (long peer : answered) {
                 posts.answerRequest(peer, approved);
             }
+            rememberDeclined(answered, !approved);
             if (approved) {
                 updateComments();
             }
@@ -6219,7 +6290,7 @@ final class XmppBackend implements GatewayBackend {
                     posts.followContacts(new HashSet<>(preferences.getStringSet(PREFERENCE_POSTS_UNFOLLOWED, Collections.emptySet())));
                 }
                 if (posts.privateAccount) {
-                    if (posts.approveRequests(false)) {
+                    if (posts.approveRequests(false, preferences.getStringSet(PREFERENCE_POSTS_DECLINED, Collections.emptySet()))) {
                         updateComments();
                     }
                 }
@@ -6786,7 +6857,7 @@ final class XmppBackend implements GatewayBackend {
                 return;
             }
             Message seen = new Message(conversation, body, Message.ENCRYPTION_NONE);
-            whenEncryptionDecided(conversation, seen, reason -> FileLog.e("cogram: story seen not sent: " + reason), () -> {
+            whenEncryptionDecided(conversation, seen, false, reason -> FileLog.e("cogram: story seen not sent: " + reason), () -> {
                 if (seen.getEncryption() == Message.ENCRYPTION_AXOLOTL) {
                     service.sendMessage(seen);
                 }
@@ -6935,7 +7006,7 @@ final class XmppBackend implements GatewayBackend {
                 uploadStory(send, lead, others, tries + 1, file, mime);
             }
         };
-        whenEncryptionDecided((Conversation) copy[0].getConversation(), copy[0], next, () -> {
+        whenEncryptionDecided((Conversation) copy[0].getConversation(), copy[0], false, next, () -> {
             if (copy[0].getEncryption() != Message.ENCRYPTION_AXOLOTL) {
                 // Never without OMEMO, even where the user agreed to write unencrypted.
                 next.accept(CogramGateway.ERROR_STORY_UNAVAILABLE);
@@ -7234,7 +7305,7 @@ final class XmppBackend implements GatewayBackend {
     private void sendStoryCopies(String upload, List<Message[]> copies) {
         for (Message[] copy : copies) {
             Conversation conversation = (Conversation) copy[0].getConversation();
-            whenEncryptionDecided(conversation, copy[0], reason -> FileLog.e("cogram: story not sent to a contact: " + reason), () -> {
+            whenEncryptionDecided(conversation, copy[0], false, reason -> FileLog.e("cogram: story not sent to a contact: " + reason), () -> {
                 if (copy[0].getEncryption() != Message.ENCRYPTION_AXOLOTL) {
                     return;
                 }
@@ -7322,6 +7393,13 @@ final class XmppBackend implements GatewayBackend {
         if (message == null || message.getStatus() == Message.STATUS_RECEIVED || message.getType() != Message.TYPE_TEXT
                 || !(message.getConversation() instanceof Conversation)) {
             return null;
+        }
+        if (message.getEncryption() == Message.ENCRYPTION_NONE && !mayGoUnencrypted((Conversation) message.getConversation())) {
+            // Sent open when the user had agreed to it, which has ended since: the new text does not follow it.
+            return null;
+        }
+        if (message.getEncryption() == Message.ENCRYPTION_AXOLOTL && awaitsDeviceAnswer((Conversation) message.getConversation())) {
+            throw new CogramGateway.GatewayError(CogramGateway.ERROR_DEVICE_NEW);
         }
         Quote quote = Quote.of(message.getBody());
         String body = text;

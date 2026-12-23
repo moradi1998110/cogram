@@ -917,8 +917,11 @@ final class XmppPosts {
         }
     }
 
-    /** Approves the requests of our contacts to follow our private account, or of everyone (all). Returns whether any was. */
-    boolean approveRequests(boolean all) {
+    /**
+     * Approves the requests of our contacts to follow our private account, but for those we declined before (by
+     * address), or of everyone (all). Returns whether any was.
+     */
+    boolean approveRequests(boolean all, java.util.Set<String> declined) {
         List<Long> pending = followers(true);
         Account account = host.account();
         if (pending == null || account == null) {
@@ -928,7 +931,7 @@ final class XmppPosts {
         for (long peer : pending) {
             String jid = host.jid(peer);
             Contact contact = jid == null ? null : account.getRoster().getContactFromContactList(Jid.ofOrInvalid(jid));
-            if (all || contact != null && contact.mutualPresenceSubscription()) {
+            if (all || contact != null && contact.mutualPresenceSubscription() && !declined.contains(jid)) {
                 approved |= answerRequest(peer, true);
             }
         }

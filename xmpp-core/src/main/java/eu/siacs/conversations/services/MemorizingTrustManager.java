@@ -627,6 +627,12 @@ public class MemorizingTrustManager {
     }
 
     int interact(final String message, final int titleId) {
+        // Phogram: with no screen to ask on, the answer is no; waiting for it would hang the thread for good.
+        if (new Intent(master, MemorizingActivity.class)
+                        .resolveActivityInfo(master.getPackageManager(), 0)
+                == null) {
+            return MTMDecision.DECISION_ABORT;
+        }
         /* prepare the MTMDecision blocker object */
         MTMDecision choice = new MTMDecision();
         final int myId = createDecisionId(choice);

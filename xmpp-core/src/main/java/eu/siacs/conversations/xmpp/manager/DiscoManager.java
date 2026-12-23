@@ -383,6 +383,14 @@ public class DiscoManager extends AbstractManager {
     }
 
     public void handleVersionRequest(final Iq request) {
+        final var from = request.getFrom();
+        // Phogram: answered to contacts and our own devices, as the time is.
+        if (from == null
+                || !from.asBareJid().equals(getAccount().getJid().asBareJid())
+                        && getManager(RosterManager.class).getContactFromContactList(from) == null) {
+            connection.sendErrorFor(request, new Condition.Forbidden());
+            return;
+        }
         final var version = new Query();
         version.setSoftwareName(context.getString(R.string.app_name));
         version.setVersion(getIdentityVersion());

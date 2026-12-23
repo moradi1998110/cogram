@@ -109,6 +109,11 @@ public class DisplayedManager extends AbstractManager {
                 }
             }
         } else {
+            final var conversation = this.service.find(account, from.asBareJid());
+            // A member's private word does not make a group message read by all.
+            if (conversation != null && conversation.getMode() == Conversational.MODE_MULTI) {
+                return;
+            }
             final Message displayedMessage =
                     this.service.markMessage(
                             account, from.asBareJid(), id, Message.STATUS_SEND_DISPLAYED);

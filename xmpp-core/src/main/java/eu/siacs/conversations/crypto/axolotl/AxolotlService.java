@@ -82,6 +82,8 @@ import org.whispersystems.libsignal.util.KeyHelper;
 
 public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
 
+    private static final int MAX_DEVICES = 100;
+
     public static final String PEP_PREFIX = "eu.siacs.conversations.axolotl";
     public static final String PEP_DEVICE_LIST = PEP_PREFIX + ".devicelist";
     public static final String PEP_DEVICE_LIST_NOTIFY = PEP_DEVICE_LIST + "+notify";
@@ -368,7 +370,12 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
         return this.deviceIds.get(account.getJid().asBareJid());
     }
 
-    public void registerDevices(final Jid jid, @NonNull final Set<Integer> deviceIds) {
+    public void registerDevices(final Jid jid, @NonNull final Set<Integer> announced) {
+        // Phogram: no one has this many; each would be looked up and fetched on every send.
+        final Set<Integer> deviceIds =
+                announced.size() <= MAX_DEVICES
+                        ? announced
+                        : new HashSet<>(ImmutableList.copyOf(announced).subList(0, MAX_DEVICES));
         mXmppConnectionService.notifyDevicesSeen(account, jid, ImmutableSet.copyOf(deviceIds), true);
         final int hash = deviceIds.hashCode();
         final boolean me = jid.asBareJid().equals(account.getJid().asBareJid());

@@ -80,6 +80,9 @@ import org.webrtc.VideoTrack;
 public class JingleRtpConnection extends AbstractJingleConnection
         implements WebRTCWrapper.EventCallback, CallIntegration.Callback, OngoingRtpSession {
 
+    // What a peer sends before the call is taken; a phone gathers a few dozen.
+    private static final int MAX_PENDING_ICE_CANDIDATES = 512;
+
     // TODO consider adding State.SESSION_INITIALIZED to ongoing call states for direct init mode
     public static final List<State> STATES_SHOWING_ONGOING_CALL =
             Arrays.asList(
@@ -268,13 +271,13 @@ public class JingleRtpConnection extends AbstractJingleConnection
                             + remoteContentIds
                             + ")");
             respondOk(jinglePacket);
-            pendingIceCandidates.addAll(candidates);
+            addPendingIceCandidates(candidates);
             return;
         }
         if (this.state != State.SESSION_ACCEPTED) {
             Log.d(Config.LOGTAG, "received transport-info prematurely. adding to backlog");
             respondOk(jinglePacket);
-            pendingIceCandidates.addAll(candidates);
+            addPendingIceCandidates(candidates);
             return;
         }
         // zero candidates + modified credentials are an ICE restart offer
@@ -290,6 +293,14 @@ public class JingleRtpConnection extends AbstractJingleConnection
                     id.account.getJid().asBareJid()
                             + ": PeerConnection was not initialized when processing transport info."
                             + " this usually indicates a race condition that can be ignored");
+        }
+    }
+
+    private void addPendingIceCandidates(
+            final Set<Map.Entry<String, DescriptionTransport<RtpDescription, IceUdpTransportInfo>>>
+                    candidates) {
+        if (pendingIceCandidates.size() < MAX_PENDING_ICE_CANDIDATES) {
+            pendingIceCandidates.addAll(candidates);
         }
     }
 
@@ -640,7 +651,6 @@ public class JingleRtpConnection extends AbstractJingleConnection
         if (ourSummary.equals(ContentAddition.summary(receivedContentReject))) {
             this.outgoingContentAdd = null;
             respondOk(jinglePacket);
-            Log.d(Config.LOGTAG, jinglePacket.toString());
             receiveContentReject(ourSummary);
         } else {
             Log.d(Config.LOGTAG, "received content-reject did not match our outgoing content-add");
@@ -1094,7 +1104,6 @@ public class JingleRtpConnection extends AbstractJingleConnection
                         "mLineIndex not found for " + sdpMid + ". available indices " + indices);
             }
             final IceCandidate iceCandidate = new IceCandidate(sdpMid, mLineIndex, sdp);
-            Log.d(Config.LOGTAG, "received candidate: " + iceCandidate);
             this.webRTCWrapper.addIceCandidate(iceCandidate);
         }
     }

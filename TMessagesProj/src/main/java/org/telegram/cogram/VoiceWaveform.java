@@ -5,6 +5,7 @@ import android.media.MediaExtractor;
 import android.media.MediaFormat;
 
 import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.DispatchQueue;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.MediaController;
 
@@ -28,6 +29,10 @@ public final class VoiceWaveform {
     // The waveform keeps only peaks, so samples are reduced to peaks before they fill memory.
     private static final int SAMPLES_PER_PEAK = 64;
     private static final int INITIAL_PEAKS = 1 << 14;
+    /** Decoding may take long, so it keeps nothing else waiting. */
+    public static final DispatchQueue QUEUE = new DispatchQueue("voiceWaveforms");
+    /** Files whose waveform could not be made, not tried again on every showing; used on the queue only. */
+    private static final java.util.Set<String> FAILED = new java.util.HashSet<>();
 
     private VoiceWaveform() {
     }
@@ -51,14 +56,20 @@ public final class VoiceWaveform {
                     return in.read(bytes) == bytes.length ? bytes : null;
                 }
             }
+            if (FAILED.contains(cached.getName())) {
+                return null;
+            }
             byte[] waveform = decode(path);
-            if (waveform != null && (directory.isDirectory() || directory.mkdirs())) {
+            if (waveform == null) {
+                FAILED.add(cached.getName());
+            } else if (directory.isDirectory() || directory.mkdirs()) {
                 try (FileOutputStream out = new FileOutputStream(cached)) {
                     out.write(waveform);
                 }
             }
             return waveform;
         } catch (Exception e) {
+            FAILED.add(cached.getName());
             FileLog.e(e);
             return null;
         }

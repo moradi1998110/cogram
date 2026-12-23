@@ -45,6 +45,7 @@ public abstract class ScramMechanism extends SaslMechanism {
     // iteration-count of at least 4096.
     // https://datatracker.ietf.org/doc/html/rfc5802#section-5.1
     private static final int ITERATION_COUNT_MINIMUM = 4096;
+    private static final int ITERATION_COUNT_MAXIMUM = 1_000_000;
     private static final byte[] CLIENT_KEY_BYTES = "Client Key".getBytes();
     private static final byte[] SERVER_KEY_BYTES = "Server Key".getBytes();
     private static final Cache<CacheKey, KeyPair> CACHE =
@@ -191,6 +192,10 @@ public abstract class ScramMechanism extends SaslMechanism {
                     String.format(
                             "Weak iteration count. %d instead of %d",
                             iterationCount, ITERATION_COUNT_MINIMUM));
+        }
+
+        if (iterationCount > ITERATION_COUNT_MAXIMUM) {
+            throw new AuthenticationException("Iteration count is too high");
         }
 
         if (!nonce.startsWith(clientNonce)) {

@@ -321,6 +321,12 @@ public class AvatarManager extends AbstractManager {
 
     public void handleItems(final Jid from, final Items items) {
         final var account = getAccount();
+        // Phogram: a stranger must not make the phone fetch and keep pictures.
+        if (!from.asBareJid().equals(account.getJid().asBareJid())
+                && getManager(RosterManager.class).getContactFromContactList(from) == null
+                && service.find(account, from) == null) {
+            return;
+        }
         // TODO support retract
         final var entry = items.getFirstItemWithId(Metadata.class);
         if (entry == null) {
@@ -403,7 +409,10 @@ public class AvatarManager extends AbstractManager {
 
         final var inBandAvatar = Iterables.find(infos, i -> mainItemId.equals(i.getId()), null);
 
-        if (inBandAvatar == null || inBandAvatar.getUrl() != null) {
+        // The id names a file, so it must be a hash.
+        if (inBandAvatar == null
+                || inBandAvatar.getUrl() != null
+                || !VCardUpdate.isValidSHA1(mainItemId)) {
             return null;
         }
 
@@ -416,7 +425,7 @@ public class AvatarManager extends AbstractManager {
                     Collections2.filter(
                             infos,
                             i ->
-                                    Objects.nonNull(i.getId())
+                                    VCardUpdate.isValidSHA1(i.getId())
                                             && i.getBytes() > 0
                                             && i.getHeight() > 0
                                             && i.getWidth() > 0
@@ -442,7 +451,7 @@ public class AvatarManager extends AbstractManager {
                 Collections2.filter(
                         infos,
                         i ->
-                                Objects.nonNull(i.getId())
+                                VCardUpdate.isValidSHA1(i.getId())
                                         && i.getBytes() > 0
                                         && i.getHeight() > 0
                                         && i.getWidth() > 0

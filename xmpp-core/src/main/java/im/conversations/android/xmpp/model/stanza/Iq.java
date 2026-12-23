@@ -1,5 +1,6 @@
 package im.conversations.android.xmpp.model.stanza;
 
+import com.google.common.base.Enums;
 import com.google.common.base.Strings;
 import eu.siacs.conversations.xmpp.Jid;
 import im.conversations.android.annotation.XmlElement;
@@ -42,14 +43,16 @@ public class Iq extends Stanza {
     }
 
     public Type getType() {
-        return Type.valueOf(
-                Strings.nullToEmpty(this.getAttribute("type")).toUpperCase(Locale.ROOT));
+        return Enums.getIfPresent(
+                        Type.class,
+                        Strings.nullToEmpty(this.getAttribute("type")).toUpperCase(Locale.ROOT))
+                .orNull();
     }
 
     @Override
     public boolean isInvalid() {
         final var id = getId();
-        if (Strings.isNullOrEmpty(id)) {
+        if (Strings.isNullOrEmpty(id) || getType() == null) {
             return true;
         }
         return super.isInvalid();

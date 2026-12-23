@@ -21,6 +21,9 @@ import java.util.Objects;
 
 public class VCardManager extends AbstractManager {
 
+    // Encoded, so about 1 MB as a picture.
+    private static final int MAX_PHOTO_LENGTH = 1_500_000;
+
     private final Cache<Jid, Exception> photoExceptionCache =
             CacheBuilder.newBuilder()
                     .maximumSize(24_576)
@@ -78,6 +81,11 @@ public class VCardManager extends AbstractManager {
                     if (binaryValue == null) {
                         throw new IllegalStateException(
                                 String.format("Photo has no binary value in vCard of %s", address));
+                    }
+                    final var content = binaryValue.getContent();
+                    if (content != null && content.length() > MAX_PHOTO_LENGTH) {
+                        throw new IllegalStateException(
+                                String.format("Photo in vCard of %s is too large", address));
                     }
                     return binaryValue.asBytes();
                 },

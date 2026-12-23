@@ -1016,8 +1016,13 @@ final class XmppIdMap extends EncryptedOpenHelper {
         }
         SQLiteDatabase db = getWritableDatabase();
         id = (int) Math.max(1, (timeMillis / 1000 - EPOCH_SECONDS) * IDS_PER_SECOND);
-        while (isMessageIdTaken(db, id)) {
-            id++;
+        if (isMessageIdTaken(db, id)) {
+            // The first free one after it, found in one query however many are taken in a row.
+            try (Cursor cursor = db.rawQuery("SELECT m.id + 1 FROM messages m WHERE m.id >= ?"
+                    + " AND NOT EXISTS (SELECT 1 FROM messages n WHERE n.id = m.id + 1) ORDER BY m.id LIMIT 1", new String[]{String.valueOf(id)})) {
+                cursor.moveToFirst();
+                id = cursor.getInt(0);
+            }
         }
         ContentValues values = new ContentValues();
         values.put("id", id);

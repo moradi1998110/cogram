@@ -187,14 +187,17 @@ public class ModerationManager extends AbstractManager {
 
     /** A member deleting their own message in a room. Nobody else's can be retracted this way. */
     public void handleRoomRetraction(
-            final Message packet, final MultiUserChatManager rooms, final Jid room) {
+            final Message packet,
+            final MultiUserChatManager rooms,
+            final Jid room,
+            final MessageArchiveManager.Query query) {
         final var retraction = packet.getExtension(Retract.class);
         final var id = retraction == null ? null : retraction.getId();
         final var conversation = this.service.find(getAccount(), room.asBareJid());
         if (id == null || conversation == null || conversation.getMode() != Conversation.MODE_MULTI) {
             return;
         }
-        final var sender = rooms.getMucUser(packet, null);
+        final var sender = rooms.getMucUser(packet, query);
         var message = conversation.findMessageWithServerMsgId(id);
         if (message == null) {
             message = getDatabase().getMessageWithServerMsgId(conversation, id);

@@ -16,7 +16,9 @@ export ANTHROPIC_API_KEY=...        # the organization's key
 ```
 
 Put it behind HTTPS (for example nginx with a certificate) and turn response buffering off for `/v1/chat`
-so the reply reaches the app as it is written.
+so the reply reaches the app as it is written. Limit failed sign-ins there too (nginx `limit_req` on `/v1/chat`).
+
+Make each app token with `python -c "import secrets; print(secrets.token_urlsafe(32))"`; a short one could be guessed.
 
 ## Settings
 
@@ -26,6 +28,8 @@ so the reply reaches the app as it is written.
 | `ASSISTANT_EFFORT` | `medium` | How much the model thinks: `low`, `medium`, `high`. |
 | `ASSISTANT_MAX_TOKENS` | `64000` | Longest reply. |
 | `ASSISTANT_DAILY_REQUESTS` | `200` | Requests per user per day. |
+| `ASSISTANT_DAILY_TOKENS` | `5000000` | Tokens, read and written, per user per day. |
+| `ASSISTANT_MAX_BODY_BYTES` | `4000000` | Largest request taken. |
 | `ASSISTANT_MAX_HISTORY` | `60` | Messages of a conversation sent with each request. |
 | `ASSISTANT_TOKENS_FILE` | `tokens.json` | `{"<app token>": "<user name>"}`, issued by the organization. |
 | `ASSISTANT_USAGE_DB` | `usage.sqlite3` | Requests and tokens per user per day. |

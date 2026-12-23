@@ -42,6 +42,8 @@ public final class CogramGateway {
     static final String ERROR_ENCRYPTION_GONE = "COGRAM_ENCRYPTION_GONE";
     /** The contact's verified devices are gone, and the one they have now was not verified. */
     static final String ERROR_DEVICE_UNVERIFIED = "COGRAM_DEVICE_UNVERIFIED";
+    /** The contact has a device they did not have before, and the user has not agreed to send to it yet. */
+    static final String ERROR_DEVICE_NEW = "COGRAM_DEVICE_NEW";
     private static final String ERROR_SCHEDULE_TEXT_ONLY = "COGRAM_SCHEDULE_TEXT_ONLY";
     // A file to be seen once, for a contact not on Phogram on every device, or without encryption.
     static final String ERROR_TIMED_MEDIA_UNAVAILABLE = "COGRAM_TIMED_MEDIA_UNAVAILABLE";
@@ -245,7 +247,8 @@ public final class CogramGateway {
             return true;
         }
         boolean keysGone = ERROR_ENCRYPTION_GONE.equals(error.text);
-        boolean unverified = ERROR_DEVICE_UNVERIFIED.equals(error.text);
+        boolean newDevice = ERROR_DEVICE_NEW.equals(error.text);
+        boolean unverified = newDevice || ERROR_DEVICE_UNVERIFIED.equals(error.text);
         if (!keysGone && !unverified && !ERROR_NO_ENCRYPTION.equals(error.text)) {
             return false;
         }
@@ -255,11 +258,13 @@ public final class CogramGateway {
                 : request instanceof TLRPC.TL_messages_forwardMessages ? ((TLRPC.TL_messages_forwardMessages) request).to_peer
                 : request instanceof TLRPC.TL_messages_toggleTodoCompleted ? ((TLRPC.TL_messages_toggleTodoCompleted) request).peer
                 : request instanceof TLRPC.TL_messages_appendTodoList ? ((TLRPC.TL_messages_appendTodoList) request).peer
+                : request instanceof TLRPC.TL_messages_editMessage ? ((TLRPC.TL_messages_editMessage) request).peer
+                : request instanceof TLRPC.TL_messages_sendVote ? ((TLRPC.TL_messages_sendVote) request).peer
                 : null;
         long dialogId = org.telegram.messenger.DialogObject.getPeerDialogId(peer);
         if (unverified) {
             if (dialogId > 0) {
-                DeviceKeysActivity.askToVerify(account, dialogId);
+                DeviceKeysActivity.askToVerify(account, dialogId, newDevice);
             }
         } else if (dialogId != 0) {
             UnencryptedSendDialog.show(account, dialogId, keysGone);
@@ -290,6 +295,13 @@ public final class CogramGateway {
             }
         }
         return false;
+    }
+
+    void acceptNewDevices(long userId) {
+        GatewayBackend current = backend;
+        if (current != null) {
+            current.acceptNewDevices(userId);
+        }
     }
 
     void allowUnencrypted(long dialogId) {
@@ -439,6 +451,11 @@ public final class CogramGateway {
             if (response != null) {
                 notifySettings.fill(response);
             }
+            if (error != null && ERROR_DEVICE_NEW.equals(error.text) && (request instanceof TLRPC.TL_messages_sendVote
+                    || request instanceof TLRPC.TL_messages_toggleTodoCompleted || request instanceof TLRPC.TL_messages_appendTodoList)) {
+                // Telegram's screens show no error of these.
+                org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> handlesSendError(account, error, request));
+            }
             answer.run(response, error);
         };
         GatewayBackend current = backend;
@@ -527,7 +544,7 @@ public final class CogramGateway {
     }
 
     /** A request Telegram should see fail with one of its own error codes, which its screens explain to the user. */
-    private static final class GatewayError extends RuntimeException {
+    static final class GatewayError extends RuntimeException {
         GatewayError(String text) {
             super(text);
         }

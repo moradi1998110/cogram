@@ -1,5 +1,6 @@
 package eu.siacs.conversations.crypto;
 
+import android.os.SystemClock;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
@@ -37,7 +38,9 @@ public final class SecretBox {
 
     // Accounts are written often, and the keystore is slow.
     private static final Map<String, String> SEALED = new ConcurrentHashMap<>();
-    private static volatile boolean broken;
+    // After a failure the keystore is left alone for a while, then tried again.
+    private static final long RETRY_MILLIS = 60_000;
+    private static long retryAt;
 
     private SecretBox() {}
 
@@ -54,7 +57,7 @@ public final class SecretBox {
         if (known != null) {
             return known;
         }
-        if (broken) {
+        if (retryAt != 0 && SystemClock.elapsedRealtime() < retryAt) {
             return secret;
         }
         try {
@@ -69,7 +72,7 @@ public final class SecretBox {
         } catch (final GeneralSecurityException | IOException | RuntimeException e) {
             Log.w(Config.LOGTAG, "keystore could not encrypt: " + e.getClass().getSimpleName());
         }
-        broken = true;
+        retryAt = SystemClock.elapsedRealtime() + RETRY_MILLIS;
         return secret;
     }
 

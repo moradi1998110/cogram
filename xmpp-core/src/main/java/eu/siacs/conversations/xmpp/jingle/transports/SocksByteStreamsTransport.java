@@ -41,7 +41,6 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.net.SocketAddress;
 import java.net.SocketException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -52,10 +51,14 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class SocksByteStreamsTransport implements Transport {
@@ -461,7 +464,8 @@ public class SocksByteStreamsTransport implements Transport {
     private static class ConnectionProvider implements Runnable {
 
         private final ExecutorService clientConnectionExecutorService =
-                Executors.newFixedThreadPool(4);
+                new ThreadPoolExecutor(
+                        4, 4, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(16));
 
         private final ImmutableList<Candidate> candidates;
 
@@ -520,8 +524,12 @@ public class SocksByteStreamsTransport implements Transport {
                         Log.d(Config.LOGTAG, "server socket has been closed.");
                         return;
                     }
-                    clientConnectionExecutorService.execute(
-                            () -> acceptClientConnection(clientSocket));
+                    try {
+                        clientConnectionExecutorService.execute(
+                                () -> acceptClientConnection(clientSocket));
+                    } catch (final RejectedExecutionException e) {
+                        closeSocket(clientSocket);
+                    }
                 }
             } catch (final IOException e) {
                 Log.d(Config.LOGTAG, "could not create server socket", e);
@@ -642,6 +650,7 @@ public class SocksByteStreamsTransport implements Transport {
         public void close() {
             this.acceptingConnections.set(false); // we have probably done this earlier already
             closeServerSocket(this.serverSocket);
+            this.clientConnectionExecutorService.shutdown();
             synchronized (this.peerConnections) {
                 closeConnections(this.peerConnections);
                 this.peerConnections.clear();
@@ -717,11 +726,18 @@ public class SocksByteStreamsTransport implements Transport {
                 socket = SocksSocketFactory.createSocketOverTor(candidate.host, candidate.port);
             } else {
                 socket = new Socket();
-                final SocketAddress address;
+                final InetSocketAddress address;
                 try {
                     address = new InetSocketAddress(candidate.host, candidate.port);
                 } catch (final IllegalArgumentException e) {
                     throw new IOException(e);
+                }
+                final var inetAddress = address.getAddress();
+                if (inetAddress != null
+                        && (inetAddress.isLoopbackAddress()
+                                || inetAddress.isAnyLocalAddress()
+                                || inetAddress.isMulticastAddress())) {
+                    throw new IOException("candidate points to this device");
                 }
                 socket.connect(address, timeout);
             }
