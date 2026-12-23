@@ -2,6 +2,7 @@
 # wrote, so a whole file never shows as changed for its endings alone. Files from Telegram and Conversations are left
 # with the endings they came with.
 TMessagesProj/src/main/java/org/telegram/cogram/*.java text eol=lf
+TMessagesProj/src/test/**/*.java text eol=lf
 Tools/**/*.java     text eol=lf
 Tools/**/*.gradle   text eol=lf
 .github/**/*.yml    text eol=lf

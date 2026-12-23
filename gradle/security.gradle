@@ -54,6 +54,15 @@ sonar {
         property 'sonar.sources', 'server'
         // Native code needs Sonar's C/C++ build wrapper; vendored and generated code is not Phogram's.
         property 'sonar.exclusions', '**/jni/**,**/third_party/**,**/build/**,vendor/**,osmand/**'
+        // Duplicated lines are counted in Phogram's code and the engine only. Telegram's own code repeats itself by
+        // design (generated protocol classes, screens alike) and stays as it comes, so that its updates still merge;
+        // counting it hid Phogram's share. Every other rule, security first, still covers these files.
+        property 'sonar.cpd.exclusions', [
+                '**/org/telegram/messenger/**', '**/org/telegram/tgnet/**', '**/org/telegram/ui/**',
+                '**/org/telegram/utils/**', '**/org/telegram/SQLite/**', '**/org/telegram/PhoneFormat/**',
+                '**/org/webrtc/**', '**/androidx/recyclerview/**', '**/me/vkryl/**',
+                '**/TMessagesProj_Modules/**', '**/media-lib-*/**', '**/jlatexmath/**',
+        ].join(',')
         property 'sonar.dependencyCheck.htmlReportPath', 'build/reports/dependency-check-report.html'
         property 'sonar.dependencyCheck.jsonReportPath', 'build/reports/dependency-check-report.json'
     }

@@ -10,6 +10,6 @@ while IFS= read -r file; do
     echo "::error file=$file::has CRLF line endings; Phogram's own code uses LF"
     failed=1
   fi
-done < <(git ls-files 'TMessagesProj/src/main/java/org/telegram/cogram/*.java' 'Tools/*.java' 'Tools/*.gradle' \
+done < <(git ls-files 'TMessagesProj/src/main/java/org/telegram/cogram/*.java' 'TMessagesProj/src/test/*.java' 'Tools/*.java' 'Tools/*.gradle' \
   '.github/*.yml' '.github/*.sh' '.github/*.py' '.github/*.mjs')
 exit "$failed"
