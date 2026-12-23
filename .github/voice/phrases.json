@@ -1,4 +1,13 @@
 {
+  "revision": "97f2183611472245675bc257b5849a85ad0e853e",
+  "sha256": {
+    "ar/ar_JO/kareem/medium/ar_JO-kareem-medium.onnx": "4b8adef5312e5fce20abb2b10a2426f423b83a662e1dbb32aa12127a4af38bca",
+    "ar/ar_JO/kareem/medium/ar_JO-kareem-medium.onnx.json": "09f4f2134f392f7bd006708252bead7e0b836c51d368df0133dbd0f8efce3f22",
+    "fa/fa_IR/amir/medium/fa_IR-amir-medium.onnx": "e8c2f4c8381bec787bec81cedf6d0b32ddeb5eaeb136cc1c554014614eefe443",
+    "fa/fa_IR/amir/medium/fa_IR-amir-medium.onnx.json": "fd8f253ea8b1233416d13fecc224ac72aede19e6eaf10a8ec9002dae46969130",
+    "en/en_US/joe/medium/en_US-joe-medium.onnx": "abf4b998e34045cbd00eaf050de2de620f81ded6eb8b85a24b022a1c2b3f08d2",
+    "en/en_US/joe/medium/en_US-joe-medium.onnx.json": "9b91a652090ffa8a49e36569afa9acc8ead2b3a22a950e8e6ca11914f3e85d56"
+  },
   "voices": {
     "ar": "ar/ar_JO/kareem/medium/ar_JO-kareem-medium",
     "fa": "fa/fa_IR/amir/medium/fa_IR-amir-medium",
