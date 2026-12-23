@@ -298,29 +298,33 @@ public final class MediaVault implements FileCodec.Codec {
     }
 
     private FileCodec.View copyView(MediaCrypt.Reader reader) throws IOException {
-        File copy;
         try (InputStream in = reader.stream()) { // closing it closes the reader, whatever happens
             File directory = new File(context.getNoBackupFilesDir(), COPIES);
             if (!directory.isDirectory() && !directory.mkdirs()) {
                 throw new IOException("no place for a copy");
             }
-            copy = File.createTempFile("v", null, directory);
+            File copy = File.createTempFile("v", null, directory);
+            Closeable closing = new Closeable() {
+                @Override
+                public void close() {
+                    views.remove(this);
+                    copy.delete();
+                }
+            };
+            // Known before it is written, so that the app locking meanwhile closes it too.
+            views.add(closing);
             try (OutputStream out = new FileOutputStream(copy)) {
                 copy(in, out);
             } catch (IOException | RuntimeException e) {
-                copy.delete();
+                closing.close();
                 throw e;
             }
-        }
-        Closeable closing = new Closeable() {
-            @Override
-            public void close() {
-                views.remove(this);
-                copy.delete();
+            if (!views.contains(closing)) {
+                closing.close();
+                throw new IOException("closed while it was copied");
             }
-        };
-        views.add(closing);
-        return plainView(copy, closing);
+            return plainView(copy, closing);
+        }
     }
 
     /** Closes every view, as the app locks: what is playing stops, and nothing stays readable. */
@@ -486,6 +490,7 @@ public final class MediaVault implements FileCodec.Codec {
     /** A file Telegram has not finished loading (FileLoadOperation). */
     private static final String UNFINISHED = ".temp";
     private static final int CANCEL_WAIT_SECONDS = 2;
+    private static final long WIPE_AGAIN_MILLIS = 5000;
     /** What Telegram keeps of shown media at the top of its cache: pictures, previews, pieces of video and sound. */
     private static final String[] CACHED_MEDIA = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".mp4", ".webm", ".mov",
             ".ogg", ".oga", ".opus", ".mp3", ".m4a", ".wav", ".pdf", ".preload", ".pcache2"};
@@ -525,6 +530,12 @@ public final class MediaVault implements FileCodec.Codec {
                 int files = vault.wipeInPlace(System.currentTimeMillis());
                 LockLog.event("media: working set wiped as the app locked, files " + files + " in "
                         + (android.os.SystemClock.elapsedRealtime() - started) + " ms");
+                // Once more for a load that was writing its last part just now, unless the app is open again.
+                org.telegram.messenger.Utilities.globalQueue.postRunnable(() -> {
+                    if (vault.key.isShut()) {
+                        vault.wipeInPlace(System.currentTimeMillis());
+                    }
+                }, WIPE_AGAIN_MILLIS);
                 org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> {
                     try {
                         org.telegram.messenger.ImageLoader.getInstance().clearMemory();
@@ -630,6 +641,15 @@ public final class MediaVault implements FileCodec.Codec {
         }
         File cache = context.getCacheDir();
         count += deleteTree(new File(cache, FRAMES), cache, cutoff, false);
+        // Drawings shared as files, the weather along a trip, and posts' media not whole yet: plain too.
+        count += deleteTree(new File(cache, "drawings"), cache, cutoff, false);
+        count += deleteTree(new File(files, "phogram_weather"), files, cutoff, false);
+        File[] parts = new File(cache, POSTS).listFiles((folder, name) -> name.endsWith(".part"));
+        if (parts != null) {
+            for (File part : parts) {
+                count += deleteTree(part, cache, cutoff, false);
+            }
+        }
         File[] cached = cache.listFiles();
         if (cached != null) {
             for (File file : cached) {

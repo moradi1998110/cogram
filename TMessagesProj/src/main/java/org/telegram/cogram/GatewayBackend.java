@@ -282,6 +282,10 @@ public interface GatewayBackend {
         return null;
     }
 
+    /** The user agrees to send to the devices a contact has now, the new ones too. */
+    default void acceptNewDevices(long userId) {
+    }
+
     /** Lets messages to this contact or room go unencrypted for as long as they cannot be encrypted. */
     default void allowUnencrypted(long dialogId) {
     }

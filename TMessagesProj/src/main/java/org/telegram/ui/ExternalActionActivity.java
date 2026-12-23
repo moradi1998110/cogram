@@ -580,6 +580,8 @@ public class ExternalActionActivity extends Activity implements INavigationLayou
                 AndroidUtilities.runOnUIThread(lockRunnable, 1000);
             } else if (SharedConfig.autoLockIn != 0) {
                 AndroidUtilities.runOnUIThread(lockRunnable, (long) SharedConfig.autoLockIn * 1000 + 1000);
+                // Phogram: also once the activity has finished, and while the phone sleeps, as LaunchActivity does.
+                org.telegram.cogram.StrongLock.scheduleLock((long) SharedConfig.autoLockIn * 1000 + 1000);
             }
         } else {
             SharedConfig.lastPauseTime = 0;
@@ -588,6 +590,7 @@ public class ExternalActionActivity extends Activity implements INavigationLayou
     }
 
     private void onPasscodeResume() {
+        org.telegram.cogram.StrongLock.cancelScheduledLock();
         if (lockRunnable != null) {
             AndroidUtilities.cancelRunOnUIThread(lockRunnable);
             lockRunnable = null;

@@ -11948,6 +11948,7 @@
     <string name="PhogramNoEncryptionText">**%1$s** has no encryption keys, so your message wasn\'t sent. If you send it unencrypted, the server can read it and keep it.\n\nAfter you agree, tap the failed message to send it again.</string>
     <string name="PhogramNoEncryptionRoomText">**%1$s** is public or hides its members, so its messages can\'t be encrypted, and yours wasn\'t sent. If you send it unencrypted, the server can read it and keep it.\n\nAfter you agree, tap the failed message to send it again.</string>
     <string name="PhogramNewDevice">%1$s now has a new device. New messages will be readable on it too.</string>
+    <string name="PhogramNewDeviceAsk">%1$s now has a new device. You will be asked before your messages are sent to it.</string>
     <string name="PhogramNewDeviceHeld">%1$s now has a new device. You verified their devices, so your messages won\'t reach it until you verify it from their profile.</string>
     <string name="PhogramVerifyDevices">Verify devices</string>
     <string name="PhogramMyDevices">My devices</string>

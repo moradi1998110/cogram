@@ -228,7 +228,8 @@ public final class DrawingFormats {
     /** KML Placemarks (Point, LineString, Polygon's outer ring) or GPX waypoints, tracks and routes. */
     private static void readXml(String text, List<Drawing> out, int color, boolean gpx) throws Exception {
         final XmlPullParser parser = Xml.newPullParser();
-        // Android's parser leaves the document type unprocessed by default and never fetches an external entity.
+        // Android turns this on; without it no entity a file defines is expanded, nor an external one ever fetched.
+        parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false);
         parser.setInput(new StringReader(text));
         String name = "";
         String note = "";
@@ -353,6 +354,9 @@ public final class DrawingFormats {
 
     private static String csv(String text) {
         if (text == null) return "";
-        return "\"" + text.replace("\"", "\"\"") + "\"";
+        // A spreadsheet would run these as a formula, quoted or not; the names may come from someone else's file.
+        final String start = text.trim();
+        final String plain = !start.isEmpty() && "=+-@".indexOf(start.charAt(0)) >= 0 ? "'" + text : text;
+        return "\"" + plain.replace("\"", "\"\"") + "\"";
     }
 }

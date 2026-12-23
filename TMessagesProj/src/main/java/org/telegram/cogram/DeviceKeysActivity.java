@@ -75,8 +75,11 @@ public class DeviceKeysActivity extends BaseFragment {
         return new DeviceKeysActivity(args);
     }
 
-    /** Tells why a message to a contact whose verified devices are all gone was not sent. */
-    static void askToVerify(int account, long userId) {
+    /**
+     * Tells why a message was not sent: the contact's verified devices are all gone, or ({@code newDevice}) they have
+     * one they did not have before, which the user may also just agree to.
+     */
+    static void askToVerify(int account, long userId, boolean newDevice) {
         BaseFragment fragment = LaunchActivity.getSafeLastFragment();
         if (fragment == null || fragment.getParentActivity() == null) {
             return;
@@ -86,6 +89,10 @@ public class DeviceKeysActivity extends BaseFragment {
         builder.setTitle(LocaleController.getString(R.string.PhogramDeviceUnverifiedTitle));
         builder.setMessage(AndroidUtilities.replaceTags(LocaleController.formatString(R.string.PhogramDeviceUnverifiedText, name)));
         builder.setPositiveButton(LocaleController.getString(R.string.PhogramVerifyDevices), (dialog, which) -> fragment.presentFragment(of(userId)));
+        if (newDevice) {
+            builder.setNeutralButton(LocaleController.getString(R.string.PhogramSendWithoutVerifying),
+                    (dialog, which) -> CogramGateway.getInstance(account).acceptNewDevices(userId));
+        }
         builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         fragment.showDialog(builder.create());
     }

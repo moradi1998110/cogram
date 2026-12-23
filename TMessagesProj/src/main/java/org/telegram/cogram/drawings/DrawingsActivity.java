@@ -471,7 +471,7 @@ public class DrawingsActivity extends UniversalFragment {
             if (drawings.isEmpty()) throw new IllegalStateException("nothing to import");
             final int dot = fileName.lastIndexOf('.');
             presentFragment(new DrawingsActivity(this, drawings, dot > 0 ? fileName.substring(0, dot) : fileName));
-        } catch (Exception e) {
+        } catch (Exception | StackOverflowError | OutOfMemoryError e) {
             FileLog.e(e);
             BulletinFactory.of(this).createSimpleBulletin(R.raw.error, LocaleController.getString(R.string.PhogramDrawingsImportFailed)).show();
         }
@@ -491,7 +491,11 @@ public class DrawingsActivity extends UniversalFragment {
         if (drawings.isEmpty()) return;
         importLayerName();
         final long layer = importLayer != 0 ? importLayer : DrawingsStore.get().addLayer(importName);
-        for (Drawing drawing : drawings) drawing.layerId = layer;
+        for (Drawing drawing : drawings) {
+            drawing.layerId = layer;
+            // Never an id the file chose, which would replace a drawing kept under it.
+            drawing.id = java.util.UUID.randomUUID().toString();
+        }
         DrawingsStore.get().saveAll(drawings);
         finishFragment();
         BulletinFactory.of(parent).createSimpleBulletin(R.raw.done, LocaleController.formatString(R.string.PhogramDrawingsImported, drawings.size())).show();

@@ -290,7 +290,7 @@ public class PhogramUpdater {
         }), value -> {
             progress = value;
             NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.appUpdateLoading);
-        }).setOverrideExtension(unpack ? "gz" : "apk");
+        }).setOverrideExtension(unpack ? "gz" : "apk").setMaxSize(MAX_UNPACKED_BYTES);
         task.execute(fileUrl);
     }
 
