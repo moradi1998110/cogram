@@ -72,3 +72,14 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon --continue :xmpp-core:compileDebugJavaWithJavac :TMessagesProj:compileDebugJavaWithJavac :TMessagesProj_App:processAfatDebugResources :TMessagesProj_App:checkAfatDebugDuplicateClasses :TMessagesProj_App:mergeAfatDebugJavaResource :TMessagesProj_App:minifyAfatDebugWithR8
+
+      # What R8 found unreachable and left out of the app, to check before any code is deleted as unused. This build is
+      # without OsmAnd, so code only src/osmand uses is listed too: look there as well.
+      - name: Upload the list of unused code
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: r8-unused-code
+          path: TMessagesProj_App/build/outputs/mapping/afatDebug/usage.txt
+          if-no-files-found: warn
+          retention-days: 14

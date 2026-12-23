@@ -1205,7 +1205,7 @@ public class FileBackend {
                 final var bitmap = rotate(originalBitmap, getRotation(context, image));
                 return cropCenterSquare(bitmap, size);
             }
-        } catch (final Exception e) {
+        } catch (final Exception | OutOfMemoryError e) {
             Log.d(Config.LOGTAG, "unable to open file " + image, e);
             return null;
         }

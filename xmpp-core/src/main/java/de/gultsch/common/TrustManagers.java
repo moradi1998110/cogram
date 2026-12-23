@@ -53,6 +53,10 @@ public final class TrustManagers {
         final var aliases = systemStore.aliases();
         while (aliases.hasMoreElements()) {
             final var alias = aliases.nextElement();
+            // Phogram: only the system's CAs, as Android itself does for apps since version 7.
+            if (alias.startsWith("user:")) {
+                continue;
+            }
             if (systemStore.isCertificateEntry(alias)
                     && systemStore.getCertificate(alias) instanceof X509Certificate x509) {
                 final var fingerprint = Hashing.sha256().hashBytes(x509.getEncoded()).toString();

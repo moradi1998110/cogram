@@ -37,6 +37,11 @@ if (project.hasProperty('securityScan')) {
     apply from: 'gradle/security.gradle'
 }
 
+// The unit tests' coverage (gradle/coverage.gradle), measured only when CI asks for it.
+if (project.hasProperty('coverage')) {
+    apply from: 'gradle/coverage.gradle'
+}
+
 if (gradle.ext.has('osmand')) {
     ext.kotlin_version = '2.1.20'
     // OsmAnd's scripts use the Download task type this plugin publishes from the root project.

@@ -5336,7 +5336,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
             return;
         }
         generatingWaveform.put(id, messageObject);
-        Utilities.globalQueue.postRunnable(() -> {
+        (CogramGateway.ENABLED ? VoiceWaveform.QUEUE : Utilities.globalQueue).postRunnable(() -> {
             final byte[] waveform;
             try {
                 waveform = CogramGateway.ENABLED ? VoiceWaveform.generate(path) : getWaveform(path);

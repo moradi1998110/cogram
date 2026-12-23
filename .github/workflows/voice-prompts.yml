@@ -32,16 +32,21 @@ jobs:
       - name: Speak every phrase in every voice
         run: |
           python - <<'EOF'
-          import json, os, subprocess, urllib.request, wave
+          import hashlib, json, os, subprocess, urllib.request, wave
           from piper import PiperVoice
 
-          base = 'https://huggingface.co/rhasspy/piper-voices/resolve/main/'
           spec = json.load(open('.github/voice/phrases.json', encoding='utf-8'))
+          # One revision, and each file only if it is the one named there.
+          base = 'https://huggingface.co/rhasspy/piper-voices/resolve/' + spec['revision'] + '/'
           os.makedirs('voices', exist_ok=True)
           for lang, path in spec['voices'].items():
               model = f'voices/{lang}.onnx'
               for suffix in ('.onnx', '.onnx.json'):
-                  urllib.request.urlretrieve(base + path + suffix, f'voices/{lang}{suffix}')
+                  data = urllib.request.urlopen(base + path + suffix).read()
+                  if hashlib.sha256(data).hexdigest() != spec['sha256'][path + suffix]:
+                      raise SystemExit(f'{path}{suffix} is not the file expected')
+                  with open(f'voices/{lang}{suffix}', 'wb') as file:
+                      file.write(data)
               voice = PiperVoice.load(model)
               out = f'phogram_voice/{lang}'
               os.makedirs(out, exist_ok=True)

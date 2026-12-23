@@ -106,6 +106,8 @@ dependencies {
 
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
 
+    testImplementation 'junit:junit:4.13.2'
+
     // The Maps tab, when OsmAnd's core library is in the build (see settings.gradle): OsmAnd-java searches and routes
     // offline over OsmAnd's map files. Its "android" jar leaves out its desktop PlatformUtil (the app has its own) and
     // brings no libraries, so the ones its search and routing use are listed here.
@@ -143,6 +145,9 @@ android {
             path 'jni/CMakeLists.txt'
         }
     }
+
+    // Unit tests run without a device: Android's own calls, such as logging, do nothing.
+    testOptions.unitTests.returnDefaultValues = true
 
     lintOptions {
         disable 'MissingTranslation'

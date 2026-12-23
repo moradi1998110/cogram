@@ -132,7 +132,8 @@ public class HttpGetFileTask extends AsyncTask<String, Void, File> {
                         fileChannel.write(java.nio.ByteBuffer.wrap(buffer, 0, bytesRead));
                         downloadedSize += bytesRead;
 
-                        if (isCancelled()) {
+                        // Phogram: the length told may be missing or wrong, so what came is counted too.
+                        if (isCancelled() || max_size > 0 && downloadedSize > max_size) {
                             try {
                                 file.delete();
                             } catch (Exception e) {

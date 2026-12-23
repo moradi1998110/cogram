@@ -88,7 +88,9 @@ public class ChatStateManager extends AbstractManager {
                     return;
                 }
                 Log.d(Config.LOGTAG, "put outgoing " + to.asBareJid() + "=" + chatState);
-                this.outgoing.put(to.asBareJid(), chatState);
+                synchronized (this.outgoing) {
+                    this.outgoing.put(to.asBareJid(), chatState);
+                }
                 final var conversation = this.service.find(getAccount(), to);
                 final var activity =
                         Arrays.asList(Active.class, Composing.class).contains(chatState);
@@ -104,9 +106,15 @@ public class ChatStateManager extends AbstractManager {
                 }
             } else {
                 Log.d(Config.LOGTAG, "put incoming " + from.asBareJid() + "=" + chatState);
-                final var previous = this.incoming.put(from.asBareJid(), chatState);
-                if (!Objects.equals(previous, chatState)) {
-                    this.service.updateConversationUi();
+                // Kept only where there is a chat to show it in.
+                if (this.service.find(getAccount(), from) != null) {
+                    final Class<? extends ChatStateNotification> previous;
+                    synchronized (this.incoming) {
+                        previous = this.incoming.put(from.asBareJid(), chatState);
+                    }
+                    if (!Objects.equals(previous, chatState)) {
+                        this.service.updateConversationUi();
+                    }
                 }
                 final var listener = incomingListener;
                 if (listener != null) {

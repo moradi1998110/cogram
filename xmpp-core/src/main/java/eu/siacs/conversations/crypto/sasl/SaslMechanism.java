@@ -167,7 +167,8 @@ public abstract class SaslMechanism {
             final boolean requireChannelBinding) {
         if (mechanism instanceof ChannelBindingMechanism) {
             final ChannelBinding cb = ((ChannelBindingMechanism) mechanism).getChannelBinding();
-            if (ChannelBinding.isAvailable(cb, sslVersion)) {
+            if (ChannelBinding.isAvailable(cb, sslVersion)
+                    && !(requireChannelBinding && cb == ChannelBinding.NONE)) {
                 return mechanism;
             } else {
                 Log.d(
