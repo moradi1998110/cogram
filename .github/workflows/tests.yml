@@ -1,0 +1,87 @@
+name: Unit tests
+
+# Phogram's unit tests and how much of its code they run. They need no device, and no R8 as check.yml does.
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches:
+      - dev
+      - main
+
+permissions:
+  contents: read
+
+# A newer push replaces a run still going on an older one.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check that Phogram's own code keeps LF line endings
+        run: bash .github/scripts/check-line-endings.sh
+
+      - name: Check that every lock goes through the strict lock
+        run: bash .github/scripts/check-lock-paths.sh
+
+      # Gradle only needs these two submodules to configure and compile Java, not the native ones.
+      - name: Fetch Gradle submodules
+        run: git submodule update --init --depth 1 TMessagesProj_Modules/media TMessagesProj/lib/jlatexmath
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Install Android SDK packages
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+
+      # Compiling Telegram's Java needs more memory than the runner has free.
+      - name: Add swap and limit Gradle memory
+        run: |
+          sudo fallocate -l 8G /mnt/cogram-swap
+          sudo chmod 600 /mnt/cogram-swap
+          sudo mkswap /mnt/cogram-swap
+          sudo swapon /mnt/cogram-swap
+          mkdir -p ~/.gradle
+          echo "org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g" >> ~/.gradle/gradle.properties
+
+      - name: Run the unit tests
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --continue -Pcoverage :xmpp-core:unitTestCoverage :TMessagesProj:unitTestCoverage
+
+      - name: Summarise the coverage
+        run: |
+          python3 .github/scripts/coverage-summary.py \
+            TMessagesProj/build/reports/coverage/coverage.xml xmpp-core/build/reports/coverage/coverage.xml \
+            >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unit-test-reports
+          path: |
+            TMessagesProj/build/reports/tests/
+            TMessagesProj/build/reports/coverage/
+            xmpp-core/build/reports/tests/
+            xmpp-core/build/reports/coverage/
+          if-no-files-found: ignore
+          retention-days: 14

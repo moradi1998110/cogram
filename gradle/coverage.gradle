@@ -1,0 +1,53 @@
+import org.gradle.testing.jacoco.tasks.JacocoReport
+
+// How much of Phogram's code the unit tests run, measured by .github/workflows/tests.yml with -Pcoverage.
+//
+// JaCoCo comes with Gradle, so no other plugin joins the build. Ordinary builds and the APK never see it: it watches
+// the tests' own Java process and leaves the compiled classes as they are.
+
+// What is measured in each module: the packages the agent watches, and the classes the report lists.
+def measured = [
+        ':TMessagesProj': [
+                watched : ['org.telegram.cogram.*'],
+                listed  : ['org/telegram/cogram/**'],
+                // Empty stand-ins for Google's libraries.
+                unlisted: ['org/telegram/cogram/billing/**', 'org/telegram/cogram/vision/**'],
+        ],
+        ':xmpp-core'    : [
+                watched : ['eu.siacs.conversations.*', 'im.conversations.android.*', 'de.gultsch.*'],
+                listed  : ['eu/siacs/conversations/**', 'im/conversations/android/**', 'de/gultsch/**'],
+                // Generated.
+                unlisted: ['**/R.class', '**/R$*.class', '**/BuildConfig.class', '**/Immutable*.class'],
+        ],
+]
+
+measured.each { path, what ->
+    project(path) { p ->
+        p.plugins.withId('com.android.library') {
+            p.apply plugin: 'jacoco'
+            p.jacoco.toolVersion = '0.8.16'
+
+            p.tasks.withType(Test).configureEach { test ->
+                test.jacoco.includes = what.watched
+            }
+
+            p.tasks.register('unitTestCoverage', JacocoReport) {
+                group = 'verification'
+                description = 'Runs the unit tests and reports how much of Phogram\'s code they cover.'
+                dependsOn 'testDebugUnitTest'
+                executionData.from(p.layout.buildDirectory.file('jacoco/testDebugUnitTest.exec'))
+                classDirectories.from(p.fileTree(p.layout.buildDirectory.dir('intermediates/javac/debug/compileDebugJavaWithJavac/classes')) {
+                    include what.listed
+                    exclude what.unlisted
+                })
+                sourceDirectories.from('src/main/java', 'src/plain/java')
+                reports {
+                    html.required = true
+                    html.outputLocation = p.layout.buildDirectory.dir('reports/coverage/html')
+                    xml.required = true
+                    xml.outputLocation = p.layout.buildDirectory.file('reports/coverage/coverage.xml')
+                }
+            }
+        }
+    }
+}
