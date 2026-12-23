@@ -13825,6 +13825,10 @@ public class MessagesController extends BaseController implements NotificationCe
                     }
                     allDialogs.add(dialog);
                 }
+                // Phogram: no server sends the archive's row with the list, and without it archived chats cannot be reached.
+                if (archivedDialogsCount > 0 && folderId == 0) {
+                    ensureFolderDialogExists(1, null);
+                }
                 sortDialogs(migrate ? chatsDict : null);
 
                 putAllNeededDraftDialogs();

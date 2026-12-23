@@ -22,7 +22,8 @@ final class SignOutCleanup {
     }
 
     static void run(Context context, int account) {
-        for (String name : new String[]{MapsActivity.RECENT_PREFERENCES, "webhistory", "web_recent_search"}) {
+        for (String name : new String[]{MapsActivity.RECENT_PREFERENCES, "webhistory", "web_recent_search",
+                CogramGateway.chatListName(account)}) {
             EncryptedPreferences.of(context, name).edit().clear().apply();
         }
         AssistantBot.forget(account);

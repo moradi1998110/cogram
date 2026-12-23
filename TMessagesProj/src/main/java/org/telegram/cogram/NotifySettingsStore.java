@@ -44,7 +44,7 @@ final class NotifySettingsStore {
         return null;
     }
 
-    private static String key(TLRPC.InputPeer peer) {
+    static String key(TLRPC.InputPeer peer) {
         if (peer == null) {
             return null;
         } else if (peer.channel_id != 0) {

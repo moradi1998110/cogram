@@ -160,6 +160,7 @@ public final class CogramGateway {
     private volatile GatewayBackend backend;
 
     private final NotifySettingsStore notifySettings;
+    private final ChatListStore chatList;
     // Only the first account has a backend, so only it keeps scheduled messages.
     private final ScheduledMessages scheduled;
 
@@ -170,9 +171,15 @@ public final class CogramGateway {
         return threads;
     }
 
+    /** The name of the settings an account's archived, pinned and unread chats are kept in. */
+    static String chatListName(int account) {
+        return account == 0 ? "cogram_chatlist" : "cogram_chatlist_" + account;
+    }
+
     private CogramGateway(int account) {
         this.account = account;
         this.notifySettings = new NotifySettingsStore(account);
+        this.chatList = new ChatListStore(EncryptedPreferences.of(ApplicationLoader.applicationContext, chatListName(account)));
         this.scheduled = account == 0 ? new ScheduledMessages(account) : null;
         selectBackend();
     }
@@ -455,10 +462,12 @@ public final class CogramGateway {
     }
 
     public void dispatch(TLObject request, Reply answer) {
-        // Chats' notification settings live on the phone, and every answer carrying them gets them here.
+        // Chats' notification settings and their place in the list live on the phone, and every answer carrying chats
+        // gets them here.
         Reply reply = (response, error) -> {
             if (response != null) {
                 notifySettings.fill(response);
+                chatList.fill(response);
             }
             if (error != null && ERROR_DEVICE_NEW.equals(error.text) && (request instanceof TLRPC.TL_messages_sendVote
                     || request instanceof TLRPC.TL_messages_toggleTodoCompleted || request instanceof TLRPC.TL_messages_appendTodoList)) {
@@ -583,6 +592,11 @@ public final class CogramGateway {
             // Sent as ordinary files, they would stay with the receiver for good.
             throw new GatewayError(ERROR_TIMED_MEDIA_UNAVAILABLE);
         }
+        // Archiving, pinning and marking unread are kept here, the assistant's chat's too.
+        TLObject chatListAnswer = chatList.handle(request);
+        if (chatListAnswer != null) {
+            return chatListAnswer;
+        }
         // The assistant's chat is answered by the assistant, before the engine sees the request.
         AssistantBot bot = assistant;
         if (bot != null) {
@@ -643,9 +657,7 @@ public final class CogramGateway {
         } else if (request instanceof TLRPC.TL_messages_getDialogs) {
             return dialogs((TLRPC.TL_messages_getDialogs) request);
         } else if (request instanceof TLRPC.TL_messages_getPinnedDialogs) {
-            TLRPC.TL_messages_peerDialogs pinned = new TLRPC.TL_messages_peerDialogs();
-            pinned.state = state();
-            return pinned;
+            return pinnedDialogs((TLRPC.TL_messages_getPinnedDialogs) request);
         } else if (request instanceof TLRPC.TL_messages_getPeerDialogs) {
             return peerDialogs((TLRPC.TL_messages_getPeerDialogs) request);
         } else if (request instanceof TLRPC.TL_messages_getHistory) {
@@ -1675,6 +1687,25 @@ public final class CogramGateway {
             result.chats.addAll(backend.roomChats());
         }
         result.count = result.dialogs.size();
+        return result;
+    }
+
+    /** The pinned chats of a folder, in order. Telegram unpins whatever this answer does not name. */
+    private TLObject pinnedDialogs(TLRPC.TL_messages_getPinnedDialogs request) {
+        TLRPC.TL_messages_peerDialogs result = new TLRPC.TL_messages_peerDialogs();
+        result.state = state();
+        if (!chatList.hasPins()) {
+            return result;
+        }
+        ArrayList<TLRPC.Dialog> dialogs = new ArrayList<>(backend.dialogs());
+        result.messages.addAll(backend.topMessages());
+        result.users.addAll(backend.users());
+        result.chats.addAll(backend.roomChats());
+        if (assistant != null) {
+            dialogs.add(assistant.dialog(result.messages));
+            result.users.add(assistant.user());
+        }
+        result.dialogs.addAll(chatList.pinned(dialogs, request.folder_id));
         return result;
     }
 
