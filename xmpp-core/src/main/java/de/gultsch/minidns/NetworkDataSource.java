@@ -147,6 +147,8 @@ public class NetworkDataSource {
         final byte[] buffer = new byte[udpPayloadSize];
         try (final var socket = new DatagramSocket()) {
             socket.setSoTimeout(DNSSocket.QUERY_TIMEOUT);
+            // Phogram: connected, so that only the asked server's answer is received.
+            socket.connect(address, port);
             socket.send(request);
             final var response = new DatagramPacket(buffer, buffer.length);
             socket.receive(response);

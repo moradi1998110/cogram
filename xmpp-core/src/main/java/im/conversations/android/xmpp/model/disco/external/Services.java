@@ -84,7 +84,7 @@ public class Services extends Extension {
                     continue;
                 }
                 final var iceServer = new IceServerWrapper(iceServerBuilder.createIceServer());
-                Log.w(Config.LOGTAG, "discovered ICE Server: " + iceServer);
+                Log.d(Config.LOGTAG, "discovered ICE Server: " + uri);
                 builder.add(iceServer);
             }
         }

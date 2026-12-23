@@ -225,6 +225,8 @@ public class XmppConnection implements Runnable {
     private String verifiedHostname = null;
     private Resolver.Result currentResolverResult;
     private Resolver.Result seeOtherHostResolverResult;
+    // Phogram: kept for later connections once the login over it succeeded.
+    private Resolver.Result provenLaterResolverResult;
     private volatile Thread mThread;
     private CountDownLatch mStreamCountDownLatch;
     private final ClassToInstanceMap<AbstractManager> managers;
@@ -337,6 +339,7 @@ public class XmppConnection implements Runnable {
         this.isBound = false;
         this.attempt++;
         this.currentResolverResult = null;
+        this.provenLaterResolverResult = null;
         // will be set if user entered hostname is being used or hostname was verified with dnssec
         this.verifiedHostname = null;
         try {
@@ -529,10 +532,8 @@ public class XmppConnection implements Runnable {
                         if (startXmpp(localSocket)) {
                             // reset to 0; once the connection is established we don't want this
                             localSocket.setSoTimeout(0);
-                            if (!hardcoded && !result.equals(storedBackupResult)) {
-                                mXmppConnectionService.databaseBackend.saveResolverResult(
-                                        domain, result);
-                            }
+                            this.provenLaterResolverResult =
+                                    hardcoded || result.equals(storedBackupResult) ? null : result;
                             this.currentResolverResult = result;
                             this.seeOtherHostResolverResult = null;
                             break; // successfully connected to server that speaks xmpp
@@ -1281,6 +1282,12 @@ public class XmppConnection implements Runnable {
         Log.d(
                 Config.LOGTAG,
                 account.getJid().asBareJid() + ": online with resource " + account.getResource());
+        final var provenResult = this.provenLaterResolverResult;
+        this.provenLaterResolverResult = null;
+        if (provenResult != null) {
+            mXmppConnectionService.databaseBackend.saveResolverResult(
+                    account.getServer(), provenResult);
+        }
         changeState(Account.State.ONLINE);
     }
 
@@ -2472,7 +2479,8 @@ public class XmppConnection implements Runnable {
         } else if (condition instanceof StreamErrorCondition.SeeOtherHost seeOtherHost) {
             final String host = seeOtherHost.getContent();
             final Resolver.Result currentResolverResult = this.currentResolverResult;
-            if (Strings.isNullOrEmpty(host) || currentResolverResult == null) {
+            // Phogram: before TLS anyone on the way could have sent it.
+            if (Strings.isNullOrEmpty(host) || currentResolverResult == null || !isSecure()) {
                 Log.d(
                         Config.LOGTAG,
                         account.getJid().asBareJid() + ": stream error " + streamError);

@@ -84,6 +84,12 @@ public class PresenceManager extends AbstractManager {
     private void handleAvailablePresence(final Presence presence) {
         final var from = presence.getFrom();
         final var account = getAccount();
+        // Phogram: a stranger's presence is neither kept nor answered with questions.
+        if (!from.asBareJid().equals(account.getJid().asBareJid())
+                && getManager(RosterManager.class).getContactFromContactList(from) == null
+                && this.service.find(account, from) == null) {
+            return;
+        }
         final var contact = getManager(RosterManager.class).getContact(from);
         final int sizeBefore = contact.getPresences().size();
 

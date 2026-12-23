@@ -1556,9 +1556,9 @@ public class DatabaseBackend extends EncryptedOpenHelper {
         final String SQL =
                 "select uuid,relativeFilePath from messages where type in (1,2,5) and deleted=0 and"
                     + " relativeFilePath is not null and conversationUuid=(select uuid from"
-                    + " conversations where accountUuid=? and (contactJid=? or contactJid like ?))"
+                    + " conversations where accountUuid=? and (contactJid=? or contactJid like ? escape '\\'))"
                     + " GROUP BY relativeFilePath ORDER BY timeSent desc";
-        final String[] args = {account, jid.toString(), jid + "/%"};
+        final String[] args = {account, jid.toString(), resourcesOf(jid)};
         final var builder = new ImmutableList.Builder<FilePath>();
         try (final var cursor = db.rawQuery(SQL + (limit > 0 ? " limit " + limit : ""), args)) {
             while (cursor.moveToNext()) {
@@ -1669,7 +1669,7 @@ public class DatabaseBackend extends EncryptedOpenHelper {
             contentValues.put("disco_info", StreamElementWriter.asString(infoQuery));
             getWritableDatabase()
                     .insertWithOnConflict(
-                            "caps_cache", null, contentValues, SQLiteDatabase.CONFLICT_REPLACE);
+                            "caps_cache", null, contentValues, SQLiteDatabase.CONFLICT_IGNORE);
         } catch (final IOException e) {
             Log.w(Config.LOGTAG, "could not write caps to cache", e);
         }
@@ -1760,11 +1760,16 @@ public class DatabaseBackend extends EncryptedOpenHelper {
         }
     }
 
+    /** The LIKE pattern (escaped by a backslash) of an address with any resource. */
+    private static String resourcesOf(final Jid jid) {
+        return jid.toString().replaceAll("[\\\\%_]", "\\\\$0") + "/%";
+    }
+
     public Conversation findConversation(final Account account, final Jid contactJid) {
         final SQLiteDatabase db = this.getReadableDatabase();
         final String[] selectionArgs = {
             account.getUuid(),
-            contactJid.asBareJid().toString() + "/%",
+            resourcesOf(contactJid.asBareJid()),
             contactJid.asBareJid().toString()
         };
         try (final Cursor cursor =
@@ -1774,7 +1779,7 @@ public class DatabaseBackend extends EncryptedOpenHelper {
                         Conversation.ACCOUNT
                                 + "=? AND ("
                                 + Conversation.CONTACTJID
-                                + " like ? OR "
+                                + " like ? escape '\\' OR "
                                 + Conversation.CONTACTJID
                                 + "=?)",
                         selectionArgs,
@@ -1799,14 +1804,14 @@ public class DatabaseBackend extends EncryptedOpenHelper {
         final String[] selectionArgs = {
             account.getLocal(),
             account.getDomain().toString(),
-            jid.asBareJid().toString() + "/%",
-            jid.asBareJid().toString()
+            jid.asBareJid().toString(),
+            resourcesOf(jid.asBareJid())
         };
         try (final Cursor cursor =
                 db.rawQuery(
                         "SELECT conversations.uuid FROM conversations JOIN accounts ON"
                             + " conversations.accountUuid=accounts.uuid WHERE accounts.username=?"
-                            + " AND accounts.server=? AND (contactJid=? OR contactJid LIKE ?)",
+                            + " AND accounts.server=? AND (contactJid=? OR contactJid LIKE ? ESCAPE '\\')",
                         selectionArgs)) {
             if (cursor.getCount() == 0) {
                 return null;

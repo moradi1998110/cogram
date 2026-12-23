@@ -124,8 +124,7 @@ public class WebRTCWrapper {
 
                 @Override
                 public void onSelectedCandidatePairChanged(CandidatePairChangeEvent event) {
-                    Log.d(Config.LOGTAG, "remote candidate selected: " + event.remote);
-                    Log.d(Config.LOGTAG, "local candidate selected: " + event.local);
+                    Log.d(Config.LOGTAG, "candidate pair selected");
                 }
 
                 @Override
@@ -693,11 +692,10 @@ public class WebRTCWrapper {
     }
 
     public static void logDescription(final SessionDescription sessionDescription) {
-        for (final String line :
-                sessionDescription.description.split(
-                        eu.siacs.conversations.xmpp.jingle.SessionDescription.LINE_DIVIDER)) {
-            Log.d(EXTENDED_LOGGING_TAG, line);
-        }
+        // Phogram: never its text, which holds addresses and credentials.
+        Log.d(
+                EXTENDED_LOGGING_TAG,
+                sessionDescription.type + " of " + sessionDescription.description.length());
     }
 
     public static boolean isTurnRelay(final PeerConnection.IceServer iceServer) {

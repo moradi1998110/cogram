@@ -848,7 +848,7 @@ public class MessageParser extends AbstractParser
             } else if (packet.hasExtension(Retract.class) && from != null && from.isFullJid()) {
                 getManager(ModerationManager.class)
                         .handleRoomRetraction(
-                                packet, getManager(MultiUserChatManager.class), from);
+                                packet, getManager(MultiUserChatManager.class), from, query);
             }
 
             // end no body

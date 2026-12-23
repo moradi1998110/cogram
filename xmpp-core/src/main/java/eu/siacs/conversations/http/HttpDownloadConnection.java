@@ -495,8 +495,10 @@ public class HttpDownloadConnection implements Transferable {
             final Request.Builder requestBuilder =
                     new Request.Builder().url(URL.stripFragment(mUrl));
 
+            // Phogram: a file that comes plain goes through the codec, which cannot go on with half a file.
+            final boolean plain = transportSecurity == null;
             final boolean tryResume =
-                    fileExists && existingFileSize > 0 && existingFileSize < expected;
+                    !plain && fileExists && existingFileSize > 0 && existingFileSize < expected;
             final long resumeSize;
             if (tryResume) {
                 resumeSize = existingFileSize;
@@ -553,8 +555,17 @@ public class HttpDownloadConnection implements Transferable {
                     if (!file.exists() && !file.createNewFile()) {
                         throw new FileWriterException(file);
                     }
-                    try (final OutputStream os = new FileOutputStream(file)) {
+                    try (final OutputStream os =
+                            plain
+                                    ? eu.siacs.conversations.persistance.FileCodec.openForWrite(
+                                            file)
+                                    : new FileOutputStream(file)) {
                         copy(inputStream, os, 0, expected);
+                    } catch (final Exception e) {
+                        if (plain && file.delete()) {
+                            Log.d(Config.LOGTAG, "deleted the part of a plain download");
+                        }
+                        throw e;
                     }
                 }
             }

@@ -137,7 +137,7 @@ public abstract class Jid implements Comparable<Jid>, Serializable, CharSequence
         final int pos = jid.indexOf('/');
         if (fallback && pos >= 0 && jid.length() >= pos + 1) {
             if (jid.substring(pos + 1).trim().isEmpty()) {
-                return Jid.of(jid.substring(0, pos));
+                return Jid.ofOrInvalid(jid.substring(0, pos));
             }
         }
         return new Invalid(jid);

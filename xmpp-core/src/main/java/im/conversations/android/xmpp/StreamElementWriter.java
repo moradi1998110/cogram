@@ -53,7 +53,7 @@ public class StreamElementWriter extends BufferedWriter {
                 this.write(' ');
                 this.write("xmlns=");
                 this.write('"');
-                this.write(startOrEmpty.getId().namespace());
+                this.writeEncoded(startOrEmpty.getId().namespace());
                 this.write('"');
             }
             for (final var entry : startOrEmpty.getAttributes().entrySet()) {
@@ -109,7 +109,7 @@ public class StreamElementWriter extends BufferedWriter {
             if (ALLOWED_CONTROL_CHARS.contains(c)) {
                 this.write(c);
             } else if (Character.isISOControl(c)) {
-                Log.e(Config.LOGTAG, "invalid control chars in: " + text);
+                Log.e(Config.LOGTAG, "left out a control char");
             } else {
                 final var entity = ENTITIES.get(c);
                 if (entity != null) {
