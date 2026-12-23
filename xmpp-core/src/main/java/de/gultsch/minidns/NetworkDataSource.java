@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -148,7 +149,7 @@ public class NetworkDataSource {
         try (final var socket = new DatagramSocket()) {
             socket.setSoTimeout(DNSSocket.QUERY_TIMEOUT);
             // Phogram: connected, so that only the asked server's answer is received.
-            socket.connect(address, port);
+            socket.connect(new InetSocketAddress(address, port));
             socket.send(request);
             final var response = new DatagramPacket(buffer, buffer.length);
             socket.receive(response);

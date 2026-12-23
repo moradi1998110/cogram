@@ -258,6 +258,8 @@ public final class CogramGateway {
                 : request instanceof TLRPC.TL_messages_forwardMessages ? ((TLRPC.TL_messages_forwardMessages) request).to_peer
                 : request instanceof TLRPC.TL_messages_toggleTodoCompleted ? ((TLRPC.TL_messages_toggleTodoCompleted) request).peer
                 : request instanceof TLRPC.TL_messages_appendTodoList ? ((TLRPC.TL_messages_appendTodoList) request).peer
+                : request instanceof TLRPC.TL_messages_editMessage ? ((TLRPC.TL_messages_editMessage) request).peer
+                : request instanceof TLRPC.TL_messages_sendVote ? ((TLRPC.TL_messages_sendVote) request).peer
                 : null;
         long dialogId = org.telegram.messenger.DialogObject.getPeerDialogId(peer);
         if (unverified) {
@@ -449,6 +451,11 @@ public final class CogramGateway {
             if (response != null) {
                 notifySettings.fill(response);
             }
+            if (error != null && ERROR_DEVICE_NEW.equals(error.text) && (request instanceof TLRPC.TL_messages_sendVote
+                    || request instanceof TLRPC.TL_messages_toggleTodoCompleted || request instanceof TLRPC.TL_messages_appendTodoList)) {
+                // Telegram's screens show no error of these.
+                org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> handlesSendError(account, error, request));
+            }
             answer.run(response, error);
         };
         GatewayBackend current = backend;
@@ -537,7 +544,7 @@ public final class CogramGateway {
     }
 
     /** A request Telegram should see fail with one of its own error codes, which its screens explain to the user. */
-    private static final class GatewayError extends RuntimeException {
+    static final class GatewayError extends RuntimeException {
         GatewayError(String text) {
             super(text);
         }

@@ -31,6 +31,8 @@ public final class VoiceWaveform {
     private static final int INITIAL_PEAKS = 1 << 14;
     /** Decoding may take long, so it keeps nothing else waiting. */
     public static final DispatchQueue QUEUE = new DispatchQueue("voiceWaveforms");
+    /** Files whose waveform could not be made, not tried again on every showing; used on the queue only. */
+    private static final java.util.Set<String> FAILED = new java.util.HashSet<>();
 
     private VoiceWaveform() {
     }
@@ -49,25 +51,25 @@ public final class VoiceWaveform {
         File cached = new File(directory, file.getName() + "_" + file.length());
         try {
             if (cached.isFile()) {
-                if (cached.length() == 0) {
-                    // It could not be made before, and is not tried on every showing.
-                    return null;
-                }
                 byte[] bytes = new byte[(int) cached.length()];
                 try (FileInputStream in = new FileInputStream(cached)) {
                     return in.read(bytes) == bytes.length ? bytes : null;
                 }
             }
+            if (FAILED.contains(cached.getName())) {
+                return null;
+            }
             byte[] waveform = decode(path);
-            if (directory.isDirectory() || directory.mkdirs()) {
+            if (waveform == null) {
+                FAILED.add(cached.getName());
+            } else if (directory.isDirectory() || directory.mkdirs()) {
                 try (FileOutputStream out = new FileOutputStream(cached)) {
-                    if (waveform != null) {
-                        out.write(waveform);
-                    }
+                    out.write(waveform);
                 }
             }
             return waveform;
         } catch (Exception e) {
+            FAILED.add(cached.getName());
             FileLog.e(e);
             return null;
         }
