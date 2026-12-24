@@ -235,6 +235,15 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
         return mXmppConnectionService.databaseBackend.hasVerifiedKeys(account, name);
     }
 
+    /** Phogram: whether this device is known by another identity key than this one. */
+    boolean hasSessionWithOtherKey(
+            final SignalProtocolAddress address, final IdentityKey identityKey) {
+        final XmppAxolotlSession session = sessions.get(address);
+        return session != null
+                && session.getIdentityKey() != null
+                && !session.getIdentityKey().equals(identityKey);
+    }
+
     /** Phogram: whether a message with this fingerprint came from a device that is known and not trusted. */
     public boolean isDistrusted(final String fingerprint) {
         if (fingerprint == null || fingerprint.equals(getOwnFingerprint())) {
@@ -829,43 +838,26 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
                         }
 
                         // Validate signedPreKeyRecord + ID
-                        SignedPreKeyRecord signedPreKeyRecord;
-                        int numSignedPreKeys = axolotlStore.getSignedPreKeysCount();
-                        try {
-                            signedPreKeyRecord =
-                                    axolotlStore.loadSignedPreKey(bundle.getSignedPreKeyId());
-                            if (flush
-                                    || !bundle.getSignedPreKey()
-                                            .equals(signedPreKeyRecord.getKeyPair().getPublicKey())
-                                    || !Arrays.equals(
-                                            bundle.getSignedPreKeySignature(),
-                                            signedPreKeyRecord.getSignature())) {
-                                Log.i(
-                                        Config.LOGTAG,
-                                        AxolotlService.getLogprefix(account)
-                                                + "Adding new signedPreKey with ID "
-                                                + (numSignedPreKeys + 1)
-                                                + " to PEP.");
-                                signedPreKeyRecord =
-                                        KeyHelper.generateSignedPreKey(
-                                                identityKeyPair, numSignedPreKeys + 1);
-                                axolotlStore.storeSignedPreKey(
-                                        signedPreKeyRecord.getId(), signedPreKeyRecord);
-                                changed = true;
-                            }
-                        } catch (InvalidKeyIdException e) {
+                        final SignedPreKeyRecord signedPreKeyRecord =
+                                axolotlStore.getCurrentSignedPreKey();
+                        if (flush
+                                || bundle.getSignedPreKeyId() != signedPreKeyRecord.getId()
+                                || !signedPreKeyRecord
+                                        .getKeyPair()
+                                        .getPublicKey()
+                                        .equals(bundle.getSignedPreKey())
+                                || !Arrays.equals(
+                                        bundle.getSignedPreKeySignature(),
+                                        signedPreKeyRecord.getSignature())) {
                             Log.i(
                                     Config.LOGTAG,
                                     AxolotlService.getLogprefix(account)
-                                            + "Adding new signedPreKey with ID "
-                                            + (numSignedPreKeys + 1)
+                                            + "Adding signedPreKey with ID "
+                                            + signedPreKeyRecord.getId()
                                             + " to PEP.");
-                            signedPreKeyRecord =
-                                    KeyHelper.generateSignedPreKey(
-                                            identityKeyPair, numSignedPreKeys + 1);
-                            axolotlStore.storeSignedPreKey(
-                                    signedPreKeyRecord.getId(), signedPreKeyRecord);
                             changed = true;
+                        } else {
+                            axolotlStore.removeOldSignedPreKeys();
                         }
 
                         // Validate PreKeys

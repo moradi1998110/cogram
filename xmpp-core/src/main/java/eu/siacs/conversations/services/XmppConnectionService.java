@@ -3194,6 +3194,9 @@ public class XmppConnectionService extends Service {
          */
         void onDevicesSeen(Account account, Jid owner, Set<Integer> devices, boolean listed);
 
+        /** A known OMEMO device has another key now, which gets nothing until it is trusted. */
+        void onDeviceKeyReplaced(Account account, Jid owner);
+
         /** A message was encrypted for this many devices, in this long; for measuring only. */
         void onMessageEncrypted(Message message, int keys, int keyBytes, long millis);
     }
@@ -3223,6 +3226,13 @@ public class XmppConnectionService extends Service {
         final OnMessageChange listener = this.onMessageChange;
         if (listener != null) {
             listener.onDevicesSeen(account, owner, devices, listed);
+        }
+    }
+
+    public void notifyDeviceKeyReplaced(final Account account, final Jid owner) {
+        final OnMessageChange listener = this.onMessageChange;
+        if (listener != null) {
+            listener.onDeviceKeyReplaced(account, owner);
         }
     }
 

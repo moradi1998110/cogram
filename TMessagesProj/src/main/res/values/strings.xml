@@ -11950,6 +11950,7 @@
     <string name="PhogramNewDevice">%1$s now has a new device. New messages will be readable on it too.</string>
     <string name="PhogramNewDeviceAsk">%1$s now has a new device. You will be asked before your messages are sent to it.</string>
     <string name="PhogramNewDeviceHeld">%1$s now has a new device. You verified their devices, so your messages won\'t reach it until you verify it from their profile.</string>
+    <string name="PhogramDeviceKeyReplaced">The encryption key of one of %1$s\'s devices was replaced, which can mean that someone is trying to read your messages. They won\'t reach that device until you verify it from the profile.</string>
     <string name="PhogramVerifyDevices">Verify devices</string>
     <string name="PhogramMyDevices">My devices</string>
     <string name="PhogramVerifyDevicesInfo">Your messages are encrypted for the devices below. To be sure no one added a device of their own, meet and scan each other\'s code, or compare the fingerprints in a way you trust. After that, new devices get no messages until you verify them.</string>

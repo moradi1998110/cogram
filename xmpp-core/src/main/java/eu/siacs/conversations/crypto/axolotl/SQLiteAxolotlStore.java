@@ -3,6 +3,7 @@ package eu.siacs.conversations.crypto.axolotl;
 import android.util.Log;
 import android.util.LruCache;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Iterables;
 import eu.siacs.conversations.Config;
 import eu.siacs.conversations.entities.Account;
 import eu.siacs.conversations.services.XmppConnectionService;
@@ -14,6 +15,7 @@ import java.util.List;
 import java.util.Set;
 import org.whispersystems.libsignal.IdentityKey;
 import org.whispersystems.libsignal.IdentityKeyPair;
+import org.whispersystems.libsignal.InvalidKeyException;
 import org.whispersystems.libsignal.InvalidKeyIdException;
 import org.whispersystems.libsignal.SignalProtocolAddress;
 import org.whispersystems.libsignal.ecc.Curve;
@@ -45,6 +47,9 @@ public class SQLiteAxolotlStore implements SignalProtocolStore {
 
     // More than the devices of a large room, or each of its messages would read all of them again.
     private static final int NUM_TRUSTS_TO_CACHE = 4096;
+
+    /** How long a signed prekey is published, and then kept (XEP-0384: a week to a month). */
+    private static final long SIGNED_PRE_KEY_PERIOD = 30 * Config.MILLISECONDS_IN_DAY;
 
     private final Account account;
     private final XmppConnectionService mXmppConnectionService;
@@ -180,7 +185,13 @@ public class SQLiteAxolotlStore implements SignalProtocolStore {
                 .contains(identityKey)) {
             String fingerprint = CryptoHelper.bytesToHex(identityKey.getPublicKey().serialize());
             FingerprintStatus status = getFingerprintStatus(fingerprint);
-            if (status == null) {
+            // Phogram: a device keeps its key, so one that takes another's place is not trusted by itself,
+            // nor for being trusted as someone else's.
+            final boolean replaced =
+                    account.getAxolotlService().hasSessionWithOtherKey(address, identityKey);
+            if (replaced && (status == null || !status.isVerified())) {
+                status = FingerprintStatus.createActiveUndecided();
+            } else if (status == null) {
                 mXmppConnectionService.notifyDevicesSeen(
                         account,
                         Jid.of(address.getName()),
@@ -204,7 +215,11 @@ public class SQLiteAxolotlStore implements SignalProtocolStore {
             }
             mXmppConnectionService.databaseBackend.storeIdentityKey(
                     account, address.getName(), identityKey, status);
-            trustCache.remove(fingerprint);
+            setFingerprintStatus(fingerprint, status);
+            if (replaced && !status.isTrusted()) {
+                mXmppConnectionService.notifyDeviceKeyReplaced(
+                        account, Jid.of(address.getName()));
+            }
         }
         return true;
     }
@@ -436,8 +451,34 @@ public class SQLiteAxolotlStore implements SignalProtocolStore {
         return mXmppConnectionService.databaseBackend.loadSignedPreKeys(account);
     }
 
-    public int getSignedPreKeysCount() {
-        return mXmppConnectionService.databaseBackend.getSignedPreKeysCount(account);
+    /** Phogram: the signed prekey to publish, a new one when the last was made a period ago. */
+    public synchronized SignedPreKeyRecord getCurrentSignedPreKey() throws InvalidKeyException {
+        final SignedPreKeyRecord last = Iterables.getLast(loadSignedPreKeys(), null);
+        // A time far ahead is from a clock that was wrong, and would keep the key for as long.
+        if (last != null
+                && Math.abs(System.currentTimeMillis() - last.getTimestamp())
+                        < SIGNED_PRE_KEY_PERIOD) {
+            return last;
+        }
+        final SignedPreKeyRecord next =
+                KeyHelper.generateSignedPreKey(
+                        getIdentityKeyPair(), last == null ? 1 : last.getId() + 1);
+        storeSignedPreKey(next.getId(), next);
+        return next;
+    }
+
+    /**
+     * Phogram: deletes the signed prekeys replaced a period ago, which messages on their way no
+     * longer need. Only for when the server is known to have the current one.
+     */
+    public synchronized void removeOldSignedPreKeys() {
+        final List<SignedPreKeyRecord> records = loadSignedPreKeys();
+        for (int i = 0; i < records.size() - 1; i++) {
+            final long replacedAt = records.get(i + 1).getTimestamp();
+            if (System.currentTimeMillis() - replacedAt >= SIGNED_PRE_KEY_PERIOD) {
+                removeSignedPreKey(records.get(i).getId());
+            }
+        }
     }
 
     /**

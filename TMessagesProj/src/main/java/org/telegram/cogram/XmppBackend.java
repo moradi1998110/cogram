@@ -244,7 +244,16 @@ final class XmppBackend implements GatewayBackend {
                 return;
             }
             if (rememberDevices(account, owner.asBareJid(), devices, listed)) {
-                newDevices.add(owner.asBareJid());
+                newDevices.putIfAbsent(owner.asBareJid(), false);
+                scheduleSync();
+            }
+        }
+
+        @Override
+        public void onDeviceKeyReplaced(Account account, Jid owner) {
+            // Our own devices' keys are on the devices page.
+            if (!owner.asBareJid().equals(account.getJid().asBareJid())) {
+                newDevices.put(owner.asBareJid(), true);
                 scheduleSync();
             }
         }
@@ -254,8 +263,9 @@ final class XmppBackend implements GatewayBackend {
             sendTimings.encrypted(message.getUuid(), keys, keyBytes, millis);
         }
     };
-    // Contacts who have a device they did not have before, whom the next sync tells about in their chats.
-    private final Set<Jid> newDevices = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    // Contacts who have a device they did not have before, or (true) one whose key was replaced, whom the next sync
+    // tells about in their chats.
+    private final Map<Jid, Boolean> newDevices = new java.util.concurrent.ConcurrentHashMap<>();
 
     private static final class RoomMemberChange {
         final Conversation room;
@@ -938,24 +948,23 @@ final class XmppBackend implements GatewayBackend {
         }
     }
 
-    /** Tells of a contact's new device in their chat and in the encrypted rooms they are in. */
+    /** Tells of a contact's new device, or a device's new key, in their chat and in the encrypted rooms they are in. */
     private void collectNewDevices(List<TLRPC.Updates> updates) {
-        for (Iterator<Jid> iterator = newDevices.iterator(); iterator.hasNext(); ) {
-            Jid owner = iterator.next();
-            iterator.remove();
+        for (Jid owner : newDevices.keySet()) {
+            boolean keyReplaced = Boolean.TRUE.equals(newDevices.remove(owner));
             for (Conversation conversation : chats()) {
                 if (loadedMessages(conversation).isEmpty() || conversation.getNextEncryption() != Message.ENCRYPTION_AXOLOTL) {
                     continue;
                 }
                 if (!isRoom(conversation)) {
                     if (conversation.getAddress().asBareJid().equals(owner)) {
-                        updates.add(newMessageUpdate(newDeviceMessage(conversation, owner)));
+                        updates.add(newMessageUpdate(newDeviceMessage(conversation, owner, keyReplaced)));
                     }
                     continue;
                 }
                 for (MucOptions.User member : roomMembers(conversation)) {
                     if (member.getRealJid() != null && member.getRealJid().asBareJid().equals(owner)) {
-                        updates.add(channelMessageUpdate(newDeviceMessage(conversation, owner)));
+                        updates.add(channelMessageUpdate(newDeviceMessage(conversation, owner, keyReplaced)));
                         break;
                     }
                 }
@@ -963,7 +972,7 @@ final class XmppBackend implements GatewayBackend {
         }
     }
 
-    private TLRPC.Message newDeviceMessage(Conversation conversation, Jid owner) {
+    private TLRPC.Message newDeviceMessage(Conversation conversation, Jid owner, boolean keyReplaced) {
         boolean room = isRoom(conversation);
         long peerId = peerId(conversation);
         TLRPC.User user = memberUser(owner, null, false);
@@ -974,7 +983,7 @@ final class XmppBackend implements GatewayBackend {
         TLRPC.TL_messageActionCustomAction action = new TLRPC.TL_messageActionCustomAction();
         // With a verified contact the engine sends nothing to the new device yet.
         boolean held = conversation.getAccount().getAxolotlService().hasVerifiedKeys(owner.toString());
-        action.message = LocaleController.formatString(held ? R.string.PhogramNewDeviceHeld
+        action.message = LocaleController.formatString(keyReplaced ? R.string.PhogramDeviceKeyReplaced : held ? R.string.PhogramNewDeviceHeld
                 : room ? R.string.PhogramNewDevice : R.string.PhogramNewDeviceAsk, UserObject.getUserName(user));
         TLRPC.TL_messageService tl = new TLRPC.TL_messageService();
         tl.id = ids.messageId("new-device:" + java.util.UUID.randomUUID(), time);
@@ -1234,9 +1243,10 @@ final class XmppBackend implements GatewayBackend {
                 AxolotlService.SessionReadiness readiness = axolotl.prepareSessions(conversation, SESSION_TIMEOUT_MS);
                 String consent = unencryptedKey(conversation.getAccount(), conversation.getAddress());
                 if (readiness == AxolotlService.SessionReadiness.FAILED) {
-                    // The engine sends to no new device of a contact with a verified one before it is verified too.
+                    // The engine sends to no new device of a contact with a verified one before it is verified too, nor
+                    // to a replaced key before the user decides on it.
                     boolean unverified = !isRoom(conversation) && conversation.getAccount().isOnlineAndConnected()
-                            && axolotl.hasVerifiedKeys(conversation.getAddress().asBareJid().toString());
+                            && (axolotl.hasVerifiedKeys(conversation.getAddress().asBareJid().toString()) || hasUndecidedKey(conversation));
                     failed.accept(unverified ? CogramGateway.ERROR_DEVICE_UNVERIFIED : ERROR_SEND_FAILED);
                     return;
                 }
@@ -1262,6 +1272,16 @@ final class XmppBackend implements GatewayBackend {
             sendTimings.ready(uuid);
             send.run();
         });
+    }
+
+    private static boolean hasUndecidedKey(Conversation conversation) {
+        for (XmppAxolotlSession session : conversation.getAccount().getAxolotlService().findSessionsForContact(conversation.getContact())) {
+            FingerprintStatus status = session.getTrust();
+            if (status.isActive() && status.getTrust() == FingerprintStatus.Trust.UNDECIDED) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Whether a contact has a new device the user has not agreed to send to; with verified ones the engine holds it back itself. */
