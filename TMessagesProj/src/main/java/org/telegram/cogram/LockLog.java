@@ -44,8 +44,8 @@ public final class LockLog {
     private static final String PURPOSE = "phogram-lock-log";
     private static final byte[] AAD = PURPOSE.getBytes(StandardCharsets.US_ASCII);
     static final String PROBLEM = "PROBLEM: ";
-    private static final int KEEP = 150;
-    private static final int MAX_LINES = 300;
+    private static final int KEEP = 300;
+    private static final int MAX_LINES = 600;
     private static final int IV_BYTES = 12;
     private static final int TAG_BITS = 128;
     private static final Executor WRITER = Executors.newSingleThreadExecutor(work -> new Thread(work, TAG));

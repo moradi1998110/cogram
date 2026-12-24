@@ -151,11 +151,11 @@ public final class CogramGateway {
 
     private final int account;
     private final DispatchQueue queue = new DispatchQueue("cogramGateway");
-    private final DispatchQueue mediaQueue = new DispatchQueue("cogramGatewayMedia");
+    // Chats' files, on a few threads, so that one slow to read does not hold up the rest.
+    private static final java.util.concurrent.ExecutorService CHAT_MEDIA = mediaThreads(3);
     // A post's file is served as it downloads, each part waiting for its bytes on a thread of its own. Telegram may ask
     // for many parts at once, so only this many wait and the rest queue: a thread for each used up the process.
-    private static final int POST_MEDIA_THREADS = 32;
-    private static final java.util.concurrent.ExecutorService POST_MEDIA = postMediaThreads();
+    private static final java.util.concurrent.ExecutorService POST_MEDIA = mediaThreads(32);
     private final UploadParts uploads = new UploadParts();
     private volatile GatewayBackend backend;
 
@@ -164,9 +164,9 @@ public final class CogramGateway {
     // Only the first account has a backend, so only it keeps scheduled messages.
     private final ScheduledMessages scheduled;
 
-    private static java.util.concurrent.ExecutorService postMediaThreads() {
-        java.util.concurrent.ThreadPoolExecutor threads = new java.util.concurrent.ThreadPoolExecutor(POST_MEDIA_THREADS,
-                POST_MEDIA_THREADS, 60, java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.LinkedBlockingQueue<>());
+    private static java.util.concurrent.ExecutorService mediaThreads(int count) {
+        java.util.concurrent.ThreadPoolExecutor threads = new java.util.concurrent.ThreadPoolExecutor(count, count,
+                60, java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.LinkedBlockingQueue<>());
         threads.allowCoreThreadTimeOut(true);
         return threads;
     }
@@ -482,8 +482,13 @@ public final class CogramGateway {
             return;
         }
         // A file may first have to be fetched, which must not hold up every other request.
-        java.util.function.Consumer<Runnable> target = isPostMediaRequest(request) ? POST_MEDIA::execute
-                : isMediaRequest(request) ? mediaQueue::postRunnable : queue::postRunnable;
+        final boolean postMedia = isPostMediaRequest(request);
+        final boolean chatMedia = !postMedia && isMediaRequest(request);
+        java.util.function.Consumer<Runnable> target = postMedia ? POST_MEDIA::execute
+                : chatMedia ? CHAT_MEDIA::execute : queue::postRunnable;
+        if (chatMedia) {
+            UnlockTimings.partAsked();
+        }
         final long received = System.currentTimeMillis();
         // A call rings while the app is locked: Telegram rings only once the call is acknowledged, and calls read no
         // stored text. Nor does signing out, which another of our devices may ask of a lost phone that stays locked.
@@ -521,6 +526,10 @@ public final class CogramGateway {
                 FileLog.e(e);
                 replyUnsupported(request, reply);
                 return;
+            }
+            if (chatMedia) {
+                UnlockTimings.partAnswered(started - ready, System.currentTimeMillis() - started,
+                        response instanceof DeferredReply, response == null);
             }
             logTiming(request, received, ready, started, response instanceof DeferredReply ? "deferred" : response != null ? "done" : "unsupported");
             if (response instanceof DeferredReply) {

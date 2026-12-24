@@ -15,6 +15,10 @@ import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.LaunchActivity;
 
+import java.util.HashMap;
+import java.util.Map;
+import java.util.function.Predicate;
+
 import eu.siacs.conversations.entities.Conversation;
 import eu.siacs.conversations.services.XmppConnectionService;
 
@@ -27,29 +31,19 @@ final class LockedNotice {
     private static final String CHANNEL = "phogram_locked_messages";
     private static final int ID = 0x50480001;
 
-    /** The unread count last told about, so that only new messages notify. */
-    private static int told;
+    /** Each chat's unread count last seen, so that only new messages notify; null while the next count is only a start. */
+    private static Map<String, Integer> told = new HashMap<>();
 
     private LockedNotice() {
     }
 
-    static synchronized void update(Context context, XmppConnectionService engine) {
-        int unread = 0;
-        for (Conversation conversation : engine.getConversations()) {
-            if (conversation.getStatus() == Conversation.STATUS_AVAILABLE) {
-                unread += conversation.unreadCount();
-            }
-        }
-        if (told == Integer.MAX_VALUE) {
-            // The first count after locking is the baseline.
-            told = unread;
+    /** Notifies of messages new since the last count, but not of those in chats the person muted, given by address. */
+    static synchronized void update(Context context, XmppConnectionService engine, Predicate<String> muted) {
+        Map<String, Integer> before = told;
+        told = unread(engine);
+        if (before == null || !hasNews(before, told, muted)) {
             return;
         }
-        if (unread <= told) {
-            told = unread;
-            return;
-        }
-        told = unread;
         try {
             NotificationManagerCompat manager = NotificationManagerCompat.from(context);
             if (!manager.areNotificationsEnabled()) {
@@ -83,13 +77,38 @@ final class LockedNotice {
         }
     }
 
+    private static Map<String, Integer> unread(XmppConnectionService engine) {
+        Map<String, Integer> unread = new HashMap<>();
+        for (Conversation conversation : engine.getConversations()) {
+            if (conversation.getStatus() == Conversation.STATUS_AVAILABLE) {
+                unread.put(conversation.getAddress().asBareJid().toString(), conversation.unreadCount());
+            }
+        }
+        return unread;
+    }
+
+    static boolean hasNews(Map<String, Integer> before, Map<String, Integer> now, Predicate<String> muted) {
+        for (Map.Entry<String, Integer> chat : now.entrySet()) {
+            Integer known = before.get(chat.getKey());
+            if (chat.getValue() > (known == null ? 0 : known) && !muted.test(chat.getKey())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** From now, only messages that come after this notify: the app just locked with the person there. */
     static synchronized void startCounting() {
-        told = Integer.MAX_VALUE;
+        told = null;
+    }
+
+    /** The same, with the engine at hand to count at once, so that the very next message notifies. */
+    static synchronized void startCounting(XmppConnectionService engine) {
+        told = unread(engine);
     }
 
     static synchronized void clear(Context context) {
-        told = 0;
+        told = new HashMap<>();
         NotificationManagerCompat.from(context).cancel(ID);
     }
 }

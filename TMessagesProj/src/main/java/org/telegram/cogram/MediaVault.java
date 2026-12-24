@@ -503,6 +503,7 @@ public final class MediaVault implements FileCodec.Codec {
         return new LockMachine.Part() {
             @Override
             public void close() {
+                UnlockTimings.locking();
                 MediaVault vault = instance;
                 if (vault != null) {
                     vault.closeViews();
