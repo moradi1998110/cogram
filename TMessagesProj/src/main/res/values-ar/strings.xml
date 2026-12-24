@@ -1570,6 +1570,7 @@
     <string name="PhogramNewDevice">أُضيف جهاز جديد إلى حساب %1$s، وستُقرأ الرسائل الجديدة عليه أيضاً.</string>
     <string name="PhogramNewDeviceAsk">أُضيف جهاز جديد إلى حساب %1$s، وسيسألك التطبيق قبل أن يرسل رسائلك إليه.</string>
     <string name="PhogramNewDeviceHeld">أُضيف جهاز جديد إلى حساب %1$s. سبق أن تحققت من أجهزة هذا الحساب، فلن تصل رسائلك إلى الجهاز الجديد حتى تتحقق منه من الملف الشخصي.</string>
+    <string name="PhogramDeviceKeyReplaced">تبدّل مفتاح التشفير لأحد أجهزة %1$s، وقد يعني ذلك أن أحداً يحاول قراءة رسائلك. لن تصل رسائلك إلى ذلك الجهاز حتى تتحقق منه من الملف الشخصي.</string>
     <string name="PhogramVerifyDevices">التحقق من الأجهزة</string>
     <string name="PhogramMyDevices">أجهزتي</string>
     <string name="PhogramVerifyDevicesInfo">تُشفَّر رسائلك للأجهزة أدناه. للتأكد من أن أحداً لم يضف جهازاً غريباً، ليمسح كل منكما رمز الآخر عند اللقاء، أو قارنا البصمات بطريقة تثقان بها. بعد التحقق، لا تصل الرسائل إلى أي جهاز جديد حتى تتحقق منه.</string>
