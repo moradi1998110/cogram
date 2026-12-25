@@ -14,6 +14,8 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FileReader;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
@@ -97,8 +99,36 @@ public final class CrashReporter {
         try (PrintWriter writer = new PrintWriter(new FileOutputStream(new File(context.getFilesDir(), CRASH_FILE)))) {
             writer.println("Time: " + formatTime(System.currentTimeMillis()));
             writer.println("Thread: " + thread.getName() + ", logs enabled: " + logsEnabled);
+            // What a crash for want of memory or threads ran out of. Before the trace, so that a long one cannot push
+            // it out of the report; with no memory left even this may fail, and the trace still matters most.
+            try {
+                writer.println(processNumbers());
+            } catch (OutOfMemoryError ignored) {
+            }
             error.printStackTrace(writer);
         }
+    }
+
+    /** The process's threads, memory and mappings, as numbers only; empty for what cannot be read. */
+    private static String processNumbers() {
+        StringBuilder numbers = new StringBuilder("Process:");
+        try (BufferedReader status = new BufferedReader(new FileReader("/proc/self/status"))) {
+            for (String line = status.readLine(); line != null; line = status.readLine()) {
+                if (line.startsWith("Threads:") || line.startsWith("VmSize:") || line.startsWith("VmRSS:")) {
+                    numbers.append(' ').append(line.replaceAll("\\s+", " ")).append(';');
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        try (BufferedReader maps = new BufferedReader(new FileReader("/proc/self/maps"))) {
+            int count = 0;
+            while (maps.readLine() != null) {
+                count++;
+            }
+            numbers.append(" mappings: ").append(count);
+        } catch (IOException ignored) {
+        }
+        return numbers.toString();
     }
 
     private static String formatTime(long time) {

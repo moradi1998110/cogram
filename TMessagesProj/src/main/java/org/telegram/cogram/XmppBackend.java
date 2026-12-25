@@ -620,6 +620,7 @@ final class XmppBackend implements GatewayBackend {
      * until the passcode (readAgain). Messages still on their way out keep their text, which is still to be sent.
      */
     private void sealLoaded(XmppConnectionService engine) {
+        LockedNotice.startCounting(engine);
         long start = SystemClock.elapsedRealtime();
         int closed = 0;
         int outgoing = 0;
@@ -997,6 +998,17 @@ final class XmppBackend implements GatewayBackend {
         return tl;
     }
 
+    /** Whether the person muted the chat, as Telegram's own notifications tell it: for itself, or with all its kind. */
+    private boolean isMuted(XmppConnectionService engine, String address) {
+        long id = ids.peerId(address);
+        boolean room = false;
+        for (Conversation conversation : engine.getConversations()) {
+            room |= isRoom(conversation) && address.equals(conversation.getAddress().asBareJid().toString());
+        }
+        return org.telegram.messenger.MessagesController.getInstance(org.telegram.messenger.UserConfig.selectedAccount)
+                .isDialogMuted(room ? -id : id, 0);
+    }
+
     /** Passes on what the engine has that Telegram has not seen. */
     private void sync() {
         if (contentClosed()) {
@@ -1006,7 +1018,7 @@ final class XmppBackend implements GatewayBackend {
                 engine = service;
             }
             if (engine != null) {
-                LockedNotice.update(context, engine);
+                LockedNotice.update(context, engine, address -> isMuted(engine, address));
             }
             // Reads no text, and a lost phone, which stays locked, has to learn that it was ended.
             devices.tick();
@@ -1039,8 +1051,9 @@ final class XmppBackend implements GatewayBackend {
                 return null;
             });
         }
+        long released = System.currentTimeMillis();
+        UnlockTimings.took(UnlockTimings.SYNC, released - locked);
         if (BuildVars.LOGS_ENABLED) {
-            long released = System.currentTimeMillis();
             int newMessages = 0;
             for (TLRPC.Updates update : updates) {
                 if (update instanceof TLRPC.TL_updateShortMessage) {
@@ -3886,6 +3899,12 @@ final class XmppBackend implements GatewayBackend {
     private final Map<Long, String> shownEngineFiles = new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
+     * The encrypted files of chats, by media id, so that their parts are read without the lock a sync or a history
+     * holds. Only encrypted ones: they are put in place whole, while a plain one may still be growing.
+     */
+    private final Map<Long, File> encryptedFiles = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
      * Points Telegram at the engine's own copy of a chat's file, which Telegram then shows and plays as
      * a file it has, instead of fetching it through the gateway into a second copy. Both copies used to
      * stay on the phone, Telegram's in a folder other apps and a computer on USB could read.
@@ -3909,6 +3928,7 @@ final class XmppBackend implements GatewayBackend {
                 }
             }
             shownEngineFiles.put(mediaId, ENCRYPTED_SHOWN);
+            encryptedFiles.put(mediaId, file);
             return;
         }
         if (media instanceof TLRPC.TL_messageMediaDocument && media.document != null) {
@@ -4525,6 +4545,11 @@ final class XmppBackend implements GatewayBackend {
      */
     @Override
     public TLObject mediaFile(long mediaId, long offset, int limit) {
+        File encrypted = encryptedFiles.get(mediaId);
+        if (encrypted != null && encrypted.exists()) {
+            return filePart(encrypted, offset, limit);
+        }
+        final long asked = SystemClock.elapsedRealtime();
         // A post's picture or video is no message of the engine's: it is fetched from its link (see PostMedia).
         XmppIdMap.PostPart post = ids.postPart((int) (mediaId & 0xffffffffL));
         if (post != null) {
@@ -4551,7 +4576,11 @@ final class XmppBackend implements GatewayBackend {
             return null;
         }
         File file = engine.getFileBackend().getFile(message);
+        UnlockTimings.took(UnlockTimings.LOOKUP, SystemClock.elapsedRealtime() - asked);
         if (file.exists() && !isDownloading(message)) {
+            if (MediaCrypt.isEncrypted(file)) {
+                encryptedFiles.put(mediaId, file);
+            }
             return filePart(file, offset, limit);
         }
         if (!file.exists() && (message.hasFileOnRemoteHost() || linksToFile(message))
@@ -5176,6 +5205,7 @@ final class XmppBackend implements GatewayBackend {
                 });
                 scheduleSync();
             }
+            UnlockTimings.took(UnlockTimings.HISTORY, System.currentTimeMillis() - historyStarted);
             if (BuildVars.LOGS_ENABLED) {
                 FileLog.d("cogram: history inside backend took " + (System.currentTimeMillis() - historyStarted) + " ms");
             }

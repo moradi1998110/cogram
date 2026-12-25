@@ -64,6 +64,7 @@ public class FileLoaderPriorityQueue {
             return;
         }
         if (allOperations.remove(operation)) {
+            org.telegram.cogram.UnlockTimings.loadEnded(operation, org.telegram.cogram.UnlockTimings.CANCELLED);
             operation.cancel();
         }
     }

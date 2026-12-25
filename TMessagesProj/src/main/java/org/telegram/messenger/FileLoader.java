@@ -1013,6 +1013,8 @@ public class FileLoader extends BaseController {
 
             @Override
             public void didFinishLoadingFile(FileLoadOperation operation, File finalFile) {
+                org.telegram.cogram.UnlockTimings.loadEnded(operation, finalFile != null && finalFile.exists()
+                        ? org.telegram.cogram.UnlockTimings.DONE : org.telegram.cogram.UnlockTimings.MISSING);
                 if (!operation.isPreloadVideoOperation() && operation.isPreloadFinished()) {
                     checkDownloadQueue(operation, operation.getQueue(), 0);
                     return;
@@ -1040,6 +1042,8 @@ public class FileLoader extends BaseController {
 
             @Override
             public void didFailedLoadingFile(FileLoadOperation operation, int reason) {
+                org.telegram.cogram.UnlockTimings.loadEnded(operation, reason == 1
+                        ? org.telegram.cogram.UnlockTimings.CANCELLED : org.telegram.cogram.UnlockTimings.FAILED);
                 loadOperationPathsUI.remove(fileName);
                 checkDownloadQueue(operation, operation.getQueue());
                 if (delegate != null) {
@@ -1086,6 +1090,7 @@ public class FileLoader extends BaseController {
             operation.setStream(stream, streamPriority, streamOffset);
         }
 
+        org.telegram.cogram.UnlockTimings.loadAsked(operation);
         loaderQueue.add(operation);
         loaderQueue.checkLoadingOperations(operation.isStory && priority >= FileLoaderPriorityQueue.PRIORITY_VALUE_MAX);
 

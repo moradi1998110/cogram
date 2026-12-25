@@ -151,19 +151,35 @@ public final class CogramGateway {
 
     private final int account;
     private final DispatchQueue queue = new DispatchQueue("cogramGateway");
-    private final DispatchQueue mediaQueue = new DispatchQueue("cogramGatewayMedia");
-    // A post's file is served as it downloads, each part waiting for its bytes, so each request has a thread.
-    private static final java.util.concurrent.ExecutorService POST_MEDIA = java.util.concurrent.Executors.newCachedThreadPool();
+    // Chats' files, on a few threads, so that one slow to read does not hold up the rest.
+    private static final java.util.concurrent.ExecutorService CHAT_MEDIA = mediaThreads(3);
+    // A post's file is served as it downloads, each part waiting for its bytes on a thread of its own. Telegram may ask
+    // for many parts at once, so only this many wait and the rest queue: a thread for each used up the process.
+    private static final java.util.concurrent.ExecutorService POST_MEDIA = mediaThreads(32);
     private final UploadParts uploads = new UploadParts();
     private volatile GatewayBackend backend;
 
     private final NotifySettingsStore notifySettings;
+    private final ChatListStore chatList;
     // Only the first account has a backend, so only it keeps scheduled messages.
     private final ScheduledMessages scheduled;
+
+    private static java.util.concurrent.ExecutorService mediaThreads(int count) {
+        java.util.concurrent.ThreadPoolExecutor threads = new java.util.concurrent.ThreadPoolExecutor(count, count,
+                60, java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.LinkedBlockingQueue<>());
+        threads.allowCoreThreadTimeOut(true);
+        return threads;
+    }
+
+    /** The name of the settings an account's archived, pinned and unread chats are kept in. */
+    static String chatListName(int account) {
+        return account == 0 ? "cogram_chatlist" : "cogram_chatlist_" + account;
+    }
 
     private CogramGateway(int account) {
         this.account = account;
         this.notifySettings = new NotifySettingsStore(account);
+        this.chatList = new ChatListStore(EncryptedPreferences.of(ApplicationLoader.applicationContext, chatListName(account)));
         this.scheduled = account == 0 ? new ScheduledMessages(account) : null;
         selectBackend();
     }
@@ -446,10 +462,12 @@ public final class CogramGateway {
     }
 
     public void dispatch(TLObject request, Reply answer) {
-        // Chats' notification settings live on the phone, and every answer carrying them gets them here.
+        // Chats' notification settings and their place in the list live on the phone, and every answer carrying chats
+        // gets them here.
         Reply reply = (response, error) -> {
             if (response != null) {
                 notifySettings.fill(response);
+                chatList.fill(response);
             }
             if (error != null && ERROR_DEVICE_NEW.equals(error.text) && (request instanceof TLRPC.TL_messages_sendVote
                     || request instanceof TLRPC.TL_messages_toggleTodoCompleted || request instanceof TLRPC.TL_messages_appendTodoList)) {
@@ -464,8 +482,13 @@ public final class CogramGateway {
             return;
         }
         // A file may first have to be fetched, which must not hold up every other request.
-        java.util.function.Consumer<Runnable> target = isPostMediaRequest(request) ? POST_MEDIA::execute
-                : isMediaRequest(request) ? mediaQueue::postRunnable : queue::postRunnable;
+        final boolean postMedia = isPostMediaRequest(request);
+        final boolean chatMedia = !postMedia && isMediaRequest(request);
+        java.util.function.Consumer<Runnable> target = postMedia ? POST_MEDIA::execute
+                : chatMedia ? CHAT_MEDIA::execute : queue::postRunnable;
+        if (chatMedia) {
+            UnlockTimings.partAsked();
+        }
         final long received = System.currentTimeMillis();
         // A call rings while the app is locked: Telegram rings only once the call is acknowledged, and calls read no
         // stored text. Nor does signing out, which another of our devices may ask of a lost phone that stays locked.
@@ -503,6 +526,10 @@ public final class CogramGateway {
                 FileLog.e(e);
                 replyUnsupported(request, reply);
                 return;
+            }
+            if (chatMedia) {
+                UnlockTimings.partAnswered(started - ready, System.currentTimeMillis() - started,
+                        response instanceof DeferredReply, response == null);
             }
             logTiming(request, received, ready, started, response instanceof DeferredReply ? "deferred" : response != null ? "done" : "unsupported");
             if (response instanceof DeferredReply) {
@@ -574,6 +601,11 @@ public final class CogramGateway {
             // Sent as ordinary files, they would stay with the receiver for good.
             throw new GatewayError(ERROR_TIMED_MEDIA_UNAVAILABLE);
         }
+        // Archiving, pinning and marking unread are kept here, the assistant's chat's too.
+        TLObject chatListAnswer = chatList.handle(request);
+        if (chatListAnswer != null) {
+            return chatListAnswer;
+        }
         // The assistant's chat is answered by the assistant, before the engine sees the request.
         AssistantBot bot = assistant;
         if (bot != null) {
@@ -634,9 +666,7 @@ public final class CogramGateway {
         } else if (request instanceof TLRPC.TL_messages_getDialogs) {
             return dialogs((TLRPC.TL_messages_getDialogs) request);
         } else if (request instanceof TLRPC.TL_messages_getPinnedDialogs) {
-            TLRPC.TL_messages_peerDialogs pinned = new TLRPC.TL_messages_peerDialogs();
-            pinned.state = state();
-            return pinned;
+            return pinnedDialogs((TLRPC.TL_messages_getPinnedDialogs) request);
         } else if (request instanceof TLRPC.TL_messages_getPeerDialogs) {
             return peerDialogs((TLRPC.TL_messages_getPeerDialogs) request);
         } else if (request instanceof TLRPC.TL_messages_getHistory) {
@@ -1666,6 +1696,25 @@ public final class CogramGateway {
             result.chats.addAll(backend.roomChats());
         }
         result.count = result.dialogs.size();
+        return result;
+    }
+
+    /** The pinned chats of a folder, in order. Telegram unpins whatever this answer does not name. */
+    private TLObject pinnedDialogs(TLRPC.TL_messages_getPinnedDialogs request) {
+        TLRPC.TL_messages_peerDialogs result = new TLRPC.TL_messages_peerDialogs();
+        result.state = state();
+        if (!chatList.hasPins()) {
+            return result;
+        }
+        ArrayList<TLRPC.Dialog> dialogs = new ArrayList<>(backend.dialogs());
+        result.messages.addAll(backend.topMessages());
+        result.users.addAll(backend.users());
+        result.chats.addAll(backend.roomChats());
+        if (assistant != null) {
+            dialogs.add(assistant.dialog(result.messages));
+            result.users.add(assistant.user());
+        }
+        result.dialogs.addAll(chatList.pinned(dialogs, request.folder_id));
         return result;
     }
 

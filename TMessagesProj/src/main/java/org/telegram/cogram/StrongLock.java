@@ -239,6 +239,7 @@ public final class StrongLock {
         LockLog.event("lock screen let the app in; content key " + (key.isOpen() ? "open" : "shut")
                 + ", plugged into a computer: " + usbAtUnlock);
         logSettings();
+        UnlockTimings.unlocked();
         // The machine checks it against the key, and locks again should the key be shut.
         machine().screenUnlocked();
     }
