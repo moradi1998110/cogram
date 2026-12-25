@@ -225,17 +225,19 @@ public class HttpConnectionManager extends AbstractConnectionManager {
 
                             @Override
                             public void onResponse(@NonNull Call call, @NonNull Response response) {
-                                if (response.isSuccessful()) {
-                                    // TODO check 'Sunset' HTTP response Header (rfc8594) to see if
-                                    // it is at least ~24 hours in the future
-                                    future.set(url);
-                                } else {
-                                    future.setException(
-                                            new IllegalStateException(
-                                                    String.format(
-                                                            Locale.US,
-                                                            "HTTP response code is %d",
-                                                            response.code())));
+                                try (response) {
+                                    if (response.isSuccessful()) {
+                                        // TODO check 'Sunset' HTTP response Header (rfc8594) to see if
+                                        // it is at least ~24 hours in the future
+                                        future.set(url);
+                                    } else {
+                                        future.setException(
+                                                new IllegalStateException(
+                                                        String.format(
+                                                                Locale.US,
+                                                                "HTTP response code is %d",
+                                                                response.code())));
+                                    }
                                 }
                             }
                         });

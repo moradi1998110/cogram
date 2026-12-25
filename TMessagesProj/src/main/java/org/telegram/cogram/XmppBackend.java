@@ -447,6 +447,33 @@ final class XmppBackend implements GatewayBackend {
     // nothing, as while the content key is shut, so that nothing reads the text the engine keeps sealed meanwhile.
     private volatile boolean locking;
 
+    /**
+     * An upload ends with its process, so a file it left unsent has nothing sending it. It waits again, as a text
+     * does: the engine uploads it now, or once the contact is online or the room joined. A timed file is left as it
+     * is: sent without its marker's turn, it could arrive as an ordinary one.
+     */
+    private void resumeUploads(XmppConnectionService engine) {
+        for (Conversation conversation : engine.getConversations()) {
+            ArrayList<Message> messages = new ArrayList<>();
+            conversation.populateWithMessages(messages);
+            for (Message message : messages) {
+                if (message.getStatus() == Message.STATUS_UNSEND && message.needsUploading()
+                        && message.getTransferable() == null
+                        && engine.getFileBackend().getFile(message, false).exists() && !isTimedSend(message)) {
+                    message.setStatus(Message.STATUS_WAITING);
+                    if (conversation.getAccount().isOnlineAndConnected()) {
+                        engine.resendMessage(message, true);
+                    }
+                }
+            }
+        }
+    }
+
+    private boolean isTimedSend(Message message) {
+        TLRPC.MessageMedia media = storedMedia(ids.findMessage(message.getUuid()));
+        return media != null && media.ttl_seconds != 0;
+    }
+
     private void onServiceReady(XmppConnectionService connected) {
         if (signedOut) {
             return;
@@ -495,6 +522,9 @@ final class XmppBackend implements GatewayBackend {
                 ready.addAll(waiting);
                 waiting.clear();
             }
+        }
+        if (!contentClosed()) {
+            resumeUploads(connected);
         }
         if (contentListening.compareAndSet(false, true)) {
             StrongLock.addPart(enginePart);
@@ -726,6 +756,7 @@ final class XmppBackend implements GatewayBackend {
             FileLog.d("cogram: content opened, " + opened + " messages read again, " + ready.size() + " requests go on");
         }
         LockedNotice.clear(context);
+        resumeUploads(engine);
         scheduleSync();
         events.execute(() -> {
             try {
