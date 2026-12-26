@@ -306,6 +306,7 @@ public class ApplicationLoader extends Conversations {
             return;
         }
         CrashReporter.install(applicationContext);
+        org.telegram.cogram.UiWatchdog.start();
         if (!DataVault.open(applicationContext)) {
             return;
         }

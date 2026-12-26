@@ -65,6 +65,8 @@ final class XmppStories {
     private volatile Set<String> parts;
     // Files of our stories still uploading: hidden from their chat, and taken as the story's once they are out.
     private final Set<String> uploading = ConcurrentHashMap.newKeySet();
+    // Files of our stories taken as out though the server's answer was lost (see XmppBackend#storyAnswerLost).
+    private final Set<String> takenAsOut = ConcurrentHashMap.newKeySet();
     // The ids senders gave the files their markers announced.
     private volatile Set<String> fileRefs;
     /** Stories whose file just came or that their owner edited, which Telegram is told about on the next sync. */
@@ -300,7 +302,7 @@ final class XmppStories {
         }
         // Only a file from the marker's own sender belongs to the story.
         long owner = host.ownerOf(message);
-        if (owner == host.selfId() && !isOut(message)) {
+        if (owner == host.selfId() && !isOut(message) && !takenAsOut.contains(message.getUuid())) {
             // Ours shows once its file is out, not while it uploads, so Telegram's progress stays until then and a
             // failed upload is never taken for a posted story.
             uploading.add(message.getUuid());
@@ -316,6 +318,11 @@ final class XmppStories {
         if (message.getUuid().equals(story.file)) {
             arrived.add(story);
         }
+    }
+
+    /** Our story's file is out, though the server did not answer for its message: it is taken as posted. */
+    void takeAsOut(String uuid) {
+        takenAsOut.add(uuid);
     }
 
     /** Whether a message of ours reached the server: sent from here, or from our other device. */

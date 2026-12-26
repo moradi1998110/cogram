@@ -671,10 +671,18 @@ final class XmppBackend implements GatewayBackend {
                         if (outgoing <= 3) {
                             // What it is, in numbers only, to tell a message that waits from one stuck.
                             long ageMinutes = Math.max(0, (System.currentTimeMillis() - message.getTimeSent()) / 60000);
+                            // Whether the connection came again since, and whether the server still answers.
+                            eu.siacs.conversations.xmpp.XmppConnection connection = conversation.getAccount().getXmppConnection();
+                            long sessionMinutes = connection == null ? -1
+                                    : Math.max(0, (System.currentTimeMillis() - connection.getLastSessionEstablished()) / 60000);
+                            long heard = connection == null ? 0 : connection.getLastPacketReceived();
+                            long heardSeconds = heard == 0 ? -1 : (SystemClock.elapsedRealtime() - heard) / 1000;
                             LockLog.event("engine: kept for sending: status " + status + ", type " + message.getType()
                                     + ", encryption " + message.getEncryption() + ", file " + (message.isFileOrImage() ? 1 : 0)
                                     + ", transfer " + (message.getTransferable() != null ? 1 : 0) + ", room "
-                                    + (conversation.getMode() == Conversation.MODE_MULTI ? 1 : 0) + ", age " + ageMinutes + " min");
+                                    + (conversation.getMode() == Conversation.MODE_MULTI ? 1 : 0) + ", age " + ageMinutes + " min"
+                                    + ", connected " + (conversation.getAccount().isOnlineAndConnected() ? 1 : 0)
+                                    + ", session " + sessionMinutes + " min, server heard " + heardSeconds + " s ago");
                         }
                     } else {
                         plain++;
@@ -1120,6 +1128,10 @@ final class XmppBackend implements GatewayBackend {
         final DeferredReply reply = new DeferredReply();
         volatile boolean failed;
         volatile String error = ERROR_SEND_FAILED;
+        /** Our story, which may be taken as posted once its file is out (see storyAnswerLost). */
+        volatile boolean story;
+        /** Since when its message waits for the server's answer, on the elapsed clock; 0 while it does not. */
+        long unackedSince;
 
         PendingSend(Message message, long randomId, Supplier<TLObject> response) {
             this.message = message;
@@ -1142,6 +1154,36 @@ final class XmppBackend implements GatewayBackend {
         failSend(send, ERROR_SEND_FAILED);
     }
 
+    /** How long our story waits for the server to say it took the file's message, which a weak network can lose. */
+    private static final long STORY_ANSWER_MS = 60_000;
+
+    /**
+     * Whether our story's file is out and its message went to the server, whose answer did not come in time. Telegram
+     * would otherwise show the story uploading until the first viewer's phone says it arrived, which may take hours.
+     * The message itself keeps waiting for its answer, and the engine sends it again after a new connection, once that
+     * viewer is online. The timer only makes a sync come when the time is up.
+     */
+    private boolean storyAnswerLost(PendingSend send) {
+        Message message = send.message;
+        if (message.getStatus() != Message.STATUS_UNSEND || message.getTransferable() != null || message.needsUploading()) {
+            send.unackedSince = 0;
+            return false;
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (send.unackedSince == 0) {
+            send.unackedSince = now;
+            settleTimer.schedule(this::scheduleSync, STORY_ANSWER_MS, TimeUnit.MILLISECONDS);
+            return false;
+        }
+        if (now - send.unackedSince < STORY_ANSWER_MS) {
+            return false;
+        }
+        LockLog.event("story: its file is out, the server's answer did not come in " + (now - send.unackedSince) / 1000
+                + " s, taken as posted");
+        stories.takeAsOut(message.getUuid());
+        return true;
+    }
+
     private void failSend(PendingSend send, String error) {
         send.error = error;
         send.failed = true;
@@ -1156,6 +1198,9 @@ final class XmppBackend implements GatewayBackend {
             boolean delivered = status == Message.STATUS_SEND || status == Message.STATUS_SEND_RECEIVED
                     || status == Message.STATUS_SEND_DISPLAYED;
             boolean rejected = status == Message.STATUS_SEND_FAILED;
+            if (!delivered && !rejected && !send.failed && send.story && storyAnswerLost(send)) {
+                delivered = true;
+            }
             if (!delivered && !rejected && !send.failed) {
                 continue;
             }
@@ -7055,6 +7100,7 @@ final class XmppBackend implements GatewayBackend {
             sendStoryCopies(lead[0][1].getBody(), others);
             return stories.sent(story.id, randomId, lead[0][0], lead[0][1], people[0]);
         });
+        send.story = true;
         uploadStory(send, lead, others, 0, file, mime);
         return send.reply;
     }
