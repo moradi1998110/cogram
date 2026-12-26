@@ -679,7 +679,11 @@ final class XmppBackend implements GatewayBackend {
                             long heardSeconds = heard == 0 ? -1 : (SystemClock.elapsedRealtime() - heard) / 1000;
                             LockLog.event("engine: kept for sending: status " + status + ", type " + message.getType()
                                     + ", encryption " + message.getEncryption() + ", file " + (message.isFileOrImage() ? 1 : 0)
-                                    + ", transfer " + (message.getTransferable() != null ? 1 : 0) + ", room "
+                                    + ", transfer " + (message.getTransferable() != null ? 1 : 0)
+                                    // Whether its file is on the server already, which the engine needs to send it again.
+                                    + ", on server " + (message.hasFileOnRemoteHost() ? 1 : 0) + ", here "
+                                    + (message.isFileOrImage() && engine.getFileBackend().getFile(message, false).exists() ? 1 : 0)
+                                    + ", room "
                                     + (conversation.getMode() == Conversation.MODE_MULTI ? 1 : 0) + ", age " + ageMinutes + " min"
                                     + ", connected " + (conversation.getAccount().isOnlineAndConnected() ? 1 : 0)
                                     + ", session " + sessionMinutes + " min, server heard " + heardSeconds + " s ago");

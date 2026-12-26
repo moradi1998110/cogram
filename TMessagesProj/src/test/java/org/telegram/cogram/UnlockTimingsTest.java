@@ -35,6 +35,22 @@ public class UnlockTimingsTest {
     }
 
     @Test
+    public void countsFailedLoadsByKindWhoAskedAndFile() {
+        int run = timings.open(0);
+        Object third = new Object();
+        timings.asked(load, "photo of User", 7, 0);
+        timings.asked(other, "photo of User", 7, 0);
+        timings.asked(third, "story video of TL_storyItem", 9, 0);
+        timings.noted(load, "DialogCell.onDraw");
+        timings.ended(load, UnlockTimings.FAILED, 10);
+        timings.ended(other, UnlockTimings.FAILED, 10);
+        timings.ended(third, UnlockTimings.FAILED, 10);
+        String line = timings.report(run, 1000);
+        assertTrue(line, line.contains("failed files 2, failed by kind: photo of User 2, story video of TL_storyItem 1;"));
+        assertTrue(line, line.contains("failed by who asked: DialogCell.onDraw 1;"));
+    }
+
+    @Test
     public void aLoadAskedWhileLockedIsStillToldOf() {
         timings.asked(load, 0);
         String line = timings.report(timings.open(5000), 6000);

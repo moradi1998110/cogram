@@ -1,8 +1,16 @@
 package org.telegram.cogram;
 
-import org.telegram.messenger.Utilities;
+import android.os.Debug;
 
+import org.telegram.messenger.Utilities;
+import org.telegram.tgnet.ConnectionsManager;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.WeakHashMap;
 
 /**
@@ -24,6 +32,10 @@ public final class UnlockTimings {
     static final int HISTORY = 2;
 
     private static final int[] REPORT_SECONDS = {10, 30, 60, 120, 300};
+    /** How many loads a run takes who asked for, since finding it out costs a stack. */
+    private static final int ORIGINS = 40;
+    private static final int ORIGIN_FRAMES = 4;
+    private static final int TOP = 4;
     private static final UnlockTimings CURRENT = new UnlockTimings();
 
     /** How often something happened and how long it took, in milliseconds. */
@@ -46,6 +58,17 @@ public final class UnlockTimings {
 
     // Loads not ended yet, with when they were asked for. Weak, so one Telegram drops without a word does not stay.
     private final Map<Object, Long> loading = new WeakHashMap<>();
+    // What each load is (its kind and who asked, as class and method names) and a number standing for its file.
+    private final Map<Object, String> kinds = new WeakHashMap<>();
+    private final Map<Object, String> origins = new WeakHashMap<>();
+    private final Map<Object, Integer> files = new WeakHashMap<>();
+    private Map<String, Integer> failedKinds;
+    private Map<String, Integer> failedOrigins;
+    private Set<Integer> failedFiles;
+    private int originsTaken;
+    private long allocatedAt;
+    private long allocatedSince;
+    private long gcsSince;
     private int run;
     private boolean open;
     private boolean changed;
@@ -72,6 +95,13 @@ public final class UnlockTimings {
         partsWaited = new Times();
         partsRead = new Times();
         backend = new Times[]{new Times(), new Times(), new Times()};
+        failedKinds = new HashMap<>();
+        failedOrigins = new HashMap<>();
+        failedFiles = new HashSet<>();
+        originsTaken = 0;
+        allocatedAt = now;
+        allocatedSince = runtimeStat("art.gc.bytes-allocated");
+        gcsSince = runtimeStat("art.gc.gc-count");
     }
 
     // ---- what the app tells ----
@@ -89,9 +119,65 @@ public final class UnlockTimings {
         write(CURRENT.close(now()));
     }
 
-    /** Telegram's loader took on a file. */
-    public static void loadAsked(Object load) {
-        CURRENT.asked(load, now());
+    /** Telegram's loader took on a file: what it is, and a number standing for the file, which is never logged. */
+    public static void loadAsked(Object load, String kind, int file) {
+        CURRENT.asked(load, kind, file, now());
+    }
+
+    /** What a load is, in a few words: a story's or not, its type, and what it belongs to (a class's name). */
+    public static String kindOf(boolean story, int type, Object parent) {
+        String name;
+        switch (type) {
+            case ConnectionsManager.FileTypePhoto:
+                name = "photo";
+                break;
+            case ConnectionsManager.FileTypeVideo:
+                name = "video";
+                break;
+            case ConnectionsManager.FileTypeAudio:
+                name = "audio";
+                break;
+            case ConnectionsManager.FileTypeFile:
+                name = "file";
+                break;
+            default:
+                name = "type " + type;
+        }
+        return (story ? "story " : "") + name + " of " + (parent == null ? "nothing" : parent.getClass().getSimpleName());
+    }
+
+    /**
+     * Who asks for a load, as the first class and method names past the loaders, or null once the run took enough.
+     * Called where the load is asked for, on the thread that asks.
+     */
+    public static String origin() {
+        if (!CURRENT.takeOrigin()) {
+            return null;
+        }
+        StringBuilder text = new StringBuilder();
+        int taken = 0;
+        for (StackTraceElement frame : new Throwable().getStackTrace()) {
+            String name = frame.getClassName();
+            if (name.startsWith("org.telegram.messenger.FileLoader") || name.startsWith("org.telegram.messenger.ImageLoader")
+                    || name.startsWith("org.telegram.messenger.ImageReceiver") || name.startsWith("org.telegram.cogram.UnlockTimings")) {
+                continue;
+            }
+            if (taken > 0) {
+                text.append(" < ");
+            }
+            text.append(name.substring(name.lastIndexOf('.') + 1)).append('.').append(frame.getMethodName());
+            if (++taken == ORIGIN_FRAMES) {
+                break;
+            }
+        }
+        return text.toString();
+    }
+
+    /** Who asked for the load the loader just took on, as {@link #origin()} found it. */
+    public static void noteOrigin(Object load, String origin) {
+        if (load != null && origin != null) {
+            CURRENT.noted(load, origin);
+        }
     }
 
     /** Telegram's loader is through with a file; only the first word on each counts. */
@@ -138,16 +224,74 @@ public final class UnlockTimings {
     }
 
     synchronized void asked(Object load, long now) {
+        asked(load, null, 0, now);
+    }
+
+    synchronized void asked(Object load, String kind, int file, long now) {
         loading.put(load, now);
+        kinds.put(load, kind);
+        files.put(load, file);
         changed = true;
+    }
+
+    synchronized boolean takeOrigin() {
+        return open && originsTaken++ < ORIGINS;
+    }
+
+    synchronized void noted(Object load, String origin) {
+        origins.put(load, origin);
+    }
+
+    private static void count(Map<String, Integer> counts, String key) {
+        if (key != null) {
+            Integer count = counts.get(key);
+            counts.put(key, count == null ? 1 : count + 1);
+        }
+    }
+
+    /** The most counted keys, most first. */
+    private static String top(Map<String, Integer> counts) {
+        if (counts.isEmpty()) {
+            return "none";
+        }
+        List<Map.Entry<String, Integer>> entries = new ArrayList<>(counts.entrySet());
+        entries.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < entries.size() && i < TOP; i++) {
+            if (i > 0) {
+                text.append(", ");
+            }
+            text.append(entries.get(i).getKey()).append(' ').append(entries.get(i).getValue());
+        }
+        return text.toString();
+    }
+
+    private static long runtimeStat(String name) {
+        try {
+            String value = Debug.getRuntimeStat(name);
+            return value == null ? -1 : Long.parseLong(value);
+        } catch (RuntimeException e) {
+            // A number Android did not give, or no Android at all, as in unit tests.
+            return -1;
+        }
     }
 
     synchronized void ended(Object load, int how, long now) {
         Long asked = loading.remove(load);
+        String kind = kinds.remove(load);
+        String origin = origins.remove(load);
+        Integer file = files.remove(load);
         if (asked == null) {
             return;
         }
         ended[how]++;
+        if (how == FAILED) {
+            count(failedKinds, kind);
+            count(failedOrigins, origin);
+            if (file != null) {
+                failedFiles.add(file);
+            }
+        }
         if (how == DONE) {
             loads.add(now - asked);
         }
@@ -186,6 +330,24 @@ public final class UnlockTimings {
                 + (loading.isEmpty() ? "" : " (for up to " + oldest + " ms, asked before opening " + earlier + ")")
                 + "; chat parts asked " + partsAsked + ", waited " + partsWaited + ", read " + partsRead
                 + ", left to a download " + partsFetched + ", refused " + partsRefused
-                + "; lookups " + backend[LOOKUP] + ", syncs " + backend[SYNC] + ", histories " + backend[HISTORY];
+                + "; lookups " + backend[LOOKUP] + ", syncs " + backend[SYNC] + ", histories " + backend[HISTORY]
+                + "; failed files " + failedFiles.size() + ", failed by kind: " + top(failedKinds)
+                + "; failed by who asked: " + top(failedOrigins) + "; " + memory(now);
+    }
+
+    /** How much the app allocated and how often memory was collected since the last line, per second. */
+    private String memory(long now) {
+        long allocated = runtimeStat("art.gc.bytes-allocated");
+        long gcs = runtimeStat("art.gc.gc-count");
+        long seconds = Math.max(1, (now - allocatedAt) / 1000);
+        String text = allocated < 0 || allocatedSince < 0 ? "allocated unknown"
+                : "allocated " + ((allocated - allocatedSince) >> 20) / seconds + " MB/s";
+        text += gcs < 0 || gcsSince < 0 ? "" : ", collections " + (gcs - gcsSince) + " in " + seconds + " s";
+        Runtime runtime = Runtime.getRuntime();
+        text += ", used " + ((runtime.totalMemory() - runtime.freeMemory()) >> 20) + " of " + (runtime.maxMemory() >> 20) + " MB";
+        allocatedAt = now;
+        allocatedSince = allocated;
+        gcsSince = gcs;
+        return text;
     }
 }

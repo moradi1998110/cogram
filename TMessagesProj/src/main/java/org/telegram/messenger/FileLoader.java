@@ -1090,7 +1090,8 @@ public class FileLoader extends BaseController {
             operation.setStream(stream, streamPriority, streamOffset);
         }
 
-        org.telegram.cogram.UnlockTimings.loadAsked(operation);
+        org.telegram.cogram.UnlockTimings.loadAsked(operation, org.telegram.cogram.UnlockTimings.kindOf(operation.isStory,
+                operation.getCurrentType(), parentObject), finalFileName.hashCode());
         loaderQueue.add(operation);
         loaderQueue.checkLoadingOperations(operation.isStory && priority >= FileLoaderPriorityQueue.PRIORITY_VALUE_MAX);
 
@@ -1178,7 +1179,9 @@ public class FileLoader extends BaseController {
         } else {
             fileName = null;
         }
-        Runnable runnable = () -> loadFileInternal(document, secureDocument, webDocument, location, imageLocation, parentObject, locationExt, locationSize, priority, null, 0, false, cacheType);
+        // Phogram: who asked, for the report's count of failed loads; taken for a few loads only.
+        final String origin = org.telegram.cogram.UnlockTimings.origin();
+        Runnable runnable = () -> org.telegram.cogram.UnlockTimings.noteOrigin(loadFileInternal(document, secureDocument, webDocument, location, imageLocation, parentObject, locationExt, locationSize, priority, null, 0, false, cacheType), origin);
         if (cacheType != 10 && !TextUtils.isEmpty(fileName) && !fileName.contains("" + Integer.MIN_VALUE)) {
             LoadOperationUIObject uiObject = new FileLoader.LoadOperationUIObject();
             uiObject.loadInternalRunnable = runnable;
