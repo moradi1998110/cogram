@@ -1582,9 +1582,9 @@ public class DownloadController extends BaseController implements NotificationCe
             }
             if (removed) {
                 getNotificationCenter().postNotificationName(NotificationCenter.onDownloadingFilesChanged);
-                if (reason == 0) {
-                    NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin, Bulletin.TYPE_ERROR, LocaleController.formatString("MessageNotFound", R.string.MessageNotFound));
-                } else if (reason == -1) {
+                // Phogram: Telegram's "message not found" does not apply to the engine's files, whose loads fail
+                // with reason 0 when the engine does not have them yet; a player retrying stacked the bulletin.
+                if (reason == -1) {
                     LaunchActivity.checkFreeDiscSpaceStatic(2);
                 }
             }

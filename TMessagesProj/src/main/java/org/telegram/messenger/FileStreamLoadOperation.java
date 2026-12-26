@@ -29,6 +29,7 @@ import org.telegram.tgnet.TLRPC;
 import java.io.EOFException;
 import java.io.File;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.io.RandomAccessFile;
 import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
@@ -39,6 +40,33 @@ import java.util.concurrent.CountDownLatch;
 
 @OptIn(markerClass = UnstableApi.class)
 public class FileStreamLoadOperation implements DataSource, FileLoadOperationStream {
+
+    // Phogram: the gateway refuses a file it cannot give within milliseconds, where Telegram's servers took
+    // seconds. A player that asked again at once kept a core busy and memory churning, so each document that
+    // failed waits longer before it is asked again, and from the third failure the player is told it failed.
+    private static final ConcurrentHashMap<Long, long[]> failedLoads = new ConcurrentHashMap<>();
+    private static final int FAILS_BEFORE_ERROR = 3;
+    private static final long LONGEST_WAIT_MS = 30_000;
+
+    private static int noteLoadFailed(long documentId) {
+        long[] fail = failedLoads.compute(documentId, (id, old) -> {
+            long count = old == null ? 1 : old[0] + 1;
+            long wait = Math.min(LONGEST_WAIT_MS, 1000L << Math.min(count - 1, 5));
+            return new long[]{count, System.currentTimeMillis() + wait};
+        });
+        return (int) fail[0];
+    }
+
+    private static void waitBeforeLoad(long documentId) throws InterruptedException {
+        long[] fail = failedLoads.get(documentId);
+        if (fail == null) {
+            return;
+        }
+        long left = fail[1] - System.currentTimeMillis();
+        if (left > 0) {
+            Thread.sleep(Math.min(left, LONGEST_WAIT_MS));
+        }
+    }
 
     public static final ConcurrentHashMap<Long, FileStreamLoadOperation> allStreams = new ConcurrentHashMap<>();
 
@@ -107,6 +135,11 @@ public class FileStreamLoadOperation implements DataSource, FileLoadOperationStr
         allStreams.put(document.id, this);
         currentOffset = dataSpec.position;
         requestedLength = dataSpec.length;
+        try {
+            waitBeforeLoad(document.id);
+        } catch (InterruptedException e) {
+            throw new InterruptedIOException();
+        }
         loadOperation = FileLoader.getInstance(currentAccount).loadStreamFile(this, document, null, parentObject, currentOffset, false, getCurrentPriority());
         bytesTransferred = 0;
         bytesRemaining = document.size - dataSpec.position;
@@ -163,6 +196,10 @@ public class FileStreamLoadOperation implements DataSource, FileLoadOperationStr
                 while ((availableLength == 0 && opened) || file == null) {
                     availableLength = (int) loadOperation.getDownloadedLengthFromOffset(currentOffset, readLength)[0];
                     if (availableLength == 0) {
+                        waitBeforeLoad(document.id);
+                        if (!opened) {
+                            return 0;
+                        }
                         countDownLatch = new CountDownLatch(1);
                         FileLoadOperation loadOperation = FileLoader.getInstance(currentAccount).loadStreamFile(this, document, null, parentObject, currentOffset, false, getCurrentPriority());
                         if (this.loadOperation != loadOperation) {
@@ -174,6 +211,10 @@ public class FileStreamLoadOperation implements DataSource, FileLoadOperationStr
                         if (countDownLatch != null) {
                             countDownLatch.await();
                             countDownLatch = null;
+                        }
+                        if (opened && this.loadOperation != null && this.loadOperation.isFailed()
+                                && noteLoadFailed(document.id) >= FAILS_BEFORE_ERROR) {
+                            throw new IOException("the file did not load");
                         }
                     }
 //                    FileLog.e("FileStreamLoadOperation " + document.id + " read availableLength=" + availableLength);
@@ -224,6 +265,7 @@ public class FileStreamLoadOperation implements DataSource, FileLoadOperationStr
                 }
                 bytesRead = file.read(buffer, offset, availableLength);
                 if (bytesRead > 0) {
+                    failedLoads.remove(document.id);
                     currentOffset += bytesRead;
                     bytesRemaining -= bytesRead;
                     bytesTransferred += bytesRead;

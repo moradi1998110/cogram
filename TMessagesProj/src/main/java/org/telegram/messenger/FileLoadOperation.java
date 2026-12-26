@@ -2698,4 +2698,9 @@ public class FileLoadOperation {
     public boolean isFinished() {
         return state == stateFinished;
     }
+
+    /** Phogram: the load ended in a failure, not a cancel, so a stream waiting on it does not ask again at once. */
+    public boolean isFailed() {
+        return state == stateFailed;
+    }
 }
