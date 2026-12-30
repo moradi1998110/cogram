@@ -2048,7 +2048,10 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
     @Nullable
     public XmppAxolotlMessage encrypt(Message message) {
         final XmppAxolotlMessage axolotlMessage =
-                new XmppAxolotlMessage(account.getJid().asBareJid(), getOwnDeviceId());
+                new XmppAxolotlMessage(
+                        account.getJid().asBareJid(),
+                        getOwnDeviceId(),
+                        Config.OMEMO_MESSAGE_KEY_BYTES);
         final String content;
         if (message.hasFileOnRemoteHost()) {
             content = message.getFileParams().url;
@@ -2115,7 +2118,10 @@ public class AxolotlService implements OnAdvancedStreamFeaturesLoaded {
                 fingerprint.setAttribute("setup", child.getAttribute("setup"));
                 fingerprint.setAttribute("hash", child.getAttribute("hash"));
                 final XmppAxolotlMessage axolotlMessage =
-                        new XmppAxolotlMessage(account.getJid().asBareJid(), getOwnDeviceId());
+                        new XmppAxolotlMessage(
+                                account.getJid().asBareJid(),
+                                getOwnDeviceId(),
+                                Config.OMEMO_MESSAGE_KEY_BYTES);
                 final String content = child.getContent();
                 axolotlMessage.encrypt(content);
                 axolotlMessage.addDevice(session, true);

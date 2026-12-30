@@ -79,6 +79,10 @@ public final class Config {
     public static final boolean REMOVE_BROKEN_DEVICES = false;
     public static final boolean OMEMO_PADDING = false;
     public static final boolean PUT_AUTH_TAG_INTO_KEY = true;
+
+    // Phogram: how long a key new messages are encrypted with, 16 (what XEP-0384 0.3 specifies) or 32. Both are read,
+    // but only by versions that have this line: change it to 32 in a later release, once no older version is left.
+    public static final int OMEMO_MESSAGE_KEY_BYTES = 16;
     public static final boolean AUTOMATICALLY_COMPLETE_SESSIONS = true;
     public static final boolean DISABLE_PROXY_LOOKUP =
             false; // disables STUN/TURN and Proxy65 look up (useful to debug IBB fallback)
