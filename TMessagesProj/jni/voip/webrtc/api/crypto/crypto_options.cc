@@ -32,6 +32,11 @@ CryptoOptions CryptoOptions::NoGcm() {
 
 std::vector<int> CryptoOptions::GetSupportedDtlsSrtpCryptoSuites() const {
   std::vector<int> crypto_suites;
+  // Phogram: AES-256 comes first, although its packets are 6 bytes longer. The
+  // DTLS server's order decides, and AES-128 stays for peers without GCM.
+  if (srtp.enable_gcm_crypto_suites) {
+    crypto_suites.push_back(rtc::kSrtpAeadAes256Gcm);
+  }
   // Note: kSrtpAes128CmSha1_80 is what is required to be supported (by
   // draft-ietf-rtcweb-security-arch), but kSrtpAes128CmSha1_32 is allowed as
   // well, and saves a few bytes per packet if it ends up selected.
@@ -44,11 +49,7 @@ std::vector<int> CryptoOptions::GetSupportedDtlsSrtpCryptoSuites() const {
     crypto_suites.push_back(rtc::kSrtpAes128CmSha1_80);
   }
 
-  // Note: GCM cipher suites are not the top choice since they increase the
-  // packet size. In order to negotiate them the other side must not support
-  // kSrtpAes128CmSha1_80.
   if (srtp.enable_gcm_crypto_suites) {
-    crypto_suites.push_back(rtc::kSrtpAeadAes256Gcm);
     crypto_suites.push_back(rtc::kSrtpAeadAes128Gcm);
   }
   RTC_CHECK(!crypto_suites.empty());
