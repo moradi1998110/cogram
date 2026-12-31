@@ -458,7 +458,8 @@ final class XmppBackend implements GatewayBackend {
             ArrayList<Message> messages = new ArrayList<>();
             conversation.populateWithMessages(messages);
             for (Message message : messages) {
-                if (message.getStatus() == Message.STATUS_UNSEND && message.getTransferable() == null && !isTimedSend(message)
+                if (!mendStoryFile(engine, conversation, message)
+                        && message.getStatus() == Message.STATUS_UNSEND && message.getTransferable() == null && !isTimedSend(message)
                         && (message.needsUploading() ? engine.getFileBackend().getFile(message, false).exists()
                         : isMessageLost(conversation, message))) {
                     message.setStatus(Message.STATUS_WAITING);
@@ -478,18 +479,41 @@ final class XmppBackend implements GatewayBackend {
     /**
      * Whether a contact's file is on the server while the message with its link neither is known to be sent nor waits
      * for the server's answer, so that nothing would ever send it or end it. It keeps its id, by which a phone that
-     * did get it knows it. A story's goes no more once the story is over.
+     * did get it knows it.
      */
     private boolean isMessageLost(Conversation conversation, Message message) {
         long age = System.currentTimeMillis() - message.getTimeSent();
         eu.siacs.conversations.xmpp.XmppConnection connection = conversation.getAccount().getXmppConnection();
         if (!message.hasFileOnRemoteHost() || age < LOST_AFTER_MS || isRoom(conversation) || connection == null
                 || !conversation.getAccount().isOnlineAndConnected() || connection.isAwaitingAck(message.getUuid())
-                || age > STORY_LASTS_MS && stories.isStoryFile(message) || !sentAgain.add(message.getUuid())) {
+                || !sentAgain.add(message.getUuid())) {
             return false;
         }
         LockLog.event("engine: a file's message was lost on its way, sent again after " + age / 60_000 + " min");
         return true;
+    }
+
+    /**
+     * Readies a story's file message left unsent to go again. Before storyCopy named its viewer, each copy but the
+     * first went out to nobody: it gets its viewer here. Returns true for one whose story is over, which goes no more.
+     */
+    private boolean mendStoryFile(XmppConnectionService engine, Conversation conversation, Message message) {
+        int status = message.getStatus();
+        if (status != Message.STATUS_UNSEND && status != Message.STATUS_WAITING || isRoom(conversation)
+                || !message.hasFileOnRemoteHost() || !stories.isStoryFile(message)) {
+            return false;
+        }
+        long age = System.currentTimeMillis() - message.getTimeSent();
+        if (age > STORY_LASTS_MS) {
+            engine.markMessage(message, Message.STATUS_SEND_FAILED);
+            LockLog.event("story: a file's message unsent for " + age / 60_000 + " min ended, its story being over");
+            return true;
+        }
+        if (message.getCounterpart() == null) {
+            message.setCounterpart(conversation.getAddress().asBareJid());
+            LockLog.event("story: a file's message had no recipient, given its viewer after " + age / 60_000 + " min");
+        }
+        return false;
     }
 
     private boolean isTimedSend(Message message) {
@@ -663,6 +687,10 @@ final class XmppBackend implements GatewayBackend {
     /** Runs the requests that waited for the passcode, so that a slow one holds up neither the engine nor the lock. */
     private final ExecutorService released = Executors.newSingleThreadExecutor();
 
+    // The messages the log described as kept for sending, once for each status they had.
+    private final Set<String> keptTold = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final int LOGGED_KEPT = 30;
+
     /** Whether text read with the content key is out of reach: shut, or put away as the app locked. */
     private boolean contentClosed() {
         return locking || contentKey.isShut();
@@ -691,7 +719,7 @@ final class XmppBackend implements GatewayBackend {
                     if (status == Message.STATUS_UNSEND || status == Message.STATUS_WAITING
                             || status == Message.STATUS_OFFERED) {
                         outgoing++;
-                        if (outgoing <= 3) {
+                        if (keptTold.size() < LOGGED_KEPT && keptTold.add(message.getUuid() + status)) {
                             // What it is, in numbers only, to tell a message that waits from one stuck.
                             long ageMinutes = Math.max(0, (System.currentTimeMillis() - message.getTimeSent()) / 60000);
                             // Whether the connection came again since, and whether the server still answers.
@@ -706,7 +734,7 @@ final class XmppBackend implements GatewayBackend {
                                     // Whether its file is on the server already, which the engine needs to send it again.
                                     + ", on server " + (message.hasFileOnRemoteHost() ? 1 : 0) + ", here "
                                     + (message.isFileOrImage() && engine.getFileBackend().getFile(message, false).exists() ? 1 : 0)
-                                    + ", room "
+                                    + ", recipient " + (message.getCounterpart() != null ? 1 : 0) + ", room "
                                     + (conversation.getMode() == Conversation.MODE_MULTI ? 1 : 0) + ", age " + ageMinutes + " min"
                                     + ", connected " + (conversation.getAccount().isOnlineAndConnected() ? 1 : 0)
                                     + ", awaits answer " + (connection != null && connection.isAwaitingAck(message.getUuid()) ? 1 : 0)
@@ -756,11 +784,14 @@ final class XmppBackend implements GatewayBackend {
             conversation.populateWithMessages(messages);
             boolean online = conversation.getAccount().isOnlineAndConnected();
             for (Message message : messages) {
-                if (message.decodeStored()) {
+                boolean decoded = message.decodeStored();
+                // Only now does its text tell what it links to, and before it goes again.
+                boolean over = mendStoryFile(engine, conversation, message);
+                if (decoded) {
                     opened++;
                     // Left to send, and held back as its text was not readable (see XmppConnectionService.sendMessage);
                     // only those, so that nothing on its way already goes twice. Offline, the reconnection sends it.
-                    if (online && message.getStatus() == Message.STATUS_WAITING) {
+                    if (online && !over && message.getStatus() == Message.STATUS_WAITING) {
                         engine.resendMessage(message, false);
                     }
                 }
@@ -7226,7 +7257,7 @@ final class XmppBackend implements GatewayBackend {
     /** A story's marker and an empty file message for one person, or null when the marker would not be read back. */
     private static Message[] storyCopy(Conversation conversation, Stories.Story story) {
         Message copy = new Message(conversation, "", Message.ENCRYPTION_NONE);
-        copy.setCounterpart(conversation.getNextCounterpart());
+        // It keeps the viewer's address it was made with: only an upload would set it again, and just the first has one.
         copy.setType(story.video ? Message.TYPE_FILE : Message.TYPE_IMAGE);
         String body = Stories.body(story, copy.getUuid());
         return body == null ? null : new Message[]{new Message(conversation, body, Message.ENCRYPTION_NONE), copy};

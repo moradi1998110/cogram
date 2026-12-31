@@ -96,6 +96,8 @@ final class PostMedia {
     private static final long QUEUED_MS = 120_000;
     // Videos and pictures download apart, so a long video never holds up a picture.
     private static final int VIDEO_SLOTS = 2;
+    // One with no more than this left to come finishes rather than give way, which would cost more than it saves.
+    private static final long NEARLY_BYTES = 2L * 1024 * 1024;
     private static final ThreadPoolExecutor VIDEOS = downloads(VIDEO_SLOTS);
     private static final ThreadPoolExecutor PICTURES = downloads(3);
     // Files that could not be fetched, so that whoever asks again at once does not make a request each time.
@@ -104,6 +106,7 @@ final class PostMedia {
     private static final AtomicInteger LOGGED = new AtomicInteger();
     private static final int LOGGED_VIDEOS = 60;
     private static final long LEFT_MS = 2_000;
+    private static final long QUICK_MS = 1_000;
     private static final AtomicInteger VIDEOS_LOGGED = new AtomicInteger();
     // The name of each file asked for, by the id Telegram knows it by.
     private static final ConcurrentHashMap<Long, String> NAMES = new ConcurrentHashMap<>();
@@ -195,11 +198,11 @@ final class PostMedia {
                     return;
                 }
                 others++;
-                if (longest == null || other.asked < longest.asked) {
+                if (!other.isNearlyHere() && (longest == null || other.asked < longest.asked)) {
                     longest = other;
                 }
             }
-            if (others >= VIDEO_SLOTS) {
+            if (others >= VIDEO_SLOTS && longest != null) {
                 longest.giveWay();
             }
         }
@@ -303,11 +306,12 @@ final class PostMedia {
     /** Tells the log how long a video took to show, or was left without showing, and how much of it was here then. */
     static void played(long id, long startedAt, boolean shown) {
         long took = SystemClock.elapsedRealtime() - startedAt;
-        // One swiped past at once says nothing.
-        if (!shown && took < LEFT_MS || VIDEOS_LOGGED.getAndIncrement() >= LOGGED_VIDEOS) {
+        Download download = download(id);
+        // One swiped past at once says nothing, nor does one already here that showed at once.
+        if ((shown ? download == null && took < QUICK_MS : took < LEFT_MS)
+                || VIDEOS_LOGGED.getAndIncrement() >= LOGGED_VIDEOS) {
             return;
         }
-        Download download = download(id);
         LockLog.event("a post's video " + (shown ? "showed after " : "was left, not shown after ")
                 + took + " ms: " + (download == null ? "no download on"
                 : (download.running ? "downloading, " : "queued, ") + download.taken / 1024 + " of "
@@ -485,6 +489,10 @@ final class PostMedia {
             if (queue().getQueue().remove(this)) {
                 queue().execute(this);
             }
+        }
+
+        boolean isNearlyHere() {
+            return size > 0 && size - taken <= NEARLY_BYTES;
         }
 
         void giveWay() {
