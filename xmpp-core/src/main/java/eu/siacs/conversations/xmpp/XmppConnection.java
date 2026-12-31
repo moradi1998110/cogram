@@ -2911,6 +2911,20 @@ public class XmppConnection implements Runnable {
         }
     }
 
+    /** Phogram: whether a message sent with this id is still to be acknowledged by the server (XEP-0198). */
+    public boolean isAwaitingAck(final String id) {
+        synchronized (this.mStanzaQueue) {
+            for (int i = 0; i < mStanzaQueue.size(); ++i) {
+                if (mStanzaQueue.valueAt(i)
+                                instanceof im.conversations.android.xmpp.model.stanza.Message message
+                        && id.equals(message.getId())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     public StanzaRxTx getStanzaRxTx() {
         return new StanzaRxTx(this.stanzasReceived, this.stanzasSent);
     }

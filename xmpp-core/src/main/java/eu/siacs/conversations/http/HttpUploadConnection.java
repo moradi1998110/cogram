@@ -169,10 +169,17 @@ public class HttpUploadConnection
         mXmppConnectionService.markMessage(message, Message.STATUS_UNSEND);
     }
 
+    // Phogram: how long the server may take to answer once the whole file reached it. Without an end, an answer lost
+    // with the network left the upload under way for good.
+    private static final int ANSWER_TIMEOUT_SECONDS = 180;
+
     private void upload() {
         final OkHttpClient client =
                 mHttpConnectionManager.buildHttpClient(
-                        slot.put, message.getConversation().getAccount(), 0, true);
+                        slot.put,
+                        message.getConversation().getAccount(),
+                        ANSWER_TIMEOUT_SECONDS,
+                        true);
         // TODO progress Listener can be replaced with a callable
         final RequestBody requestBody = AbstractConnectionManager.requestBody(this.upload, this);
         final Request request =

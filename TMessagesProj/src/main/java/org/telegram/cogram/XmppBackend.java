@@ -450,16 +450,17 @@ final class XmppBackend implements GatewayBackend {
     /**
      * An upload ends with its process, so a file it left unsent has nothing sending it. It waits again, as a text
      * does: the engine uploads it now, or once the contact is online or the room joined. A timed file is left as it
-     * is: sent without its marker's turn, it could arrive as an ordinary one.
+     * is: sent without its marker's turn, it could arrive as an ordinary one. One whose file is out but whose message
+     * was lost on the way goes again too (see isMessageLost).
      */
     private void resumeUploads(XmppConnectionService engine) {
         for (Conversation conversation : engine.getConversations()) {
             ArrayList<Message> messages = new ArrayList<>();
             conversation.populateWithMessages(messages);
             for (Message message : messages) {
-                if (message.getStatus() == Message.STATUS_UNSEND && message.needsUploading()
-                        && message.getTransferable() == null
-                        && engine.getFileBackend().getFile(message, false).exists() && !isTimedSend(message)) {
+                if (message.getStatus() == Message.STATUS_UNSEND && message.getTransferable() == null && !isTimedSend(message)
+                        && (message.needsUploading() ? engine.getFileBackend().getFile(message, false).exists()
+                        : isMessageLost(conversation, message))) {
                     message.setStatus(Message.STATUS_WAITING);
                     if (conversation.getAccount().isOnlineAndConnected()) {
                         engine.resendMessage(message, true);
@@ -467,6 +468,28 @@ final class XmppBackend implements GatewayBackend {
                 }
             }
         }
+    }
+
+    // The files' messages found lost and sent again since the app started, each once.
+    private final Set<String> sentAgain = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final long LOST_AFTER_MS = 60_000;
+    private static final long STORY_LASTS_MS = 24 * 60 * 60 * 1000L;
+
+    /**
+     * Whether a contact's file is on the server while the message with its link neither is known to be sent nor waits
+     * for the server's answer, so that nothing would ever send it or end it. It keeps its id, by which a phone that
+     * did get it knows it. A story's goes no more once the story is over.
+     */
+    private boolean isMessageLost(Conversation conversation, Message message) {
+        long age = System.currentTimeMillis() - message.getTimeSent();
+        eu.siacs.conversations.xmpp.XmppConnection connection = conversation.getAccount().getXmppConnection();
+        if (!message.hasFileOnRemoteHost() || age < LOST_AFTER_MS || isRoom(conversation) || connection == null
+                || !conversation.getAccount().isOnlineAndConnected() || connection.isAwaitingAck(message.getUuid())
+                || age > STORY_LASTS_MS && stories.isStoryFile(message) || !sentAgain.add(message.getUuid())) {
+            return false;
+        }
+        LockLog.event("engine: a file's message was lost on its way, sent again after " + age / 60_000 + " min");
+        return true;
     }
 
     private boolean isTimedSend(Message message) {
@@ -686,6 +709,8 @@ final class XmppBackend implements GatewayBackend {
                                     + ", room "
                                     + (conversation.getMode() == Conversation.MODE_MULTI ? 1 : 0) + ", age " + ageMinutes + " min"
                                     + ", connected " + (conversation.getAccount().isOnlineAndConnected() ? 1 : 0)
+                                    + ", awaits answer " + (connection != null && connection.isAwaitingAck(message.getUuid()) ? 1 : 0)
+                                    + ", story " + (stories.isStoryFile(message) ? 1 : 0)
                                     + ", session " + sessionMinutes + " min, server heard " + heardSeconds + " s ago");
                         }
                     } else {
@@ -1184,8 +1209,17 @@ final class XmppBackend implements GatewayBackend {
         }
         LockLog.event("story: its file is out, the server's answer did not come in " + (now - send.unackedSince) / 1000
                 + " s, taken as posted");
-        stories.takeAsOut(message.getUuid());
         return true;
+    }
+
+    /** Whether Telegram still waits to hear that this file of our story is out. */
+    private synchronized boolean isStoryPending(Message message) {
+        for (PendingSend send : pendingSends.values()) {
+            if (send.story && send.message.getUuid().equals(message.getUuid())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void failSend(PendingSend send, String error) {
@@ -4637,16 +4671,9 @@ final class XmppBackend implements GatewayBackend {
             if (kept == null || post.index >= kept.media.size()) {
                 return null;
             }
-            // The file is decrypted as it comes, so a video plays while it loads; a part read as the download
-            // finished is read again from the whole file.
-            for (int attempt = 0; attempt < 2; attempt++) {
-                File postFile = PostMedia.file(context, kept.media.get(post.index), offset + limit);
-                TLRPC.TL_upload_file part = postFile == null ? null : filePart(postFile, offset, limit);
-                if (part != null || postFile == null || postFile.exists()) {
-                    return part;
-                }
-            }
-            return null;
+            DeferredReply reply = new DeferredReply();
+            servePost(kept.media.get(post.index), offset, limit, reply, true);
+            return reply;
         }
         // An older file, such as a story's that its chat does not show, may be only in the engine's database.
         int messageId = (int) (mediaId & 0xffffffffL);
@@ -4677,6 +4704,33 @@ final class XmppBackend implements GatewayBackend {
             }
             return fetch.add(offset, limit);
         }
+    }
+
+    /**
+     * Answers with part of a post's file once it is here. The file is decrypted as it comes, so a video plays while it
+     * loads; a part read just as the download finished is read {@code again} from the whole file.
+     */
+    private void servePost(Posts.Media media, long offset, int limit, DeferredReply reply, boolean again) {
+        PostMedia.file(context, media, offset + limit, file -> {
+            TLRPC.TL_upload_file part = file == null ? null : filePart(file, offset, limit);
+            if (part == null && file != null && again && !file.exists()) {
+                servePost(media, offset, limit, reply, false);
+            } else {
+                answerPart(reply, part);
+            }
+        });
+    }
+
+    /** Hands Telegram a part of a file it asked for, or tells it there is none. */
+    private static void answerPart(DeferredReply reply, TLRPC.TL_upload_file part) {
+        if (part != null) {
+            reply.complete(part, null);
+            return;
+        }
+        TLRPC.TL_error error = new TLRPC.TL_error();
+        error.code = 400;
+        error.text = CogramGateway.ERROR_UNSUPPORTED;
+        reply.complete(null, error);
     }
 
     /** A part of a file Telegram asked for while the file is being fetched. */
@@ -4843,15 +4897,7 @@ final class XmppBackend implements GatewayBackend {
                 waiting = new ArrayList<>(parts);
             }
             for (PendingPart part : waiting) {
-                TLRPC.TL_upload_file answer = file == null ? null : filePart(file, part.offset, part.limit);
-                if (answer != null) {
-                    part.reply.complete(answer, null);
-                } else {
-                    TLRPC.TL_error error = new TLRPC.TL_error();
-                    error.code = 400;
-                    error.text = CogramGateway.ERROR_UNSUPPORTED;
-                    part.reply.complete(null, error);
-                }
+                answerPart(part.reply, file == null ? null : filePart(file, part.offset, part.limit));
             }
         }
     }
@@ -7023,6 +7069,13 @@ final class XmppBackend implements GatewayBackend {
         @Override
         public boolean isMedia(Message message) {
             return XmppBackend.isMedia(message);
+        }
+
+        @Override
+        public boolean isFileOut(Message message) {
+            int status = message.getStatus();
+            return (status == Message.STATUS_UNSEND || status == Message.STATUS_WAITING)
+                    && message.hasFileOnRemoteHost() && message.getTransferable() == null && !isStoryPending(message);
         }
 
         @Override

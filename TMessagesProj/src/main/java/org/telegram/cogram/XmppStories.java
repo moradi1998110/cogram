@@ -52,6 +52,9 @@ final class XmppStories {
 
         int now();
 
+        /** Whether our file, though not known to be sent, is on the server and Telegram no longer waits for its story. */
+        boolean isFileOut(Message message);
+
         /** Deletes these messages of ours for everyone who got them (XEP-0424), and here. */
         void retractOwn(List<String> uuids);
 
@@ -65,8 +68,6 @@ final class XmppStories {
     private volatile Set<String> parts;
     // Files of our stories still uploading: hidden from their chat, and taken as the story's once they are out.
     private final Set<String> uploading = ConcurrentHashMap.newKeySet();
-    // Files of our stories taken as out though the server's answer was lost (see XmppBackend#storyAnswerLost).
-    private final Set<String> takenAsOut = ConcurrentHashMap.newKeySet();
     // The ids senders gave the files their markers announced.
     private volatile Set<String> fileRefs;
     /** Stories whose file just came or that their owner edited, which Telegram is told about on the next sync. */
@@ -104,6 +105,12 @@ final class XmppStories {
     boolean isStoryPart(Message message) {
         load();
         return parts.contains(message.getUuid()) || uploading.contains(message.getUuid());
+    }
+
+    /** Whether a message is a file some story's marker announced, whether or not it is out. */
+    boolean isStoryFile(Message message) {
+        load();
+        return message.getMessageId() != null && fileRefs.contains(message.getMessageId());
     }
 
     /**
@@ -302,9 +309,10 @@ final class XmppStories {
         }
         // Only a file from the marker's own sender belongs to the story.
         long owner = host.ownerOf(message);
-        if (owner == host.selfId() && !isOut(message) && !takenAsOut.contains(message.getUuid())) {
+        if (owner == host.selfId() && !isOut(message) && !host.isFileOut(message)) {
             // Ours shows once its file is out, not while it uploads, so Telegram's progress stays until then and a
-            // failed upload is never taken for a posted story.
+            // failed upload is never taken for a posted story. Out is also one whose answer the server never gave, which
+            // after a restart nothing waits for any more.
             uploading.add(message.getUuid());
             return;
         }
@@ -318,11 +326,6 @@ final class XmppStories {
         if (message.getUuid().equals(story.file)) {
             arrived.add(story);
         }
-    }
-
-    /** Our story's file is out, though the server did not answer for its message: it is taken as posted. */
-    void takeAsOut(String uuid) {
-        takenAsOut.add(uuid);
     }
 
     /** Whether a message of ours reached the server: sent from here, or from our other device. */

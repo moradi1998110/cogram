@@ -153,9 +153,8 @@ public final class CogramGateway {
     private final DispatchQueue queue = new DispatchQueue("cogramGateway");
     // Chats' files, on a few threads, so that one slow to read does not hold up the rest.
     private static final java.util.concurrent.ExecutorService CHAT_MEDIA = mediaThreads(3);
-    // A post's file is served as it downloads, each part waiting for its bytes on a thread of its own. Telegram may ask
-    // for many parts at once, so only this many wait and the rest queue: a thread for each used up the process.
-    private static final java.util.concurrent.ExecutorService POST_MEDIA = mediaThreads(32);
+    // Posts' files, apart from chats'. No part waits here for its download, which answers it once it came (PostMedia).
+    private static final java.util.concurrent.ExecutorService POST_MEDIA = mediaThreads(3);
     private final UploadParts uploads = new UploadParts();
     private volatile GatewayBackend backend;
 

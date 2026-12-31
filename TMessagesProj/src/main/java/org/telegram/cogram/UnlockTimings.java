@@ -205,7 +205,7 @@ public final class UnlockTimings {
 
     private static void write(String line) {
         if (line != null) {
-            LockLog.event(line);
+            LockLog.event(line + "; " + PostMedia.state());
         }
     }
 

@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.media.MediaMetadataRetriever;
+import android.os.SystemClock;
 
 import org.bouncycastle.crypto.engines.AESEngine;
 import org.bouncycastle.crypto.io.CipherOutputStream;
@@ -29,14 +30,18 @@ import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Iterator;
 import java.util.Locale;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingDeque;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 import eu.siacs.conversations.entities.Account;
 import eu.siacs.conversations.http.AesGcmURL;
@@ -71,8 +76,6 @@ final class PostMedia {
     private static final long RETRY_MS = 5_000;
     private static final String OCTET_STREAM = "application/octet-stream";
     static final int THUMB_SIDE = 64;
-    private static final long STALL_MS = 30_000;
-    private static final long POLL_MS = 200;
     // One download for each file, however many parts of it Telegram asks for at once.
     private static final ConcurrentHashMap<String, Download> DOWNLOADS = new ConcurrentHashMap<>();
     private static final long MAX_BYTES = 300L * 1024 * 1024;
@@ -82,21 +85,39 @@ final class PostMedia {
     private static final java.util.concurrent.atomic.AtomicLong TRIMMED = new java.util.concurrent.atomic.AtomicLong();
     // A download nobody asked for a part of in this long stops; it starts over when asked again.
     private static final long IDLE_MS = 60_000;
+    // One nobody asked for in this long before its turn came is let go: the user scrolled past it.
+    private static final long QUEUED_MS = 120_000;
     // Videos and pictures download apart, so a long video never holds up a picture.
-    private static final ExecutorService VIDEOS = Executors.newFixedThreadPool(2);
-    private static final ExecutorService PICTURES = Executors.newFixedThreadPool(3);
+    private static final ThreadPoolExecutor VIDEOS = downloads(2);
+    private static final ThreadPoolExecutor PICTURES = downloads(3);
+    // Files that could not be fetched, so that whoever asks again at once does not make a request each time.
+    private static final RetryLater FAILED = new RetryLater();
+    private static final int LOGGED_FAILURES = 30;
+    private static final AtomicInteger LOGGED = new AtomicInteger();
 
     private PostMedia() {
     }
 
+    /** Threads that take the file asked for last first, which is the one on the screen. */
+    private static ThreadPoolExecutor downloads(int count) {
+        return new ThreadPoolExecutor(count, count, 0, TimeUnit.SECONDS, new LinkedBlockingDeque<Runnable>() {
+            @Override
+            public boolean offer(Runnable download) {
+                return offerFirst(download);
+            }
+        });
+    }
+
     /**
-     * The file of a post's picture or video once its first {@code end} bytes are here, so a video plays while it
-     * loads: the whole file once it checked out, or the part decrypted so far. Starts the download once; null when
-     * the file cannot be had, or it failed its check (a part already read then goes no further).
+     * Gives {@code answer} the file of a post's picture or video once its first {@code end} bytes are here, so a video
+     * plays while it loads: the whole file once it checked out, or the part decrypted so far. One already here is
+     * given at once; for another the download starts once, and answers from its own thread, so no thread waits. Gives
+     * null when the file cannot be had, or it failed its check (a part already read then goes no further).
      */
-    static File file(Context context, Posts.Media media, long end) {
+    static void file(Context context, Posts.Media media, long end, Consumer<File> answer) {
         if (!Posts.isMediaUrl(media.url)) {
-            return null;
+            answer.accept(null);
+            return;
         }
         File directory = new File(context.getCacheDir(), DIRECTORY);
         trim(directory);
@@ -104,45 +125,35 @@ final class PostMedia {
         File file = new File(directory, name);
         if (file.isFile()) {
             used(file);
-            return file;
+            answer.accept(file);
+            return;
         }
-        if (!directory.isDirectory() && !directory.mkdirs()) {
-            return null;
+        if (FAILED.tooSoon(name, SystemClock.elapsedRealtime()) || !directory.isDirectory() && !directory.mkdirs()) {
+            answer.accept(null);
+            return;
         }
+        ThreadPoolExecutor downloads = media.isVideo() ? VIDEOS : PICTURES;
         Download download = DOWNLOADS.computeIfAbsent(name, key -> {
-            Download started = new Download(context, media.url, new File(directory, name + ".part"), file, name);
-            (media.isVideo() ? VIDEOS : PICTURES).execute(started);
+            Download started = new Download(context, media.url, media.isVideo(), new File(directory, name + ".part"), file, name);
+            downloads.execute(started);
             return started;
         });
-        long seen = -1;
-        long deadline = 0;
-        synchronized (download) {
-            while (true) {
-                if (download.done) {
-                    return download.ok && file.isFile() ? file : null;
-                }
-                long have = download.part.length();
-                if (have >= end) {
-                    return download.part;
-                }
-                long now = System.currentTimeMillis();
-                // Someone still waits for it, so it keeps downloading.
-                download.asked = now;
-                // Waits while the file keeps coming, and gives up once it stalls.
-                if (have != seen) {
-                    seen = have;
-                    deadline = now + STALL_MS;
-                } else if (now > deadline) {
-                    return null;
-                }
-                try {
-                    download.wait(POLL_MS);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return null;
-                }
-            }
+        download.answer(end, answer);
+        // One still queued goes first again: the user is back at it.
+        if (downloads.getQueue().remove(download)) {
+            downloads.execute(download);
         }
+    }
+
+    /** How the downloads stand, in numbers only, for the log. */
+    static String state() {
+        int running = 0;
+        int waiting = 0;
+        for (Download download : DOWNLOADS.values()) {
+            running += download.running ? 1 : 0;
+            waiting += download.waiting();
+        }
+        return "posts' files downloading " + running + ", queued " + (DOWNLOADS.size() - running) + ", parts waiting " + waiting;
     }
 
     /** Marks a file as just used, so the cache keeps it over files not used for longer (once an hour at most). */
@@ -195,42 +206,158 @@ final class PostMedia {
         }
     }
 
+    /** Why a file was not fetched, in words that name neither the file nor its server. */
+    private static final class NotFetched extends IOException {
+        /** The server refused it, or it may not be asked for: trying again soon changes nothing. */
+        final boolean refused;
+
+        NotFetched(String reason, boolean refused) {
+            super(reason);
+            this.refused = refused;
+        }
+    }
+
+    /** Nobody asks for the file any more, which is no failure of it. */
+    private static final class NotWanted extends IOException {
+    }
+
+    /** A part of a file asked for before it is here. */
+    private static final class Wait {
+        final long end;
+        final Consumer<File> answer;
+
+        Wait(long end, Consumer<File> answer) {
+            this.end = end;
+            this.answer = answer;
+        }
+    }
+
     /** One download of a file, decrypted into its part file as it comes, which becomes the file once it checked out. */
     private static final class Download implements Runnable {
         final Context context;
         final String url;
+        final boolean video;
         final File part;
         final File file;
         final String name;
-        volatile boolean done;
-        volatile boolean ok;
-        volatile long asked = System.currentTimeMillis();
+        volatile boolean running;
+        // Guarded by this.
+        private final List<Wait> waits = new ArrayList<>();
+        private boolean done;
+        private boolean ok;
+        private long asked = SystemClock.elapsedRealtime();
 
-        Download(Context context, String url, File part, File file, String name) {
+        Download(Context context, String url, boolean video, File part, File file, String name) {
             this.context = context;
             this.url = url;
+            this.video = video;
             this.part = part;
             this.file = file;
             this.name = name;
         }
 
+        /** Answers now when the first {@code end} bytes are here or the download is over, or else once they are. */
+        void answer(long end, Consumer<File> answer) {
+            File here;
+            synchronized (this) {
+                asked = SystemClock.elapsedRealtime();
+                if (!done && part.length() < end) {
+                    waits.add(new Wait(end, answer));
+                    return;
+                }
+                here = !done ? part : ok ? file : null;
+            }
+            answer.accept(here);
+        }
+
+        /** Answers those whose bytes came. */
+        private void came() {
+            List<Wait> ready = new ArrayList<>();
+            synchronized (this) {
+                if (waits.isEmpty()) {
+                    return;
+                }
+                long have = part.length();
+                for (Iterator<Wait> iterator = waits.iterator(); iterator.hasNext(); ) {
+                    Wait wait = iterator.next();
+                    if (wait.end <= have) {
+                        iterator.remove();
+                        ready.add(wait);
+                    }
+                }
+                if (!ready.isEmpty()) {
+                    asked = SystemClock.elapsedRealtime();
+                }
+            }
+            for (Wait wait : ready) {
+                wait.answer.accept(part);
+            }
+        }
+
+        private void finish(boolean fetched) {
+            List<Wait> left;
+            synchronized (this) {
+                ok = fetched;
+                done = true;
+                left = new ArrayList<>(waits);
+                waits.clear();
+            }
+            for (Wait wait : left) {
+                wait.answer.accept(fetched ? file : null);
+            }
+        }
+
+        synchronized int waiting() {
+            return waits.size();
+        }
+
+        private synchronized boolean isLeft() {
+            return waits.isEmpty() && SystemClock.elapsedRealtime() - asked > IDLE_MS;
+        }
+
+        private synchronized boolean isForgotten() {
+            return SystemClock.elapsedRealtime() - asked > QUEUED_MS;
+        }
+
         @Override
         public void run() {
+            boolean fetched = false;
+            running = true;
             try {
-                fetch(context, url, part, () -> System.currentTimeMillis() - asked > IDLE_MS);
-                // Kept encrypted once whole (MediaVault); the gateway hands its parts decrypted.
-                ok = MediaVault.putInPlace(part, file);
+                if (isForgotten()) {
+                    throw new NotWanted();
+                }
+                // An earlier download may have ended just as this one was asked for.
+                fetched = file.isFile();
+                if (!fetched) {
+                    fetch(context, url, part, () -> {
+                        came();
+                        return isLeft();
+                    });
+                    // Kept encrypted once whole (MediaVault); the gateway hands its parts decrypted.
+                    fetched = MediaVault.putInPlace(part, file);
+                }
+                if (!fetched) {
+                    throw new NotFetched("not kept", false);
+                }
+                FAILED.worked(name);
+            } catch (NotWanted e) {
+                FileLog.d("cogram: post media no longer asked for");
             } catch (Exception e) {
                 FileLog.e("cogram: post media not fetched", e);
+                long wait = FAILED.failed(name, e instanceof NotFetched && ((NotFetched) e).refused, SystemClock.elapsedRealtime());
+                if (LOGGED.getAndIncrement() < LOGGED_FAILURES) {
+                    // Another exception's own words may name the server.
+                    LockLog.event("a post's " + (video ? "video" : "picture") + " was not fetched: "
+                            + (e instanceof NotFetched ? e.getMessage() : e.getClass().getSimpleName())
+                            + ", tried again in " + wait / 1000 + " s at the earliest");
+                }
             } finally {
-                if (!ok) {
+                if (!fetched) {
                     part.delete();
                 }
                 DOWNLOADS.remove(name, this);
-                synchronized (this) {
-                    done = true;
-                    notifyAll();
-                }
+                finish(fetched);
             }
         }
     }
@@ -471,19 +598,21 @@ final class PostMedia {
         }
     }
 
-    /** Writes the content of a link to a file, decrypting it with the key the link carries. */
-    private static void fetch(Context context, String url, File out, java.util.function.BooleanSupplier idle) throws IOException {
+    /** Writes the content of a link to a file, decrypting it with the key the link carries; stops once nobody asks for it. */
+    private static void fetch(Context context, String url, File out, BooleanSupplier left) throws IOException {
         boolean encrypted = url.regionMatches(true, 0, AESGCM, 0, AESGCM.length());
         int hash = url.indexOf('#');
         String address = encrypted ? "https://" + url.substring(AESGCM.length(), hash) : hash < 0 ? url : url.substring(0, hash);
         if (!MediaHosts.allows(address)) {
-            throw new IOException("post media on a server that is not ours");
+            throw new NotFetched("on a server that is not ours", true);
         }
         Request request = new Request.Builder().url(address).build();
         try (Response response = HttpConnectionManager.okHttpClient(context).newCall(request).execute()) {
             ResponseBody body = response.body();
             if (!response.isSuccessful() || body == null) {
-                throw new IOException("HTTP " + response.code());
+                int code = response.code();
+                // Too slow a request, or too many, may be taken later; any other 4xx, such as a file gone, may not.
+                throw new NotFetched("HTTP " + code, code >= 400 && code < 500 && code != 408 && code != 429);
             }
             // Whether the server could serve a part of a file, which would let a video play from its end too.
             if (RANGES_TOLD.compareAndSet(false, true)) {
@@ -502,8 +631,8 @@ final class PostMedia {
             try (InputStream in = new java.io.FilterInputStream(body.byteStream()) {
                 @Override
                 public int read(byte[] buffer, int offset, int length) throws IOException {
-                    if (idle.getAsBoolean()) {
-                        throw new IOException("post media no longer asked for");
+                    if (left.getAsBoolean()) {
+                        throw new NotWanted();
                     }
                     return super.read(buffer, offset, length);
                 }
