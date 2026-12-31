@@ -32,6 +32,11 @@ final class RetryLater {
         return failure != null && now < failure.until;
     }
 
+    /** Whether it failed the last time it was tried. */
+    synchronized boolean isFailed(String key) {
+        return failures.containsKey(key);
+    }
+
     /** Notes a failure, and answers how long to wait before the next try. */
     synchronized long failed(String key, boolean refused, long now) {
         Failure failure = failures.computeIfAbsent(key, k -> new Failure());

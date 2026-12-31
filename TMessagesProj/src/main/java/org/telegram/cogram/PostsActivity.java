@@ -1,7 +1,9 @@
 package org.telegram.cogram;
 
 import android.content.Context;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -125,6 +127,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     public void onFragmentDestroy() {
         stopPlayer();
         PostMedia.onProgress = null;
+        PostMedia.LISTENERS.remove(showDownloads);
         getNotificationCenter().removeObserver(this, NotificationCenter.storiesUpdated);
         getNotificationCenter().removeObserver(this, NotificationCenter.didReceiveNewMessages);
         getNotificationCenter().removeObserver(this, NotificationCenter.messagesDeleted);
@@ -260,7 +263,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                     refreshView.setAlpha(Math.min(1f, pull / AndroidUtilities.dp(PULL_DP)));
                 } else if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) {
                     if (pulled && action == android.view.MotionEvent.ACTION_UP) {
-                        refresh();
+                        refresh(Posts.REFRESH);
                     } else if (!refreshing) {
                         refreshView.setVisibility(View.GONE);
                     }
@@ -321,6 +324,8 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     public void onResume() {
         super.onResume();
         updateStories(false);
+        PostMedia.LISTENERS.addIfAbsent(showDownloads);
+        showDownloads();
         // Back from posting or commenting, or from another tab: the newest posts and counts, and the video in view.
         load(false);
         if (listView != null) {
@@ -343,6 +348,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     @Override
     public void onPause() {
         super.onPause();
+        PostMedia.LISTENERS.remove(showDownloads);
         stopPlayer();
     }
 
@@ -353,6 +359,8 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     private VideoPlayer player;
     private PostCell playingCell;
     private MessageObject playing;
+    // When it was asked to play, until its first frame shows; for the log.
+    private long playingSince;
     final HashMap<Integer, Long> positions = new HashMap<>();
 
     /** Plays the video most in view, if any is enough in view, and stops the one that no longer is. */
@@ -389,6 +397,8 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     private void startPlayer(PostCell cell, MessageObject video) {
         playingCell = cell;
         playing = video;
+        playingSince = SystemClock.elapsedRealtime();
+        PostMedia.watch(this, currentAccount, video.getDocument());
         player = new VideoPlayer();
         player.setDelegate(new VideoPlayer.VideoPlayerDelegate() {
             @Override
@@ -410,26 +420,48 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             @Override
             public void onRenderedFirstFrame() {
                 if (playingCell == cell) {
+                    if (playingSince != 0) {
+                        PostMedia.played(video.getDocument().id, playingSince, true);
+                        playingSince = 0;
+                    }
                     cell.showVideo();
                 }
             }
         });
         player.setTextureView(cell.attachVideo(isMuted()));
-        player.preparePlayer(FileStreamLoadOperation.prepareUri(currentAccount, video.getDocument(), video), "other");
+        Uri source = FileStreamLoadOperation.prepareUri(currentAccount, video.getDocument(), video);
+        player.preparePlayer(source, "other");
         player.setLooping(true);
         player.setMute(isMuted());
-        Long position = positions.get(video.getId());
-        if (position != null) {
+        long position = positionOf(video, source);
+        if (position > 0) {
             player.seekTo(position);
         }
         player.play();
+    }
+
+    /** Where a video goes on from: where it stopped, or its start (0) while that part of it is not here. */
+    long positionOf(MessageObject video, Uri source) {
+        Long position = positions.get(video.getId());
+        double duration = video.getDuration() * 1000;
+        if (position == null || duration <= 0) {
+            return 0;
+        }
+        boolean here = source != null && "file".equals(source.getScheme())
+                || PostMedia.isHere(ApplicationLoader.applicationContext, video.getDocument().id, (float) (position / duration));
+        return here ? position : 0;
     }
 
     /** Stops the feed's video, keeping where it stopped. */
     private void stopPlayer() {
         if (player != null) {
             if (playing != null) {
-                positions.put(playing.getId(), player.getCurrentPosition());
+                if (playingSince == 0) {
+                    positions.put(playing.getId(), player.getCurrentPosition());
+                } else {
+                    PostMedia.played(playing.getDocument().id, playingSince, false);
+                }
+                PostMedia.leave(this, currentAccount, playing.getDocument());
             }
             player.releasePlayer(true);
             player = null;
@@ -439,6 +471,17 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         }
         playingCell = null;
         playing = null;
+    }
+
+    private final Runnable showDownloads = this::showDownloads;
+
+    /** How far the downloads of the posts in view are. */
+    private void showDownloads() {
+        for (int i = 0; listView != null && i < listView.getChildCount(); i++) {
+            if (listView.getChildAt(i) instanceof PostCell) {
+                ((PostCell) listView.getChildAt(i)).updateProgress();
+            }
+        }
     }
 
     private void showUpload() {
@@ -458,11 +501,15 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     }
 
     private void load(boolean more) {
-        load(more, false);
+        load(more, 0);
     }
 
-    /** Asks for the newest page of the feed (fetched from the server first when refreshing), or the page below. */
-    private void load(boolean more, boolean refresh) {
+    /**
+     * Asks for the newest page of the feed, or the page below. With {@link Posts#REFRESH} or {@link Posts#CHECK} the
+     * newest are fetched from the server first.
+     */
+    private void load(boolean more, long how) {
+        boolean refresh = how != 0;
         if (more && (loading || endReached || posts.isEmpty())) {
             return;
         }
@@ -483,7 +530,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             history.offset_id = more ? oldestId() : 0;
             history.limit = PAGE;
             if (refresh) {
-                history.hash = Posts.REFRESH;
+                history.hash = how;
             }
             request = history;
         }
@@ -491,13 +538,13 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         getConnectionsManager().sendRequest(request, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
             if (asked != generation) {
                 // A newer load took its place; what this refresh fetched is kept here and shows with that load.
-                if (refresh) {
+                if (how == Posts.REFRESH) {
                     setRefreshing(false);
                 }
                 return;
             }
             loading = false;
-            if (refresh) {
+            if (how == Posts.REFRESH) {
                 setRefreshing(false);
             }
             boolean first = !loaded;
@@ -528,9 +575,10 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             } else {
                 merge(group(page.messages, new ArrayList<>()));
             }
-            // Shown at once from what is kept; then fetched from the server, now and then.
+            // Shown at once from what is kept; then the server is asked for newer ones, now and then, without a word
+            // unless there is nothing to show meanwhile.
             if (!more && !refresh && !searching && System.currentTimeMillis() - refreshed > REFRESH_MS) {
-                refresh();
+                refresh(posts.isEmpty() ? Posts.REFRESH : Posts.CHECK);
             }
         }));
     }
@@ -563,11 +611,16 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
 
     private final Runnable searchLater = () -> load(false);
 
-    /** Fetches the feed from the server again, with the spinner at its top, and merges what is new (see merge). */
-    private void refresh() {
+    /**
+     * Fetches the feed from the server again and merges what is new (see merge): all of it with the spinner at its top
+     * ({@link Posts#REFRESH}), or quietly, only what is new ({@link Posts#CHECK}).
+     */
+    private void refresh(long how) {
         refreshed = System.currentTimeMillis();
-        setRefreshing(true);
-        load(false, true);
+        if (how == Posts.REFRESH) {
+            setRefreshing(true);
+        }
+        load(false, how);
     }
 
     /**
@@ -961,6 +1014,15 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         @Override
         public void openComments(MessageObject post) {
             PostsActivity.this.openComments(post, PostsActivity.this);
+        }
+
+        @Override
+        public void retryMedia(PostCell cell) {
+            if (cell == playingCell) {
+                stopPlayer();
+            }
+            cell.reload();
+            checkPlayer();
         }
 
         @Override

@@ -69,6 +69,8 @@ final class Posts {
     static final String THUMB_TYPE = "c";
     // The feed's first page asked with this hash is fetched from the server now (pulled down), not from what is kept.
     static final long REFRESH = 0x50686f67L;
+    // The same, asking the server only whether there is anything newer (see XmppPosts#catchUp).
+    static final long CHECK = REFRESH + 1;
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9_-]{8,64}");
     // An aesgcm link's key: a 12 or 16 byte nonce and a 32 byte key, in hex.
     private static final Pattern AESGCM_KEY = Pattern.compile("[0-9a-fA-F]{88}|[0-9a-fA-F]{96}");

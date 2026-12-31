@@ -4672,7 +4672,7 @@ final class XmppBackend implements GatewayBackend {
                 return null;
             }
             DeferredReply reply = new DeferredReply();
-            servePost(kept.media.get(post.index), offset, limit, reply, true);
+            servePost(mediaId, kept.media.get(post.index), offset, limit, reply, true);
             return reply;
         }
         // An older file, such as a story's that its chat does not show, may be only in the engine's database.
@@ -4710,14 +4710,17 @@ final class XmppBackend implements GatewayBackend {
      * Answers with part of a post's file once it is here. The file is decrypted as it comes, so a video plays while it
      * loads; a part read just as the download finished is read {@code again} from the whole file.
      */
-    private void servePost(Posts.Media media, long offset, int limit, DeferredReply reply, boolean again) {
-        PostMedia.file(context, media, offset + limit, file -> {
-            TLRPC.TL_upload_file part = file == null ? null : filePart(file, offset, limit);
+    private void servePost(long mediaId, Posts.Media media, long offset, int limit, DeferredReply reply, boolean again) {
+        PostMedia.file(context, mediaId, media, offset, offset + limit, (file, bytes) -> {
+            TLRPC.TL_upload_file part = bytes != null ? filePart(bytes, now()) : file == null ? null : filePart(file, offset, limit);
             if (part == null && file != null && again && !file.exists()) {
-                servePost(media, offset, limit, reply, false);
-            } else {
-                answerPart(reply, part);
+                servePost(mediaId, media, offset, limit, reply, false);
+                return;
             }
+            if (part == null && file != null) {
+                PostMedia.unreadable(!file.getName().endsWith(".part"));
+            }
+            answerPart(reply, part);
         });
     }
 
@@ -4906,14 +4909,21 @@ final class XmppBackend implements GatewayBackend {
     private static TLRPC.TL_upload_file filePart(File file, long offset, int limit) {
         try {
             // Kept plain or encrypted (MediaVault): Telegram gets the plain bytes either way.
-            byte[] bytes = MediaVault.readRange(file, offset, limit);
-            int length = bytes.length;
-            NativeByteBuffer buffer = new NativeByteBuffer(length);
+            return filePart(MediaVault.readRange(file, offset, limit), (int) (file.lastModified() / 1000));
+        } catch (Exception e) {
+            FileLog.e(e);
+            return null;
+        }
+    }
+
+    private static TLRPC.TL_upload_file filePart(byte[] bytes, int mtime) {
+        try {
+            NativeByteBuffer buffer = new NativeByteBuffer(bytes.length);
             buffer.buffer.put(bytes);
             buffer.buffer.position(0);
             TLRPC.TL_upload_file result = new TLRPC.TL_upload_file();
             result.type = new TLRPC.TL_storage_fileUnknown();
-            result.mtime = (int) (file.lastModified() / 1000);
+            result.mtime = mtime;
             result.bytes = buffer;
             return result;
         } catch (Exception e) {
@@ -5502,6 +5512,9 @@ final class XmppBackend implements GatewayBackend {
     private final Map<Long, Long> postsFetched = new java.util.concurrent.ConcurrentHashMap<>();
     private static final long POSTS_FETCH_MS = 5 * 60 * 1000;
     private static final long FEED_WAIT_MS = 6 * 1000;
+    // When the feed was last fetched whole, and how long that does before the next quiet look does it again.
+    private static final String PREFERENCE_POSTS_FETCHED = "posts_fetched_at";
+    private static final long FEED_FETCH_MS = 60 * 60 * 1000;
 
     // Whether the comments of our posts still have to be brought in line with who may read the posts, and whom they
     // were last opened to: COMMENTS_OPEN, COMMENTS_FOLLOWERS, or nothing while some still differ.
@@ -6431,7 +6444,7 @@ final class XmppBackend implements GatewayBackend {
     private TLObject postsHistory(long channelId, long owner, TLRPC.TL_messages_getHistory request) {
         // Newer than an id is asked for only after a jump into the channel, which it does not offer.
         int limit = request.add_offset >= 0 ? Math.max(1, request.limit) : 0;
-        boolean refresh = owner == 0 && request.offset_id == 0 && request.hash == Posts.REFRESH;
+        boolean refresh = owner == 0 && request.offset_id == 0 && (request.hash == Posts.REFRESH || request.hash == Posts.CHECK);
         if (!refresh) {
             // What is kept here, at once; below it, older posts from the server.
             TLRPC.TL_messages_channelMessages page = postsPage(channelId, owner, request.offset_id, limit, message -> true);
@@ -6470,7 +6483,14 @@ final class XmppBackend implements GatewayBackend {
                         updateComments();
                     }
                 }
-                posts.catchUp();
+                // A quick look misses posts from while we were away that newer ones here hide, and edits of older ones.
+                long since = System.currentTimeMillis() - preferences.getLong(PREFERENCE_POSTS_FETCHED, 0);
+                boolean quick = request.hash == Posts.CHECK && since >= 0 && since < FEED_FETCH_MS;
+                posts.catchUp(quick);
+                Account signedIn = account();
+                if (!quick && signedIn != null && signedIn.isOnlineAndConnected()) {
+                    preferences.edit().putLong(PREFERENCE_POSTS_FETCHED, System.currentTimeMillis()).apply();
+                }
             } catch (RuntimeException e) {
                 FileLog.e("cogram: feed not synced", e);
             }

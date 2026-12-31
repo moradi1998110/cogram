@@ -12009,6 +12009,10 @@
     <string name="PhogramPublish">Post</string>
     <string name="PhogramNewPostOne">1 new post</string>
     <string name="PhogramNewPostsCount">%1$d new posts</string>
+    <string name="PhogramMediaWaiting">Waiting to download</string>
+    <string name="PhogramMediaProgress">%1$d%% · %2$s / %3$s</string>
+    <string name="PhogramMediaFailed">Not downloaded. Tap to try again</string>
+    <string name="PhogramMediaRetry">Try again</string>
     <string name="PhogramSearchPosts">Search posts</string>
     <string name="PhogramSearchEmpty">No posts with these words.</string>
     <string name="PhogramWhatsOnYourMind">What\'s on your mind?</string>

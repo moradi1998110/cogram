@@ -56,4 +56,15 @@ public class RetryLaterTest {
         assertFalse(failures.tooSoon("file 0", 1));
         assertTrue(failures.tooSoon("file 1", 1));
     }
+
+    @Test
+    public void saysWhatFailedUntilItWorks() {
+        RetryLater later = new RetryLater();
+        assertFalse(later.isFailed("a"));
+        long wait = later.failed("a", false, 0);
+        assertFalse(later.tooSoon("a", wait));
+        assertTrue(later.isFailed("a"));
+        later.worked("a");
+        assertFalse(later.isFailed("a"));
+    }
 }

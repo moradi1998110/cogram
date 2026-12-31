@@ -66,6 +66,8 @@ final class XmppPosts {
     static final String FOLLOWING_NODE = "urn:phogram:following:0";
     private static final long TIMEOUT_SECONDS = 20;
     static final int PAGE = 20;
+    /** How many of a person's newest posts tell whether there is anything new. */
+    private static final int CHECKED = 3;
     private static final int MAX_FOLLOWING = 5000;
     private static final int MAX_COMMENTS = 1000;
 
@@ -230,23 +232,7 @@ final class XmppPosts {
      * null when there is none or the request failed.
      */
     String fetch(long owner, String before) {
-        String jid = owner == host.selfId() ? self() : host.jid(owner);
-        if (jid == null) {
-            return null;
-        }
-        Iq request = new Iq(Iq.Type.GET);
-        request.setTo(Jid.of(jid));
-        Element pubsub = request.addChild("pubsub", PUBSUB);
-        pubsub.addChild("items").setAttribute("node", Posts.NODE);
-        Element set = pubsub.addChild("set", RSM);
-        set.addChild("max").setContent(String.valueOf(PAGE));
-        if (before != null) {
-            set.addChild("before").setContent(before);
-        } else {
-            set.addChild("before");
-        }
-        Iq response = send(request);
-        Element answer = response == null ? null : response.findChild("pubsub", PUBSUB);
+        Element answer = ask(owner, before, PAGE);
         Element items = answer == null ? null : answer.findChild("items", PUBSUB);
         if (items == null) {
             return null;
@@ -264,6 +250,46 @@ final class XmppPosts {
             older.put(owner, next == null ? "" : next);
         }
         return next;
+    }
+
+    /** Asks for a page of a person's posts; the server's answer, or null when there is none. */
+    private Element ask(long owner, String before, int max) {
+        String jid = owner == host.selfId() ? self() : host.jid(owner);
+        if (jid == null) {
+            return null;
+        }
+        Iq request = new Iq(Iq.Type.GET);
+        request.setTo(Jid.of(jid));
+        Element pubsub = request.addChild("pubsub", PUBSUB);
+        pubsub.addChild("items").setAttribute("node", Posts.NODE);
+        Element set = pubsub.addChild("set", RSM);
+        set.addChild("max").setContent(String.valueOf(max));
+        if (before != null) {
+            set.addChild("before").setContent(before);
+        } else {
+            set.addChild("before");
+        }
+        Iq response = send(request);
+        return response == null ? null : response.findChild("pubsub", PUBSUB);
+    }
+
+    /** Fetches a person's newest posts only when one of the very newest is not kept here. */
+    private void check(long owner) {
+        Element answer = ask(owner, null, CHECKED);
+        Element items = answer == null ? null : answer.findChild("items", PUBSUB);
+        if (items == null) {
+            return;
+        }
+        for (Element child : items.getChildren()) {
+            if ("item".equals(child.getName()) && ids.post(owner, String.valueOf(child.getAttribute("id"))) == null) {
+                fetch(owner, null);
+                return;
+            }
+        }
+        // They may have been edited.
+        if (readItems(owner, items, PUBSUB)) {
+            host.postsChanged();
+        }
     }
 
     /**
@@ -408,14 +434,28 @@ final class XmppPosts {
         }
     }
 
-    /** Fetches the newest posts of everyone we follow, one person at a time, after a sign-in or a long time away. */
-    void catchUp() {
+    /**
+     * Fetches the newest posts of everyone we follow and ours, one person at a time: a whole page of each, or
+     * ({@code quick}) of those who have something new.
+     */
+    void catchUp(boolean quick) {
+        List<Long> people = new ArrayList<>();
         for (Map.Entry<Long, Boolean> follow : ids.follows().entrySet()) {
-            if (!follow.getValue() && host.account() != null) {
-                fetch(follow.getKey(), null);
+            if (!follow.getValue()) {
+                people.add(follow.getKey());
             }
         }
-        fetch(host.selfId(), null);
+        people.add(host.selfId());
+        for (long person : people) {
+            if (host.account() == null) {
+                return;
+            }
+            if (quick) {
+                check(person);
+            } else {
+                fetch(person, null);
+            }
+        }
     }
 
     // Comments: each post's comments are the items of a node of the server's PubSub service, which the post's author

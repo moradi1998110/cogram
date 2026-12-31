@@ -2,6 +2,7 @@ package org.telegram.cogram;
 
 import android.os.Debug;
 
+import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.ConnectionsManager;
 
@@ -143,7 +144,9 @@ public final class UnlockTimings {
             default:
                 name = "type " + type;
         }
-        return (story ? "story " : "") + name + " of " + (parent == null ? "nothing" : parent.getClass().getSimpleName());
+        return (story ? "story " : "") + name + " of " + (parent == null ? "nothing"
+                : parent instanceof MessageObject && Posts.ownerOf(-((MessageObject) parent).getDialogId()) >= 0 ? "a post"
+                : parent.getClass().getSimpleName());
     }
 
     /**

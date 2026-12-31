@@ -3,6 +3,8 @@ package org.telegram.cogram;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -70,6 +72,8 @@ public class ClipsActivity extends BaseFragment {
     private VideoPlayer player;
     private ClipView playingView;
     private int current = -1;
+    // When the video was asked to play, until its first frame shows; for the log.
+    private long playingSince;
     // Where to play once the page shows: first the video opened, then the one left when another page covered it.
     private int resumeAt;
 
@@ -143,6 +147,8 @@ public class ClipsActivity extends BaseFragment {
     @Override
     public void onResume() {
         super.onResume();
+        PostMedia.LISTENERS.addIfAbsent(showDownloads);
+        showDownloads.run();
         if (listView != null) {
             listView.post(() -> play(resumeAt));
         }
@@ -151,6 +157,7 @@ public class ClipsActivity extends BaseFragment {
     @Override
     public void onPause() {
         super.onPause();
+        PostMedia.LISTENERS.remove(showDownloads);
         if (current >= 0) {
             resumeAt = current;
         }
@@ -159,9 +166,17 @@ public class ClipsActivity extends BaseFragment {
 
     @Override
     public void onFragmentDestroy() {
+        PostMedia.LISTENERS.remove(showDownloads);
         stop();
         super.onFragmentDestroy();
     }
+
+    /** How far the downloads of the videos in view are. */
+    private final Runnable showDownloads = () -> {
+        for (int i = 0; listView != null && i < listView.getChildCount(); i++) {
+            ((ClipView) listView.getChildAt(i)).download.update();
+        }
+    };
 
     /** Plays the video at this place, stopping the one before; the next one's start is fetched ahead. */
     private void play(int position) {
@@ -177,6 +192,8 @@ public class ClipsActivity extends BaseFragment {
         playingView = (ClipView) view;
         MessageObject clip = clips.get(position);
         ClipView shown = playingView;
+        playingSince = SystemClock.elapsedRealtime();
+        PostMedia.watch(this, currentAccount, clip.getDocument());
         player = new VideoPlayer();
         player.setDelegate(new VideoPlayer.VideoPlayerDelegate() {
             @Override
@@ -195,16 +212,22 @@ public class ClipsActivity extends BaseFragment {
             @Override
             public void onRenderedFirstFrame() {
                 if (playingView == shown) {
+                    if (playingSince != 0) {
+                        PostMedia.played(clip.getDocument().id, playingSince, true);
+                        playingSince = 0;
+                    }
                     shown.texture.setAlpha(1f);
+                    shown.download.setPlaying(true);
                 }
             }
         });
         player.setTextureView(shown.attachTexture());
-        player.preparePlayer(FileStreamLoadOperation.prepareUri(currentAccount, clip.getDocument(), clip), "other");
+        Uri source = FileStreamLoadOperation.prepareUri(currentAccount, clip.getDocument(), clip);
+        player.preparePlayer(source, "other");
         player.setLooping(true);
         player.setMute(PostsActivity.isMuted());
-        Long at = feed.positions.get(clip.getId());
-        if (at != null) {
+        long at = feed.positionOf(clip, source);
+        if (at > 0) {
             player.seekTo(at);
         }
         player.play();
@@ -223,7 +246,13 @@ public class ClipsActivity extends BaseFragment {
         AndroidUtilities.cancelRunOnUIThread(tick);
         if (player != null) {
             if (current >= 0 && current < clips.size()) {
-                feed.positions.put(clips.get(current).getId(), player.getCurrentPosition());
+                MessageObject clip = clips.get(current);
+                if (playingSince == 0) {
+                    feed.positions.put(clip.getId(), player.getCurrentPosition());
+                } else {
+                    PostMedia.played(clip.getDocument().id, playingSince, false);
+                }
+                PostMedia.leave(this, currentAccount, clip.getDocument());
             }
             player.releasePlayer(true);
             player = null;
@@ -333,6 +362,7 @@ public class ClipsActivity extends BaseFragment {
         final TextView text;
         final TextView comments;
         final LineProgressView progress;
+        final MediaProgressView download;
         TextureView texture;
         MessageObject clip;
 
@@ -344,10 +374,21 @@ public class ClipsActivity extends BaseFragment {
             preview = new BackupImageView(context);
             video.addView(preview, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
 
+            download = new MediaProgressView(context, () -> {
+                int position = clips.indexOf(clip);
+                if (position == current) {
+                    stop();
+                }
+                play(position);
+            });
+
             // Under the text, so it reads over a bright video.
             View shade = new View(context);
             shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, new int[]{0x99000000, 0}));
             addView(shade, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 200, Gravity.BOTTOM));
+
+            // Below the title, where it goes once the video plays.
+            addView(download, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP, 0, 88, 0, 88));
 
             LinearLayout side = new LinearLayout(context);
             side.setOrientation(LinearLayout.VERTICAL);
@@ -450,6 +491,7 @@ public class ClipsActivity extends BaseFragment {
             TLRPC.MessageReplies replies = clip.messageOwner.replies;
             comments.setText(replies != null && replies.replies > 0 ? String.valueOf(replies.replies) : "");
             progress.setProgress(0f, false);
+            download.set(document.id, false);
         }
 
         TextureView attachTexture() {
@@ -464,6 +506,7 @@ public class ClipsActivity extends BaseFragment {
             if (texture != null) {
                 video.removeView(texture);
                 texture = null;
+                download.setPlaying(false);
             }
         }
     }

@@ -1632,6 +1632,10 @@
     <string name="PhogramPublish">نشر</string>
     <string name="PhogramNewPostOne">منشور جديد</string>
     <string name="PhogramNewPostsCount">منشورات جديدة: %1$d</string>
+    <string name="PhogramMediaWaiting">بانتظار التنزيل</string>
+    <string name="PhogramMediaProgress">%1$d%% · %2$s من %3$s</string>
+    <string name="PhogramMediaFailed">تعذّر التنزيل. اضغط لإعادة المحاولة</string>
+    <string name="PhogramMediaRetry">أعد المحاولة</string>
     <string name="PhogramSearchPosts">ابحث في المنشورات</string>
     <string name="PhogramSearchEmpty">لا توجد منشورات بهذه الكلمات.</string>
     <string name="PhogramWhatsOnYourMind">بماذا تفكر؟</string>

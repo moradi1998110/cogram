@@ -528,6 +528,7 @@ public final class MediaVault implements FileCodec.Codec {
                 long started = android.os.SystemClock.elapsedRealtime();
                 // First what still loads, or it would go on writing to files that are deleted below.
                 cancelLoads();
+                PostMedia.stopAll();
                 int files = vault.wipeInPlace(System.currentTimeMillis());
                 LockLog.event("media: working set wiped as the app locked, files " + files + " in "
                         + (android.os.SystemClock.elapsedRealtime() - started) + " ms");
