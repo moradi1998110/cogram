@@ -12,8 +12,9 @@ import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 
 /**
- * Lies over a post's picture or video while it downloads: a ring with how much of it is here, in the middle until the
- * video plays and at the top from then on. One that failed says so, and is asked for again when tapped.
+ * How far the download of a post's picture or video is: a ring with how much of it is here, in the middle of what it
+ * lies over, or only as wide as its words beside a video's seek bar (see PostVideoBar). One that failed says so, and
+ * is asked for again when tapped.
  */
 final class MediaProgressView extends View {
 
@@ -25,15 +26,18 @@ final class MediaProgressView extends View {
     private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint text = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final RectF bounds = new RectF();
+    private final boolean wraps;
+    // The widest it was for this file, which it keeps, so that what is beside it does not move with each percent.
+    private int widest;
     private long id;
     private boolean small;
-    private boolean playing;
     private boolean failed;
     private float share;
     private String label = "";
 
-    MediaProgressView(Context context, Runnable onRetry) {
+    MediaProgressView(Context context, boolean wraps, Runnable onRetry) {
         super(context);
+        this.wraps = wraps;
         background.setColor(0x99000000);
         ring.setStyle(Paint.Style.STROKE);
         ring.setStrokeWidth(AndroidUtilities.dp(2));
@@ -52,14 +56,22 @@ final class MediaProgressView extends View {
     void set(long id, boolean small) {
         this.id = id;
         this.small = small;
-        playing = false;
+        widest = 0;
+        label = "";
         update();
     }
 
-    /** The video under it plays, or stopped. */
-    void setPlaying(boolean playing) {
-        this.playing = playing;
-        invalidate();
+    @Override
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        if (wraps) {
+            setMeasuredDimension(resolveSize(widest, widthMeasureSpec), AndroidUtilities.dp(HEIGHT_DP));
+        } else {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+        }
+    }
+
+    private float bubbleWidth() {
+        return AndroidUtilities.dp(RING_DP) + 3 * AndroidUtilities.dp(PADDING_DP) + text.measureText(label);
     }
 
     /** Back in view: its download may have moved on, or ended, unseen. */
@@ -78,7 +90,7 @@ final class MediaProgressView extends View {
         failed = progress.failed;
         // Taps go through to the post until there is something to try again.
         setClickable(failed);
-        share = progress.size > 0 ? Math.min(1f, progress.here / (float) progress.size) : 0f;
+        share = progress.share();
         int percent = (int) (share * 100);
         String now;
         if (failed) {
@@ -95,6 +107,11 @@ final class MediaProgressView extends View {
             label = now;
             setContentDescription(now);
             invalidate();
+            int width = (int) Math.ceil(bubbleWidth());
+            if (wraps && width > widest) {
+                widest = width;
+                requestLayout();
+            }
         }
     }
 
@@ -103,9 +120,9 @@ final class MediaProgressView extends View {
         float height = AndroidUtilities.dp(HEIGHT_DP);
         float size = AndroidUtilities.dp(RING_DP);
         float padding = AndroidUtilities.dp(PADDING_DP);
-        float width = padding + size + padding + text.measureText(label) + padding;
-        float left = (getWidth() - width) / 2f;
-        float top = playing ? padding : (getHeight() - height) / 2f;
+        float width = bubbleWidth();
+        float left = !wraps ? (getWidth() - width) / 2f : LocaleController.isRTL ? getWidth() - width : 0;
+        float top = (getHeight() - height) / 2f;
         bounds.set(left, top, left + width, top + height);
         canvas.drawRoundRect(bounds, height / 2f, height / 2f, background);
         boolean rtl = LocaleController.isRTL;

@@ -160,8 +160,12 @@ final class PostCell extends LinearLayout {
     void showVideo() {
         if (grid.texture != null) {
             grid.texture.setAlpha(1f);
-            grid.progress[0].setPlaying(true);
         }
+    }
+
+    /** The row along the bottom of this post's video. */
+    PostVideoBar bar() {
+        return grid.bar;
     }
 
     /** Shows how far the downloads of its pictures and videos are now. */
@@ -169,6 +173,7 @@ final class PostCell extends LinearLayout {
         for (MediaProgressView progress : grid.progress) {
             progress.update();
         }
+        grid.bar.download.update();
     }
 
     /** Asks for its pictures and videos again. */
@@ -180,7 +185,7 @@ final class PostCell extends LinearLayout {
         if (grid.texture != null) {
             grid.removeView(grid.texture);
             grid.texture = null;
-            grid.progress[0].setPlaying(false);
+            grid.bar.stop();
         }
     }
 
@@ -229,8 +234,9 @@ final class PostCell extends LinearLayout {
         private final ImageView[] plays = new ImageView[SHOWN];
         private final MediaProgressView[] progress = new MediaProgressView[SHOWN];
         private final TextView more;
-        // The sound button of a post's only video, and where the feed's player draws it.
+        // The sound button of a post's only video, the row it is in, and where the feed's player draws the video.
         private final ImageView sound;
+        private final PostVideoBar bar;
         private TextureView texture;
         private final int gap = AndroidUtilities.dp(2);
         private List<MessageObject> media = new ArrayList<>();
@@ -249,7 +255,7 @@ final class PostCell extends LinearLayout {
                 addView(plays[i]);
             }
             for (int i = 0; i < SHOWN; i++) {
-                progress[i] = new MediaProgressView(context, () -> delegate.retryMedia(PostCell.this));
+                progress[i] = new MediaProgressView(context, false, () -> delegate.retryMedia(PostCell.this));
                 addView(progress[i]);
             }
             more = new TextView(context);
@@ -264,26 +270,28 @@ final class PostCell extends LinearLayout {
             sound.setColorFilter(0xffffffff);
             sound.setBackground(Theme.createCircleDrawable(AndroidUtilities.dp(32), 0x66000000));
             sound.setOnClickListener(v -> delegate.toggleMute());
-            addView(sound);
+            bar = new PostVideoBar(context, sound, () -> delegate.retryMedia(PostCell.this));
+            addView(bar);
         }
 
         void set(List<MessageObject> media) {
             this.media = media;
             setVisibility(media.isEmpty() ? GONE : VISIBLE);
+            boolean single = video() != null;
             for (int i = 0; i < SHOWN; i++) {
                 boolean shown = i < media.size();
                 images[i].setVisibility(shown ? VISIBLE : GONE);
-                plays[i].setVisibility(shown && media.get(i).isVideo() ? VISIBLE : GONE);
+                plays[i].setVisibility(shown && !single && media.get(i).isVideo() ? VISIBLE : GONE);
                 images[i].clearImage();
-                // Under "+3" there is no room for it.
-                progress[i].set(shown && (i < SHOWN - 1 || media.size() <= SHOWN) ? PostMedia.idOf(media.get(i)) : 0, media.size() > 1);
+                // Under "+3" there is no room for it; a post's only video has its own (see PostVideoBar).
+                progress[i].set(shown && !single && (i < SHOWN - 1 || media.size() <= SHOWN) ? PostMedia.idOf(media.get(i)) : 0, media.size() > 1);
                 if (shown) {
                     show(images[i], media.get(i));
                 }
             }
-            progress[0].setPlaying(texture != null && texture.getAlpha() > 0);
             more.setVisibility(media.size() > SHOWN ? VISIBLE : GONE);
-            sound.setVisibility(video() != null ? VISIBLE : GONE);
+            bar.setVisibility(single ? VISIBLE : GONE);
+            bar.set(single ? PostMedia.idOf(media.get(0)) : 0);
             setMuted(delegate.isMuted());
             more.setText("+" + (media.size() - SHOWN + 1));
             requestLayout();
@@ -407,10 +415,8 @@ final class PostCell extends LinearLayout {
                     if (texture != null) {
                         place(texture, left, top, right, bottom);
                     }
-                    int size = AndroidUtilities.dp(32);
                     int margin = AndroidUtilities.dp(10);
-                    int soundLeft = LocaleController.isRTL ? left + margin : right - margin - size;
-                    place(sound, soundLeft, bottom - margin - size, soundLeft + size, bottom - margin);
+                    place(bar, left + margin, bottom - margin - AndroidUtilities.dp(PostVideoBar.HEIGHT_DP), right - margin, bottom - margin);
                 }
             }
         }

@@ -269,6 +269,11 @@ final class PostMedia {
             this.size = size;
             this.failed = failed;
         }
+
+        /** How much of the file is here, 0 to 1. */
+        float share() {
+            return size > 0 ? Math.min(1f, here / (float) size) : 0f;
+        }
     }
 
     /** How far the download of a file is, by the id Telegram knows it by; null when none is on or it is over. */

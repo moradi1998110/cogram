@@ -28,6 +28,8 @@ import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SendMessagesHelper;
+import org.telegram.messenger.SharedConfig;
+import org.telegram.messenger.voip.VoIPService;
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.AlertDialog;
@@ -50,10 +52,12 @@ import org.telegram.ui.Components.blur3.ViewGroupPartRenderer;
 import org.telegram.ui.Components.blur3.capture.IBlur3Capture;
 import org.telegram.ui.Components.blur3.source.BlurredBackgroundSourceRenderNode;
 import org.telegram.ui.DialogsActivity;
+import org.telegram.ui.LaunchActivity;
 import org.telegram.ui.MainTabsActivity;
 import org.telegram.ui.PhotoViewer;
 import org.telegram.ui.ProfileActivity;
 import org.telegram.ui.Stories.DialogStoriesCell;
+import org.telegram.ui.Stories.recorder.StoryRecorder;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -66,7 +70,6 @@ import java.util.List;
  */
 public class PostsActivity extends BaseFragment implements MainTabsActivity.TabFragmentDelegate, NotificationCenter.NotificationCenterDelegate {
 
-    private static final int MENU_NEW_POST = 1;
     private static final int MENU_SETTINGS = 3;
     private static final int MENU_CLIPS = 4;
     private static final int PAGE = 40;
@@ -173,15 +176,12 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                 });
         searchItem.setSearchFieldHint(LocaleController.getString(R.string.PhogramSearchPosts));
         menu.addItem(MENU_CLIPS, R.drawable.msg_video).setContentDescription(LocaleController.getString(R.string.PhogramClips));
-        menu.addItem(MENU_NEW_POST, R.drawable.msg_add).setContentDescription(LocaleController.getString(R.string.PhogramNewPost));
         menu.addItem(0, R.drawable.ic_ab_other).addSubItem(MENU_SETTINGS, R.drawable.msg_settings, LocaleController.getString(R.string.PhogramPostsSettings));
         actionBar.setActionBarMenuOnItemClick(new org.telegram.ui.ActionBar.ActionBar.ActionBarMenuOnItemClick() {
             @Override
             public void onItemClick(int id) {
                 if (id == -1) {
                     finishFragment();
-                } else if (id == MENU_NEW_POST) {
-                    openGallery();
                 } else if (id == MENU_CLIPS) {
                     openClips(null);
                 } else if (id == MENU_SETTINGS) {
@@ -251,6 +251,9 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             // Pulled down at the top of the feed, past a finger's length: the feed is fetched from the server again.
             @Override
             public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+                if (playingCell != null) {
+                    playingCell.bar().touched();
+                }
                 int action = event.getActionMasked();
                 if (action == android.view.MotionEvent.ACTION_DOWN) {
                     startY = event.getY();
@@ -356,6 +359,8 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     // video stopped is kept, so it goes on from there when it comes back, in the feed or opened in full.
     static final String PREFERENCE_MUTED = "posts_feed_muted";
     private static final float VISIBLE_TO_PLAY = 0.6f;
+    // How often the page looks for something over it, while a video plays or waits for that to close.
+    private static final long COVER_MS = 250;
     private VideoPlayer player;
     private PostCell playingCell;
     private MessageObject playing;
@@ -363,9 +368,25 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     private long playingSince;
     final HashMap<Integer, Long> positions = new HashMap<>();
 
-    /** Plays the video most in view, if any is enough in view, and stops the one that no longer is. */
+    private final Runnable checkPlayer = this::checkPlayer;
+
+    /**
+     * Plays the video most in view, if any is enough in view, and stops the one that no longer is, or any while
+     * something else is over the page, which is looked at again until it closed.
+     */
     private void checkPlayer() {
+        AndroidUtilities.cancelRunOnUIThread(checkPlayer);
         if (listView == null || isPaused() || getParentActivity() == null) {
+            return;
+        }
+        if (SharedConfig.appLocked) {
+            // Nothing plays behind the lock screen; the passcode makes the view again, which looks again.
+            stopPlayer();
+            return;
+        }
+        if (isCovered()) {
+            stopPlayer();
+            AndroidUtilities.runOnUIThread(checkPlayer, COVER_MS);
             return;
         }
         PostCell best = null;
@@ -386,12 +407,27 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         // The same video, shown again after the feed reloaded, goes on playing.
         if (best == playingCell && (best == null || playing != null && best.video().getId() == playing.getId())) {
             playing = best == null ? null : best.video();
+            if (best != null) {
+                AndroidUtilities.runOnUIThread(checkPlayer, COVER_MS);
+            }
             return;
         }
         stopPlayer();
         if (best != null) {
             startPlayer(best, best.video());
         }
+    }
+
+    /**
+     * Whether a story, the camera, a picture, a sheet or a call is over the page: none of them pauses it, and each may
+     * have a sound of its own.
+     */
+    private boolean isCovered() {
+        BaseFragment top = LaunchActivity.getLastFragment();
+        return hasStoryViewer() || top != null && top.hasStoryViewer() || StoryRecorder.isVisible()
+                || PhotoViewer.hasInstance() && PhotoViewer.getInstance().isVisible()
+                || getVisibleDialog() != null && getVisibleDialog().isShowing()
+                || VoIPService.getSharedInstance() != null;
     }
 
     private void startPlayer(PostCell cell, MessageObject video) {
@@ -432,12 +468,19 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         Uri source = FileStreamLoadOperation.prepareUri(currentAccount, video.getDocument(), video);
         player.preparePlayer(source, "other");
         player.setLooping(true);
-        player.setMute(isMuted());
+        setMuted(player, isMuted());
         long position = positionOf(video, source);
         if (position > 0) {
             player.seekTo(position);
         }
         player.play();
+        cell.bar().play(player, video, isFile(source));
+        AndroidUtilities.runOnUIThread(checkPlayer, COVER_MS);
+    }
+
+    /** Whether a video plays from a file that is here whole, not from its download. */
+    static boolean isFile(Uri source) {
+        return source != null && "file".equals(source.getScheme());
     }
 
     /** Where a video goes on from: where it stopped, or its start (0) while that part of it is not here. */
@@ -447,13 +490,14 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         if (position == null || duration <= 0) {
             return 0;
         }
-        boolean here = source != null && "file".equals(source.getScheme())
+        boolean here = isFile(source)
                 || PostMedia.isHere(ApplicationLoader.applicationContext, video.getDocument().id, (float) (position / duration));
         return here ? position : 0;
     }
 
     /** Stops the feed's video, keeping where it stopped. */
     private void stopPlayer() {
+        AndroidUtilities.cancelRunOnUIThread(checkPlayer);
         if (player != null) {
             if (playing != null) {
                 if (playingSince == 0) {
@@ -491,6 +535,15 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         float progress = PostMedia.progress();
         uploadBar.setVisibility(progress < 0 ? View.GONE : View.VISIBLE);
         uploadBar.setProgress(Math.max(0f, progress), progress > 0);
+    }
+
+    /**
+     * Turns a video's sound on or off. With sound it asks the phone for it, as players do: what else plays stops, and
+     * the video stops when a call or another app takes the sound. To be called once the player is prepared.
+     */
+    static void setMuted(VideoPlayer player, boolean muted) {
+        player.setMute(muted);
+        player.handleAudioFocus(!muted);
     }
 
     /** Sound is on unless turned off here, or the phone is silent. */
@@ -1035,7 +1088,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             boolean muted = !isMuted();
             MessagesController.getGlobalMainSettings().edit().putBoolean(PREFERENCE_MUTED, muted).apply();
             if (player != null) {
-                player.setMute(muted);
+                PostsActivity.setMuted(player, muted);
             }
             if (playingCell != null) {
                 playingCell.setMuted(muted);

@@ -8,6 +8,7 @@ import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
@@ -39,7 +40,6 @@ import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
-import org.telegram.ui.Components.LineProgressView;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.VideoPlayer;
 import org.telegram.ui.PhotoViewer;
@@ -58,7 +58,6 @@ public class ClipsActivity extends BaseFragment {
 
     private static final int MENU_SOUND = 1;
     private static final int PAGE = 40;
-    private static final int TICK_MS = 200;
 
     private final PostsActivity feed;
     private final ArrayList<MessageObject> clips;
@@ -82,6 +81,18 @@ public class ClipsActivity extends BaseFragment {
         this.clips = new ArrayList<>(clips);
         this.start = Math.max(0, Math.min(start, clips.size() - 1));
         resumeAt = this.start;
+    }
+
+    /** The videos of a page of the feed that the viewer shows. */
+    static List<MessageObject> clipsOf(int account, TLRPC.messages_Messages page) {
+        ArrayList<MessageObject> clips = new ArrayList<>();
+        for (TLRPC.Message message : page.messages) {
+            MessageObject object = new MessageObject(account, message, true, true);
+            if (isClip(Collections.singletonList(object))) {
+                clips.add(object);
+            }
+        }
+        return clips;
     }
 
     /** A post the viewer shows: a single video, not part of an album. */
@@ -110,13 +121,21 @@ public class ClipsActivity extends BaseFragment {
                     MessagesController.getGlobalMainSettings().edit().putBoolean(PostsActivity.PREFERENCE_MUTED, muted).apply();
                     soundItem.setIcon(muted ? R.drawable.media_unmute : R.drawable.media_mute);
                     if (player != null) {
-                        player.setMute(muted);
+                        PostsActivity.setMuted(player, muted);
                     }
                 }
             }
         });
 
-        FrameLayout frame = new FrameLayout(context);
+        FrameLayout frame = new FrameLayout(context) {
+            @Override
+            public boolean dispatchTouchEvent(MotionEvent event) {
+                if (playingView != null) {
+                    playingView.bar.touched();
+                }
+                return super.dispatchTouchEvent(event);
+            }
+        };
         frame.setBackgroundColor(Color.BLACK);
         listView = new RecyclerListView(context);
         layoutManager = new LinearLayoutManager(context, LinearLayoutManager.VERTICAL, false);
@@ -174,7 +193,7 @@ public class ClipsActivity extends BaseFragment {
     /** How far the downloads of the videos in view are. */
     private final Runnable showDownloads = () -> {
         for (int i = 0; listView != null && i < listView.getChildCount(); i++) {
-            ((ClipView) listView.getChildAt(i)).download.update();
+            ((ClipView) listView.getChildAt(i)).bar.download.update();
         }
     };
 
@@ -217,7 +236,6 @@ public class ClipsActivity extends BaseFragment {
                         playingSince = 0;
                     }
                     shown.texture.setAlpha(1f);
-                    shown.download.setPlaying(true);
                 }
             }
         });
@@ -225,13 +243,13 @@ public class ClipsActivity extends BaseFragment {
         Uri source = FileStreamLoadOperation.prepareUri(currentAccount, clip.getDocument(), clip);
         player.preparePlayer(source, "other");
         player.setLooping(true);
-        player.setMute(PostsActivity.isMuted());
+        PostsActivity.setMuted(player, PostsActivity.isMuted());
         long at = feed.positionOf(clip, source);
         if (at > 0) {
             player.seekTo(at);
         }
         player.play();
-        AndroidUtilities.runOnUIThread(tick, TICK_MS);
+        playingView.bar.play(player, clip, PostsActivity.isFile(source));
         if (position + 1 < clips.size()) {
             MessageObject next = clips.get(position + 1);
             getFileLoader().loadFile(next.getDocument(), next, FileLoader.PRIORITY_LOW, 10);
@@ -243,7 +261,6 @@ public class ClipsActivity extends BaseFragment {
 
     /** Stops the video playing, keeping where it stopped for the feed and for coming back. */
     private void stop() {
-        AndroidUtilities.cancelRunOnUIThread(tick);
         if (player != null) {
             if (current >= 0 && current < clips.size()) {
                 MessageObject clip = clips.get(current);
@@ -259,22 +276,11 @@ public class ClipsActivity extends BaseFragment {
         }
         if (playingView != null) {
             playingView.detachTexture();
+            playingView.bar.stop();
             playingView = null;
         }
         current = -1;
     }
-
-    private final Runnable tick = new Runnable() {
-        @Override
-        public void run() {
-            if (player == null || playingView == null) {
-                return;
-            }
-            long duration = player.getDuration();
-            playingView.progress.setProgress(duration > 0 ? player.getCurrentPosition() / (float) duration : 0f, false);
-            AndroidUtilities.runOnUIThread(this, TICK_MS);
-        }
-    };
 
     /** Fetches the feed's next page below the last video, keeping its single videos. */
     private void loadMore() {
@@ -295,12 +301,7 @@ public class ClipsActivity extends BaseFragment {
             getMessagesController().putUsers(page.users, false);
             endReached = page.messages.isEmpty();
             int before = clips.size();
-            for (TLRPC.Message message : page.messages) {
-                MessageObject object = new MessageObject(currentAccount, message, true, true);
-                if (isClip(Collections.singletonList(object))) {
-                    clips.add(object);
-                }
-            }
+            clips.addAll(clipsOf(currentAccount, page));
             listView.getAdapter().notifyItemRangeInserted(before, clips.size() - before);
             if (clips.size() == before && !endReached) {
                 // A page of no videos: the one below may have some.
@@ -361,8 +362,7 @@ public class ClipsActivity extends BaseFragment {
         final TextView name;
         final TextView text;
         final TextView comments;
-        final LineProgressView progress;
-        final MediaProgressView download;
+        final PostVideoBar bar;
         TextureView texture;
         MessageObject clip;
 
@@ -374,7 +374,7 @@ public class ClipsActivity extends BaseFragment {
             preview = new BackupImageView(context);
             video.addView(preview, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
 
-            download = new MediaProgressView(context, () -> {
+            bar = new PostVideoBar(context, null, () -> {
                 int position = clips.indexOf(clip);
                 if (position == current) {
                     stop();
@@ -386,9 +386,6 @@ public class ClipsActivity extends BaseFragment {
             View shade = new View(context);
             shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, new int[]{0x99000000, 0}));
             addView(shade, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 200, Gravity.BOTTOM));
-
-            // Below the title, where it goes once the video plays.
-            addView(download, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP, 0, 88, 0, 88));
 
             LinearLayout side = new LinearLayout(context);
             side.setOrientation(LinearLayout.VERTICAL);
@@ -409,7 +406,7 @@ public class ClipsActivity extends BaseFragment {
             more.setColorFilter(Color.WHITE);
             more.setScaleType(ImageView.ScaleType.CENTER);
             side.addView(more, LayoutHelper.createLinear(48, 48));
-            addView(side, LayoutHelper.createFrame(56, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM | Gravity.RIGHT, 0, 0, 4, 48));
+            addView(side, LayoutHelper.createFrame(56, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM | Gravity.RIGHT, 0, 0, 4, 56));
 
             LinearLayout bottom = new LinearLayout(context);
             bottom.setOrientation(LinearLayout.VERTICAL);
@@ -419,11 +416,9 @@ public class ClipsActivity extends BaseFragment {
             text.setMaxLines(2);
             text.setEllipsize(TextUtils.TruncateAt.END);
             bottom.addView(text, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
-            addView(bottom, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM, 14, 0, 72, 24));
+            addView(bottom, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM, 14, 0, 72, 56));
 
-            progress = new LineProgressView(context);
-            progress.setProgressColor(Color.WHITE);
-            addView(progress, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 2, Gravity.BOTTOM));
+            addView(bar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, PostVideoBar.HEIGHT_DP, Gravity.BOTTOM, 10, 0, 10, 10));
 
             setOnClickListener(v -> {
                 if (player != null && playingView == this) {
@@ -490,8 +485,7 @@ public class ClipsActivity extends BaseFragment {
             text.setVisibility(TextUtils.isEmpty(clip.caption) ? GONE : VISIBLE);
             TLRPC.MessageReplies replies = clip.messageOwner.replies;
             comments.setText(replies != null && replies.replies > 0 ? String.valueOf(replies.replies) : "");
-            progress.setProgress(0f, false);
-            download.set(document.id, false);
+            bar.set(document.id);
         }
 
         TextureView attachTexture() {
@@ -506,7 +500,6 @@ public class ClipsActivity extends BaseFragment {
             if (texture != null) {
                 video.removeView(texture);
                 texture = null;
-                download.setPlaying(false);
             }
         }
     }
