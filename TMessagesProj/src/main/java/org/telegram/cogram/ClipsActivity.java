@@ -83,6 +83,12 @@ public class ClipsActivity extends BaseFragment {
         resumeAt = this.start;
     }
 
+    /** The post whose video is on the screen, or was as another page covered it; 0 when there is none. */
+    int shownId() {
+        int at = current >= 0 ? current : resumeAt;
+        return at >= 0 && at < clips.size() ? clips.get(at).getId() : 0;
+    }
+
     /** The videos of a page of the feed that the viewer shows. */
     static List<MessageObject> clipsOf(int account, TLRPC.messages_Messages page) {
         ArrayList<MessageObject> clips = new ArrayList<>();

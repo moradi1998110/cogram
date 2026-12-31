@@ -1429,12 +1429,13 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
     /**
      * Phogram: with the strict lock, the screens opened above the main one close as the app locks, so that no chat's
      * messages stay in memory behind the lock screen; decoded images leave memory too. Calls keep their own screen.
-     * After the passcode the app opens on the chats.
+     * After the passcode the chat or the video that was open opens again (LockReturn).
      */
     private void forgetScreensOnLock() {
         if (!org.telegram.cogram.ContentKey.of(this).needsPasscode()) {
             return;
         }
+        org.telegram.cogram.LockReturn.remember(layersActionBarLayout, rightActionBarLayout, actionBarLayout);
         int closed = 0;
         for (INavigationLayout layout : new INavigationLayout[]{actionBarLayout, layersActionBarLayout, rightActionBarLayout}) {
             if (layout == null || layout.getFragmentStack() == null) {
@@ -1525,6 +1526,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         PasscodeView.PasscodeViewDelegate delegate = view -> {
             SharedConfig.isWaitingForPasscodeEnter = false;
             org.telegram.cogram.StrongLock.onUnlocked();
+            org.telegram.cogram.LockReturn.onUnlocked(passcodeSaveIntent);
             if (passcodeSaveIntent != null) {
                 handleIntent(passcodeSaveIntent, passcodeSaveIntentIsNew, passcodeSaveIntentIsRestore, true, null, false, true);
                 passcodeSaveIntent = null;

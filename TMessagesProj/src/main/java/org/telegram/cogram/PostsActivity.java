@@ -319,6 +319,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
 
         fragmentView = content;
         updateStories(false);
+        goToPlace();
         listView.post(this::updateStoriesPosition);
         return fragmentView;
     }
@@ -348,6 +349,47 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         return super.onBackPressed(invoked);
     }
 
+    // Where the feed is read to, kept while its view is made again, as after the lock screen: the first post in view (0:
+    // a row above the posts), its row, and how far down its top is.
+    private int placePost;
+    private int placeRow = RecyclerView.NO_POSITION;
+    private int placeTop;
+
+    @Override
+    public void clearViews() {
+        keepPlace();
+        super.clearViews();
+    }
+
+    private void keepPlace() {
+        if (query != null) {
+            // The new view has no search open: it shows the feed, loaded again.
+            AndroidUtilities.cancelRunOnUIThread(searchLater);
+            query = null;
+            posts.clear();
+            endReached = false;
+            loaded = false;
+            placeRow = RecyclerView.NO_POSITION;
+            return;
+        }
+        View first = listView == null ? null : layoutManager.findViewByPosition(layoutManager.findFirstVisibleItemPosition());
+        if (first != null) {
+            placeRow = layoutManager.getPosition(first);
+            int post = placeRow - headers();
+            placePost = post >= 0 && post < posts.size() ? posts.get(post).get(0).getId() : 0;
+            placeTop = first.getTop() - ((RecyclerView.LayoutParams) first.getLayoutParams()).topMargin;
+        }
+        returning = lastPlayed;
+    }
+
+    private void goToPlace() {
+        int post = placePost == 0 ? -1 : indexOf(placePost);
+        int row = post >= 0 ? headers() + post : placePost == 0 ? placeRow : RecyclerView.NO_POSITION;
+        if (row != RecyclerView.NO_POSITION) {
+            layoutManager.scrollToPositionWithOffset(row, placeTop);
+        }
+    }
+
     @Override
     public void onPause() {
         super.onPause();
@@ -367,6 +409,10 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     // When it was asked to play, until its first frame shows; for the log.
     private long playingSince;
     final HashMap<Integer, Long> positions = new HashMap<>();
+    // The post whose video played last, and the one gone back to after the lock, which deletes what of it was here: that
+    // one waits for its place to download again rather than start over.
+    private int lastPlayed;
+    private int returning;
 
     private final Runnable checkPlayer = this::checkPlayer;
 
@@ -433,6 +479,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     private void startPlayer(PostCell cell, MessageObject video) {
         playingCell = cell;
         playing = video;
+        lastPlayed = video.getId();
         playingSince = SystemClock.elapsedRealtime();
         PostMedia.watch(this, currentAccount, video.getDocument());
         player = new VideoPlayer();
@@ -490,7 +537,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         if (position == null || duration <= 0) {
             return 0;
         }
-        boolean here = isFile(source)
+        boolean here = video.getId() == returning || isFile(source)
                 || PostMedia.isHere(ApplicationLoader.applicationContext, video.getDocument().id, (float) (position / duration));
         return here ? position : 0;
     }
@@ -1125,6 +1172,32 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             positions.put(from.getId(), player.getCurrentPosition());
         }
         presentFragment(new ClipsActivity(this, clips, Math.max(0, clips.indexOf(from))));
+    }
+
+    /** Opens the feed's videos again at this one, which the lock closed (see LockReturn), where it was watched to. */
+    void reopenClip(int id) {
+        returning = id;
+        int at = indexOf(id);
+        if (at >= 0) {
+            openClips(posts.get(at).get(0));
+            return;
+        }
+        // Swiped to below what the feed has loaded: its videos from there on.
+        TLRPC.TL_messages_getHistory request = new TLRPC.TL_messages_getHistory();
+        request.peer = getMessagesController().getInputPeer(-Posts.FEED_ID);
+        request.offset_id = id + 1;
+        request.limit = PAGE;
+        getConnectionsManager().sendRequest(request, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            if (!(response instanceof TLRPC.messages_Messages) || isPaused() || getParentActivity() == null) {
+                return;
+            }
+            TLRPC.messages_Messages page = (TLRPC.messages_Messages) response;
+            getMessagesController().putUsers(page.users, false);
+            List<MessageObject> clips = ClipsActivity.clipsOf(currentAccount, page);
+            if (!clips.isEmpty() && clips.get(0).getId() == id) {
+                presentFragment(new ClipsActivity(this, clips, 0));
+            }
+        }));
     }
 
     /** Opens a post's comments: Telegram's page of a channel post's comments, for the thread the gateway answers. */
