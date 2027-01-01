@@ -42,6 +42,9 @@ final class PostCell extends LinearLayout {
 
         void openMedia(List<MessageObject> media, int index);
 
+        /** The post's only video was tapped. */
+        void tapVideo(PostCell cell);
+
         void openComments(MessageObject post);
 
         void openMenu(View anchor, List<MessageObject> post);
@@ -163,9 +166,9 @@ final class PostCell extends LinearLayout {
         }
     }
 
-    /** The row along the bottom of this post's video. */
-    PostVideoBar bar() {
-        return grid.bar;
+    /** What lies over this post's video. */
+    PostVideoControls controls() {
+        return grid.controls;
     }
 
     /** Shows how far the downloads of its pictures and videos are now. */
@@ -173,7 +176,7 @@ final class PostCell extends LinearLayout {
         for (MediaProgressView progress : grid.progress) {
             progress.update();
         }
-        grid.bar.download.update();
+        grid.controls.download.update();
     }
 
     /** Asks for its pictures and videos again. */
@@ -185,7 +188,7 @@ final class PostCell extends LinearLayout {
         if (grid.texture != null) {
             grid.removeView(grid.texture);
             grid.texture = null;
-            grid.bar.stop();
+            grid.controls.stop();
         }
     }
 
@@ -234,9 +237,9 @@ final class PostCell extends LinearLayout {
         private final ImageView[] plays = new ImageView[SHOWN];
         private final MediaProgressView[] progress = new MediaProgressView[SHOWN];
         private final TextView more;
-        // The sound button of a post's only video, the row it is in, and where the feed's player draws the video.
+        // What lies over a post's only video, its sound button in it, and where the feed's player draws the video.
         private final ImageView sound;
-        private final PostVideoBar bar;
+        private final PostVideoControls controls;
         private TextureView texture;
         private final int gap = AndroidUtilities.dp(2);
         private List<MessageObject> media = new ArrayList<>();
@@ -265,13 +268,25 @@ final class PostCell extends LinearLayout {
             more.setGravity(Gravity.CENTER);
             more.setBackgroundColor(0x66000000);
             addView(more);
-            sound = new ImageView(context);
-            sound.setScaleType(ImageView.ScaleType.CENTER);
-            sound.setColorFilter(0xffffffff);
-            sound.setBackground(Theme.createCircleDrawable(AndroidUtilities.dp(32), 0x66000000));
-            sound.setOnClickListener(v -> delegate.toggleMute());
-            bar = new PostVideoBar(context, sound, () -> delegate.retryMedia(PostCell.this));
-            addView(bar);
+            sound = button(context, v -> delegate.toggleMute());
+            ImageView open = button(context, v -> delegate.openMedia(media, 0));
+            open.setImageResource(R.drawable.msg_maxvideo);
+            open.setContentDescription(LocaleController.getString(R.string.AccSwitchToFullscreen));
+            LinearLayout buttons = new LinearLayout(context);
+            buttons.addView(sound, LayoutHelper.createLinear(32, 32));
+            buttons.addView(open, LayoutHelper.createLinear(32, 32, 8, 0, 0, 0));
+            controls = new PostVideoControls(context, buttons, () -> delegate.tapVideo(PostCell.this),
+                    () -> delegate.retryMedia(PostCell.this));
+            addView(controls);
+        }
+
+        private ImageView button(Context context, OnClickListener onClick) {
+            ImageView button = new ImageView(context);
+            button.setScaleType(ImageView.ScaleType.CENTER);
+            button.setColorFilter(0xffffffff);
+            button.setBackground(Theme.createCircleDrawable(AndroidUtilities.dp(32), 0x66000000));
+            button.setOnClickListener(onClick);
+            return button;
         }
 
         void set(List<MessageObject> media) {
@@ -283,15 +298,15 @@ final class PostCell extends LinearLayout {
                 images[i].setVisibility(shown ? VISIBLE : GONE);
                 plays[i].setVisibility(shown && !single && media.get(i).isVideo() ? VISIBLE : GONE);
                 images[i].clearImage();
-                // Under "+3" there is no room for it; a post's only video has its own (see PostVideoBar).
+                // Under "+3" there is no room for it; a post's only video has its own (see PostVideoControls).
                 progress[i].set(shown && !single && (i < SHOWN - 1 || media.size() <= SHOWN) ? PostMedia.idOf(media.get(i)) : 0, media.size() > 1);
                 if (shown) {
                     show(images[i], media.get(i));
                 }
             }
             more.setVisibility(media.size() > SHOWN ? VISIBLE : GONE);
-            bar.setVisibility(single ? VISIBLE : GONE);
-            bar.set(single ? PostMedia.idOf(media.get(0)) : 0);
+            controls.setVisibility(single ? VISIBLE : GONE);
+            controls.set(single ? PostMedia.idOf(media.get(0)) : 0);
             setMuted(delegate.isMuted());
             more.setText("+" + (media.size() - SHOWN + 1));
             requestLayout();
@@ -415,8 +430,7 @@ final class PostCell extends LinearLayout {
                     if (texture != null) {
                         place(texture, left, top, right, bottom);
                     }
-                    int margin = AndroidUtilities.dp(10);
-                    place(bar, left + margin, bottom - margin - AndroidUtilities.dp(PostVideoBar.HEIGHT_DP), right - margin, bottom - margin);
+                    place(controls, left, top, right, bottom);
                 }
             }
         }

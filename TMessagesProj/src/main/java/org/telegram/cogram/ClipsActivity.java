@@ -58,6 +58,9 @@ public class ClipsActivity extends BaseFragment {
 
     private static final int MENU_SOUND = 1;
     private static final int PAGE = 40;
+    // The phone's home gesture begins on this much of the bottom; the video's line is over it, and the texts over that.
+    private static final int GESTURE_DP = 20;
+    private static final int TEXT_DP = GESTURE_DP + PostVideoControls.BOTTOM_DP + 8;
 
     private final PostsActivity feed;
     private final ArrayList<MessageObject> clips;
@@ -71,6 +74,8 @@ public class ClipsActivity extends BaseFragment {
     private VideoPlayer player;
     private ClipView playingView;
     private int current = -1;
+    // The video the user paused, which stays so until another plays.
+    private int pausedId;
     // When the video was asked to play, until its first frame shows; for the log.
     private long playingSince;
     // Where to play once the page shows: first the video opened, then the one left when another page covered it.
@@ -137,7 +142,7 @@ public class ClipsActivity extends BaseFragment {
             @Override
             public boolean dispatchTouchEvent(MotionEvent event) {
                 if (playingView != null) {
-                    playingView.bar.touched();
+                    playingView.controls.touched();
                 }
                 return super.dispatchTouchEvent(event);
             }
@@ -199,7 +204,7 @@ public class ClipsActivity extends BaseFragment {
     /** How far the downloads of the videos in view are. */
     private final Runnable showDownloads = () -> {
         for (int i = 0; listView != null && i < listView.getChildCount(); i++) {
-            ((ClipView) listView.getChildAt(i)).bar.download.update();
+            ((ClipView) listView.getChildAt(i)).controls.download.update();
         }
     };
 
@@ -254,14 +259,30 @@ public class ClipsActivity extends BaseFragment {
         if (at > 0) {
             player.seekTo(at);
         }
-        player.play();
-        playingView.bar.play(player, clip, PostsActivity.isFile(source));
+        if (clip.getId() != pausedId) {
+            pausedId = 0;
+            player.play();
+        }
+        playingView.controls.play(player, clip, PostsActivity.isFile(source));
         if (position + 1 < clips.size()) {
             MessageObject next = clips.get(position + 1);
             getFileLoader().loadFile(next.getDocument(), next, FileLoader.PRIORITY_LOW, 10);
         }
         if (position >= clips.size() - 3) {
             loadMore();
+        }
+    }
+
+    /** The video on the screen was tapped: it pauses, or plays on. */
+    private void tap(ClipView view) {
+        if (player == null || playingView != view) {
+            play(clips.indexOf(view.clip));
+        } else if (player.isPlaying()) {
+            pausedId = view.clip.getId();
+            player.pause();
+        } else {
+            pausedId = 0;
+            player.play();
         }
     }
 
@@ -282,7 +303,7 @@ public class ClipsActivity extends BaseFragment {
         }
         if (playingView != null) {
             playingView.detachTexture();
-            playingView.bar.stop();
+            playingView.controls.stop();
             playingView = null;
         }
         current = -1;
@@ -368,7 +389,7 @@ public class ClipsActivity extends BaseFragment {
         final TextView name;
         final TextView text;
         final TextView comments;
-        final PostVideoBar bar;
+        final PostVideoControls controls;
         TextureView texture;
         MessageObject clip;
 
@@ -380,7 +401,7 @@ public class ClipsActivity extends BaseFragment {
             preview = new BackupImageView(context);
             video.addView(preview, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
 
-            bar = new PostVideoBar(context, null, () -> {
+            controls = new PostVideoControls(context, null, () -> tap(this), () -> {
                 int position = clips.indexOf(clip);
                 if (position == current) {
                     stop();
@@ -392,6 +413,9 @@ public class ClipsActivity extends BaseFragment {
             View shade = new View(context);
             shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, new int[]{0x99000000, 0}));
             addView(shade, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 200, Gravity.BOTTOM));
+            // Under the page's own bar, and over where the phone's home gesture begins.
+            controls.setPadding(0, AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight(), 0, AndroidUtilities.dp(GESTURE_DP));
+            addView(controls, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
 
             LinearLayout side = new LinearLayout(context);
             side.setOrientation(LinearLayout.VERTICAL);
@@ -412,7 +436,7 @@ public class ClipsActivity extends BaseFragment {
             more.setColorFilter(Color.WHITE);
             more.setScaleType(ImageView.ScaleType.CENTER);
             side.addView(more, LayoutHelper.createLinear(48, 48));
-            addView(side, LayoutHelper.createFrame(56, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM | Gravity.RIGHT, 0, 0, 4, 56));
+            addView(side, LayoutHelper.createFrame(56, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM | Gravity.RIGHT, 0, 0, 4, TEXT_DP));
 
             LinearLayout bottom = new LinearLayout(context);
             bottom.setOrientation(LinearLayout.VERTICAL);
@@ -422,19 +446,8 @@ public class ClipsActivity extends BaseFragment {
             text.setMaxLines(2);
             text.setEllipsize(TextUtils.TruncateAt.END);
             bottom.addView(text, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
-            addView(bottom, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM, 14, 0, 72, 56));
+            addView(bottom, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM, 14, 0, 72, TEXT_DP));
 
-            addView(bar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, PostVideoBar.HEIGHT_DP, Gravity.BOTTOM, 10, 0, 10, 10));
-
-            setOnClickListener(v -> {
-                if (player != null && playingView == this) {
-                    if (player.isPlaying()) {
-                        player.pause();
-                    } else {
-                        player.play();
-                    }
-                }
-            });
             avatar.setOnClickListener(v -> {
                 android.os.Bundle args = new android.os.Bundle();
                 args.putLong("user_id", clip.getFromChatId());
@@ -491,7 +504,7 @@ public class ClipsActivity extends BaseFragment {
             text.setVisibility(TextUtils.isEmpty(clip.caption) ? GONE : VISIBLE);
             TLRPC.MessageReplies replies = clip.messageOwner.replies;
             comments.setText(replies != null && replies.replies > 0 ? String.valueOf(replies.replies) : "");
-            bar.set(document.id);
+            controls.set(document.id);
         }
 
         TextureView attachTexture() {

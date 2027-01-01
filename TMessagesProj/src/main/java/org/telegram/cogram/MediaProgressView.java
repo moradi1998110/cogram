@@ -13,7 +13,7 @@ import org.telegram.messenger.R;
 
 /**
  * How far the download of a post's picture or video is: a ring with how much of it is here, in the middle of what it
- * lies over, or only as wide as its words beside a video's seek bar (see PostVideoBar). One that failed says so, and
+ * lies over, or only as wide as its words over a video's line (see PostVideoControls). One that failed says so, and
  * is asked for again when tapped.
  */
 final class MediaProgressView extends View {

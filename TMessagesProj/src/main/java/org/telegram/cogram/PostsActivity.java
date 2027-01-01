@@ -217,7 +217,13 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         storiesCell.setProgressToCollapse(0f, false);
 
         getMessagesController().putChat(Posts.feedChat(), false);
-        listView = new RecyclerListView(context);
+        listView = new RecyclerListView(context) {
+            // The posts take their own touches; the list would end a button's press before its tap.
+            @Override
+            protected boolean allowSelectChildAtPosition(float x, float y) {
+                return false;
+            }
+        };
         layoutManager = new LinearLayoutManager(context, LinearLayoutManager.VERTICAL, false);
         listView.setLayoutManager(layoutManager);
         listView.setVerticalScrollBarEnabled(false);
@@ -252,7 +258,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
             @Override
             public boolean dispatchTouchEvent(android.view.MotionEvent event) {
                 if (playingCell != null) {
-                    playingCell.bar().touched();
+                    playingCell.controls().touched();
                 }
                 int action = event.getActionMasked();
                 if (action == android.view.MotionEvent.ACTION_DOWN) {
@@ -414,6 +420,9 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
     private int lastPlayed;
     private int returning;
 
+    // The video the user paused, which stays so until another plays or it opens on a whole screen.
+    private int pausedId;
+
     private final Runnable checkPlayer = this::checkPlayer;
 
     /**
@@ -457,6 +466,10 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                 AndroidUtilities.runOnUIThread(checkPlayer, COVER_MS);
             }
             return;
+        }
+        // The same video in another card, as the feed loads again, stays paused.
+        if (playing != null && (best == null || best.video().getId() != playing.getId())) {
+            pausedId = 0;
         }
         stopPlayer();
         if (best != null) {
@@ -520,8 +533,10 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         if (position > 0) {
             player.seekTo(position);
         }
-        player.play();
-        cell.bar().play(player, video, isFile(source));
+        if (video.getId() != pausedId) {
+            player.play();
+        }
+        cell.controls().play(player, video, isFile(source));
         AndroidUtilities.runOnUIThread(checkPlayer, COVER_MS);
     }
 
@@ -1131,6 +1146,19 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         }
 
         @Override
+        public void tapVideo(PostCell cell) {
+            if (cell != playingCell || player == null) {
+                openMedia(Collections.singletonList(cell.video()), 0);
+            } else if (player.isPlaying()) {
+                pausedId = playing.getId();
+                player.pause();
+            } else {
+                pausedId = 0;
+                player.play();
+            }
+        }
+
+        @Override
         public void toggleMute() {
             boolean muted = !isMuted();
             MessagesController.getGlobalMainSettings().edit().putBoolean(PREFERENCE_MUTED, muted).apply();
@@ -1171,6 +1199,7 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
         if (from != null && from == playing && player != null) {
             positions.put(from.getId(), player.getCurrentPosition());
         }
+        pausedId = 0;
         presentFragment(new ClipsActivity(this, clips, Math.max(0, clips.indexOf(from))));
     }
 
