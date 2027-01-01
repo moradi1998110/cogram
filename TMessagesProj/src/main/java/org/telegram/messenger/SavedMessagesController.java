@@ -1166,6 +1166,7 @@ public class SavedMessagesController {
         req.offset_date = Integer.MAX_VALUE;
         req.add_offset = -1;
         ConnectionsManager.getInstance(currentAccount).sendRequest(req, (res, err) -> AndroidUtilities.runOnUIThread(() -> {
+            boolean hasMessages = false;
             if (res instanceof TLRPC.messages_Messages) {
                 TLRPC.messages_Messages r = (TLRPC.messages_Messages) res;
                 int count = r.messages.size();
@@ -1177,7 +1178,7 @@ public class SavedMessagesController {
                 MessagesController.getInstance(currentAccount).putChats(r.chats, false);
                 MessagesStorage.getInstance(currentAccount).putUsersAndChats(r.users, r.chats, true, true);
 
-                boolean hasMessages = count > 0;
+                hasMessages = count > 0;
                 if (count > 0) {
                     if (!updatedDialogCount(did, count, true)) {
                         if (!r.messages.isEmpty()) {
@@ -1191,13 +1192,14 @@ public class SavedMessagesController {
                         update();
                     }
                 }
+            }
 
-                ArrayList<Utilities.Callback<Boolean>> callbacks = checkMessagesCallbacks.get(did);
-                checkMessagesCallbacks.remove(did);
-                if (callbacks != null) {
-                    for (int i = 0; i < callbacks.size(); ++i) {
-                        callbacks.get(i).run(hasMessages);
-                    }
+            // Phogram: also after an error, which its server always answers here: the callbacks hold the chat's screen.
+            ArrayList<Utilities.Callback<Boolean>> callbacks = checkMessagesCallbacks.get(did);
+            checkMessagesCallbacks.remove(did);
+            if (callbacks != null) {
+                for (int i = 0; i < callbacks.size(); ++i) {
+                    callbacks.get(i).run(hasMessages);
                 }
             }
         }));
