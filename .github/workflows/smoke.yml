@@ -2,6 +2,12 @@ name: Smoke test
 
 on:
   workflow_dispatch:
+    inputs:
+      check:
+        description: What to do on the emulator
+        type: choice
+        options: [smoke, memory]
+        default: smoke
   push:
     tags:
       - 'v*'
@@ -145,7 +151,7 @@ jobs:
           ram-size: 4096M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: bash .github/scripts/smoke.sh
+          script: bash .github/scripts/${{ inputs.check == 'memory' && 'memory' || 'smoke' }}.sh
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
