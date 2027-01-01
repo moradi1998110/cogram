@@ -8,7 +8,6 @@ import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.SystemClock;
-import android.util.TypedValue;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -16,14 +15,12 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.widget.FrameLayout;
-import android.widget.TextView;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.R;
 import org.telegram.messenger.video.VideoPlayerRewinder;
-import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.SeekSpeedDrawable;
 import org.telegram.ui.Components.VideoPlayer;
@@ -47,7 +44,6 @@ final class PostVideoControls extends FrameLayout {
 
     final MediaProgressView download;
     private final Track track;
-    private final TextView time;
     private final StayAwake awake = new StayAwake();
     private final Runnable onTap;
     private final GestureDetector gestures;
@@ -62,6 +58,10 @@ final class PostVideoControls extends FrameLayout {
     };
     private final Drawable playIcon;
     private final Paint ground = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint timePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    // Where the finger on the line is, as "0:42 / 3:05"; null while none is. Drawn, as a view's new text would lay the
+    // whole feed out again at each move.
+    private String time;
     private VideoPlayer player;
     private MessageObject video;
     // The whole file is here.
@@ -87,16 +87,10 @@ final class PostVideoControls extends FrameLayout {
         download = new MediaProgressView(context, true, onRetry);
         addView(download, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT,
                 Gravity.BOTTOM | (rtl ? Gravity.RIGHT : Gravity.LEFT), 10, 0, 10, BOTTOM_DP - ROW_DP));
-        time = new TextView(context);
-        time.setTextColor(0xffffffff);
-        time.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-        time.setTypeface(AndroidUtilities.bold());
-        time.setGravity(Gravity.CENTER);
-        time.setPadding(AndroidUtilities.dp(10), 0, AndroidUtilities.dp(10), 0);
-        time.setBackground(Theme.createRoundRectDrawable(AndroidUtilities.dp(14), 0x99000000));
-        time.setVisibility(GONE);
-        addView(time, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, 28, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL,
-                0, 0, 0, BOTTOM_DP - ROW_DP + 4));
+        timePaint.setColor(0xffffffff);
+        timePaint.setTextSize(AndroidUtilities.dp(14));
+        timePaint.setTypeface(AndroidUtilities.bold());
+        timePaint.setTextAlign(Paint.Align.CENTER);
         gestures = new GestureDetector(context, new GestureDetector.SimpleOnGestureListener() {
             @Override
             public boolean onDown(MotionEvent event) {
@@ -148,6 +142,11 @@ final class PostVideoControls extends FrameLayout {
         video = null;
         setPaused(false);
         setKeepScreenOn(false);
+    }
+
+    /** A finger on it seeks or changes the speed, so its moves are not the page's. */
+    boolean isHeld() {
+        return track.touching || rewinder.rewinding;
     }
 
     /** The page was touched: somebody watches. */
@@ -220,7 +219,7 @@ final class PostVideoControls extends FrameLayout {
         return true;
     }
 
-    /** The marks of a paused video and of its speed, under the line and the buttons. */
+    /** The marks of a paused video and of its speed, and the time over the line. */
     @Override
     protected void onDraw(Canvas canvas) {
         if (paused) {
@@ -235,6 +234,14 @@ final class PostVideoControls extends FrameLayout {
         if (speed != null && speed.isShown()) {
             speed.setBounds(0, getPaddingTop(), getWidth(), getHeight());
             speed.draw(canvas);
+        }
+        if (time != null) {
+            float x = getWidth() / 2f;
+            float y = getHeight() - getPaddingBottom() - AndroidUtilities.dp((BOTTOM_DP * 2 - ROW_DP) / 2f);
+            float halfWidth = timePaint.measureText(time) / 2 + AndroidUtilities.dp(10);
+            float halfHeight = AndroidUtilities.dp(14);
+            canvas.drawRoundRect(x - halfWidth, y - halfHeight, x + halfWidth, y + halfHeight, halfHeight, halfHeight, ground);
+            canvas.drawText(time, x, y - (timePaint.ascent() + timePaint.descent()) / 2, timePaint);
         }
     }
 
@@ -267,7 +274,8 @@ final class PostVideoControls extends FrameLayout {
         /** The finger on it, if any, no longer moves the video. */
         void letGo() {
             touching = false;
-            time.setVisibility(GONE);
+            time = null;
+            PostVideoControls.this.invalidate();
             invalidate();
         }
 
@@ -280,7 +288,8 @@ final class PostVideoControls extends FrameLayout {
 
         private void tellTime() {
             long duration = duration();
-            time.setText(AndroidUtilities.formatShortDuration((int) (played * duration / 1000), (int) (duration / 1000)));
+            time = AndroidUtilities.formatShortDuration((int) (played * duration / 1000), (int) (duration / 1000));
+            PostVideoControls.this.invalidate();
         }
 
         @Override
@@ -321,7 +330,6 @@ final class PostVideoControls extends FrameLayout {
                 dragging = false;
                 touching = true;
                 tellTime();
-                time.setVisibility(VISIBLE);
                 getParent().requestDisallowInterceptTouchEvent(true);
                 invalidate();
             } else if (touching && action == MotionEvent.ACTION_MOVE) {

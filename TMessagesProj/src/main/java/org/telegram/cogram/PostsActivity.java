@@ -60,6 +60,7 @@ import org.telegram.ui.Stories.DialogStoriesCell;
 import org.telegram.ui.Stories.recorder.StoryRecorder;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 
@@ -264,7 +265,8 @@ public class PostsActivity extends BaseFragment implements MainTabsActivity.TabF
                 if (action == android.view.MotionEvent.ACTION_DOWN) {
                     startY = event.getY();
                     pulled = false;
-                } else if (action == android.view.MotionEvent.ACTION_MOVE && !refreshing && query == null && !listView.canScrollVertically(-1)) {
+                } else if (action == android.view.MotionEvent.ACTION_MOVE && !refreshing && query == null && !listView.canScrollVertically(-1)
+                        && (playingCell == null || !playingCell.controls().isHeld())) {
                     float pull = Math.max(0, event.getY() - startY);
                     pulled = pull > AndroidUtilities.dp(PULL_DP);
                     refreshView.setVisibility(pull > 0 ? View.VISIBLE : View.GONE);
