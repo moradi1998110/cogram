@@ -4,6 +4,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.SharedConfig;
+import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.INavigationLayout;
 import org.telegram.ui.LaunchActivity;
 
@@ -16,19 +19,21 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Tells the log when the screen stops answering: the main thread is asked every second to answer, and one that has not
  * after two seconds is caught where it waits, as class and method names only, so the line holds nothing anyone wrote.
  * It is written at once, since a frozen app is often closed before it would recover. A screen change that never ends,
- * which keeps every touch from reaching the page, is told too.
+ * which keeps every touch from reaching the page, is told too, with when it ended.
  */
 public final class UiWatchdog implements Runnable {
 
     private static final long CHECK_MS = 1_000;
     private static final long STALL_MS = 2_000;
     private static final long TRANSITION_MS = 3_000;
+    private static final long FOLLOW_MS = 100;
     private static final int FRAMES = 16;
     // A run that stalls again and again would otherwise fill the log, which keeps its last lines only.
     private static final int MAX_REPORTS = 20;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile long answered = SystemClock.uptimeMillis();
+    // When the screen change followed was first seen; 0 when none is.
     private long transitionSince;
     private boolean transitionTold;
     // Counted from both threads.
@@ -60,24 +65,43 @@ public final class UiWatchdog implements Runnable {
         }
     }
 
-    /** On the main thread: it answers, and looks at whether a screen change keeps going. */
+    /** On the main thread: it answers, and follows a screen change it finds going on. */
     private void answer() {
-        long now = SystemClock.uptimeMillis();
-        answered = now;
-        LaunchActivity activity = LaunchActivity.instance;
-        INavigationLayout layout = activity == null ? null : activity.getActionBarLayout();
-        if (layout == null || !layout.isTransitionAnimationInProgress()) {
+        answered = SystemClock.uptimeMillis();
+        if (transitionSince == 0 && isScreenChanging()) {
+            transitionSince = answered;
+            main.postDelayed(this::followTransition, FOLLOW_MS);
+        }
+    }
+
+    /** Looks often until the change ended, so that two short ones are not taken for a long one. */
+    private void followTransition() {
+        long lasted = SystemClock.uptimeMillis() - transitionSince;
+        if (!isScreenChanging()) {
+            if (transitionTold) {
+                LockLog.event("ui: that screen change ended after " + lasted + " ms");
+            }
             transitionSince = 0;
             transitionTold = false;
             return;
         }
-        if (transitionSince == 0) {
-            transitionSince = now;
-        } else if (!transitionTold && now - transitionSince >= TRANSITION_MS) {
+        if (!transitionTold && lasted >= TRANSITION_MS) {
             transitionTold = true;
             reports.incrementAndGet();
-            LockLog.event("ui: a screen change has not ended for " + (now - transitionSince) / 1000 + " s, touches wait for it");
+            BaseFragment page = LaunchActivity.getLastFragment();
+            LockLog.event("ui: a screen change has not ended for " + lasted + " ms, touches wait for it; page "
+                    + (page == null ? "none" : page.getClass().getSimpleName()) + ", app "
+                    + (ApplicationLoader.mainInterfacePaused ? "in the background" : "on the screen")
+                    + (SharedConfig.appLocked ? ", locked" : ""));
         }
+        // Once told only its end matters, which may never come.
+        main.postDelayed(this::followTransition, transitionTold ? CHECK_MS : FOLLOW_MS);
+    }
+
+    private static boolean isScreenChanging() {
+        LaunchActivity activity = LaunchActivity.instance;
+        INavigationLayout layout = activity == null ? null : activity.getActionBarLayout();
+        return layout != null && layout.isTransitionAnimationInProgress();
     }
 
     /** The main thread did not answer: where it is, then, once it answers again, for how long. */

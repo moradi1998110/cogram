@@ -358,6 +358,7 @@ public abstract class BaseFragment {
                     FileLog.e(e);
                 }
             }
+            org.telegram.cogram.ClosedScreens.viewDropped(this, fragmentView);
             fragmentView = null;
         }
         if (actionBar != null) {
@@ -510,6 +511,7 @@ public abstract class BaseFragment {
         getConnectionsManager().cancelRequestsForGuid(classGuid);
         getMessagesStorage().cancelTasksForGuid(classGuid);
         isFinished = true;
+        org.telegram.cogram.ClosedScreens.closed(this);
         if (actionBar != null) {
             actionBar.setEnabled(false);
         }

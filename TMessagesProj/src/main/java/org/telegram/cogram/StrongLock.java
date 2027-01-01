@@ -342,6 +342,7 @@ public final class StrongLock {
         } else {
             LockLog.event("check: the chat list holds no dialogs or last messages");
         }
+        ClosedScreens.tell();
     }
 
     /**
