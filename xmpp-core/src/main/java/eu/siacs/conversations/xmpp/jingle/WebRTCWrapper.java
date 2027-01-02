@@ -40,6 +40,7 @@ import org.webrtc.MediaStream;
 import org.webrtc.MediaStreamTrack;
 import org.webrtc.PeerConnection;
 import org.webrtc.PeerConnectionFactory;
+import org.webrtc.RTCStats;
 import org.webrtc.RtpReceiver;
 import org.webrtc.RtpTransceiver;
 import org.webrtc.SdpObserver;
@@ -111,6 +112,9 @@ public class WebRTCWrapper {
                 public void onConnectionChange(final PeerConnection.PeerConnectionState state) {
                     stateHistory.add(state);
                     Log.d(Config.LOGTAG, "onConnectionChange(" + state + ")");
+                    if (state == PeerConnection.PeerConnectionState.CONNECTED) {
+                        logSrtpCipher();
+                    }
                     eventCallback.onConnectionChange(state);
                 }
 
@@ -221,6 +225,24 @@ public class WebRTCWrapper {
 
     WebRTCWrapper(final EventCallback eventCallback) {
         this.eventCallback = eventCallback;
+    }
+
+    /** Phogram: logs which cipher the call's media settled on. Its name only, never a key. */
+    private void logSrtpCipher() {
+        final PeerConnection peerConnection = this.peerConnection;
+        if (peerConnection == null) {
+            return;
+        }
+        peerConnection.getStats(
+                report -> {
+                    for (final RTCStats stats : report.getStatsMap().values()) {
+                        if ("transport".equals(stats.getType())) {
+                            Log.d(
+                                    Config.LOGTAG,
+                                    "call media cipher: " + stats.getMembers().get("srtpCipher"));
+                        }
+                    }
+                });
     }
 
     private static void dispose(final PeerConnection peerConnection) {

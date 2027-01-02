@@ -34,6 +34,7 @@ public class XmppAxolotlMessage {
     private static final String KEYTYPE = "AES";
     private static final String CIPHERMODE = "AES/GCM/NoPadding";
     private static final String PROVIDER = "BC";
+    private static final int AUTH_TAG_BYTES = 16;
     private final List<XmppAxolotlSession.AxolotlKey> keys;
     private final Jid from;
     private final int sourceDeviceId;
@@ -90,11 +91,15 @@ public class XmppAxolotlMessage {
     }
 
     XmppAxolotlMessage(Jid from, int sourceDeviceId) {
+        this(from, sourceDeviceId, 16);
+    }
+
+    XmppAxolotlMessage(Jid from, int sourceDeviceId, int keyBytes) {
         this.from = from;
         this.sourceDeviceId = sourceDeviceId;
         this.keys = new ArrayList<>();
         this.iv = generateIv();
-        this.innerKey = generateKey();
+        this.innerKey = generateKey(keyBytes);
     }
 
     public static int parseSourceId(final Element axolotlMessage) throws IllegalArgumentException {
@@ -121,10 +126,10 @@ public class XmppAxolotlMessage {
         }
     }
 
-    private static byte[] generateKey() {
+    private static byte[] generateKey(final int keyBytes) {
         try {
             KeyGenerator generator = KeyGenerator.getInstance(KEYTYPE);
-            generator.init(128);
+            generator.init(keyBytes * 8);
             return generator.generateKey().getEncoded();
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
@@ -173,10 +178,15 @@ public class XmppAxolotlMessage {
                                     ? getPaddedBytes(plaintext)
                                     : plaintext.getBytes());
             if (Config.PUT_AUTH_TAG_INTO_KEY && this.ciphertext != null) {
-                this.authtagPlusInnerKey = new byte[16 + 16];
-                byte[] ciphertext = new byte[this.ciphertext.length - 16];
+                this.authtagPlusInnerKey = new byte[this.innerKey.length + AUTH_TAG_BYTES];
+                byte[] ciphertext = new byte[this.ciphertext.length - AUTH_TAG_BYTES];
                 System.arraycopy(this.ciphertext, 0, ciphertext, 0, ciphertext.length);
-                System.arraycopy(this.ciphertext, ciphertext.length, authtagPlusInnerKey, 16, 16);
+                System.arraycopy(
+                        this.ciphertext,
+                        ciphertext.length,
+                        authtagPlusInnerKey,
+                        this.innerKey.length,
+                        AUTH_TAG_BYTES);
                 System.arraycopy(this.innerKey, 0, authtagPlusInnerKey, 0, this.innerKey.length);
                 this.ciphertext = ciphertext;
             }
@@ -294,11 +304,15 @@ public class XmppAxolotlMessage {
                         "Key did not contain auth tag. Sender needs to update their OMEMO"
                                 + " client");
             }
-            final int authTagLength = key.length - 16;
-            byte[] newCipherText = new byte[key.length - 16 + ciphertext.length];
-            byte[] newKey = new byte[16];
+            // The key comes first, 128 or 256 bits long, and the auth tag after it.
+            final int keyLength = key.length - AUTH_TAG_BYTES;
+            if (keyLength != 16 && keyLength != 32) {
+                throw new CryptoFailedException("Unexpected key length " + keyLength);
+            }
+            byte[] newCipherText = new byte[ciphertext.length + AUTH_TAG_BYTES];
+            byte[] newKey = new byte[keyLength];
             System.arraycopy(ciphertext, 0, newCipherText, 0, ciphertext.length);
-            System.arraycopy(key, 16, newCipherText, ciphertext.length, authTagLength);
+            System.arraycopy(key, keyLength, newCipherText, ciphertext.length, AUTH_TAG_BYTES);
             System.arraycopy(key, 0, newKey, 0, newKey.length);
             ciphertext = newCipherText;
 
