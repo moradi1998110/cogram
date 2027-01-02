@@ -617,6 +617,7 @@ public class MapsActivity extends BaseFragment implements MainTabsActivity.TabFr
         contentView.addView(searchBar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, SEARCH_BAR_HEIGHT, Gravity.BOTTOM,
                 LocaleController.isRTL ? MapTools.END_MARGIN : MapTools.START_MARGIN, 0, LocaleController.isRTL ? MapTools.START_MARGIN : MapTools.END_MARGIN, 0));
         // As in Telegram's chat header: "my location" round at the line's start, the layers and the tools at its end.
+        if (tools != null) tools.release();
         tools = new MapTools(this, contentView, () -> {
             updateSearchBar();
             updateLayout();
@@ -1731,6 +1732,7 @@ public class MapsActivity extends BaseFragment implements MainTabsActivity.TabFr
         AndroidUtilities.cancelRunOnUIThread(createMapEngine);
         // A trip still going ends with the page: its notification and small window leave too.
         if (routeUi != null) routeUi.release();
+        if (tools != null) tools.release();
         if (mapEngine != null) {
             mapEngine.onDestroy();
             mapEngine = null;

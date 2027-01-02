@@ -59,6 +59,7 @@ public final class MapTools {
     private final ImageView toolsButton;
     private final View center;
     private final MeasureBar measureBar;
+    private final Runnable drawingsChanged = this::showDrawings;
 
     private MapEngine engine;
     /** What is being drawn: a landmark, a line, an area; null when nothing is. */
@@ -128,8 +129,13 @@ public final class MapTools {
         });
         measureBar.setVisibility(View.GONE);
         container.addView(measureBar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 48, Gravity.BOTTOM, 12, 0, 12, 0));
-        DrawingsStore.get().addListener(this::showDrawings);
+        DrawingsStore.get().addListener(drawingsChanged);
         updateColors();
+    }
+
+    /** The page goes or is built again: the drawings' store, which outlives it, lets go of it. */
+    public void release() {
+        DrawingsStore.get().removeListener(drawingsChanged);
     }
 
     public void setEngine(MapEngine engine) {
