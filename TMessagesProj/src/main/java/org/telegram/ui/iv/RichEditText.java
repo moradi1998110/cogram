@@ -7,7 +7,9 @@ import android.os.Build;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.Layout;
+import android.text.Selection;
 import android.text.SpannableString;
+import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.TextWatcher;
@@ -200,14 +202,8 @@ public class RichEditText extends EditTextCaption {
                     listener.onTextChanged(RichEditText.this, s);
                     return;
                 }
-                boolean hadNewline = false;
                 ignoreTextChange = true;
-                for (int i = s.length() - 1; i >= 0; i--) {
-                    if (s.charAt(i) == '\n') {
-                        s.delete(i, i + 1);
-                        hadNewline = true;
-                    }
-                }
+                final boolean hadNewline = removeNewlines(s);
                 ignoreTextChange = false;
                 if (hadNewline) {
                     listener.onEnterPressed(RichEditText.this);
@@ -218,6 +214,37 @@ public class RichEditText extends EditTextCaption {
         });
 
         updateColors();
+    }
+
+    /**
+     * Phogram: each change of the field's text lays the whole of it out again, so the newlines of a long paste, taken
+     * out one by one, froze the app. They leave a copy instead, which then takes the text's place in one change.
+     */
+    private static boolean removeNewlines(Editable s) {
+        final int last = TextUtils.lastIndexOf(s, '\n');
+        if (last < 0) return false;
+        if (TextUtils.indexOf(s, '\n') == last) {
+            s.delete(last, last + 1);
+            return true;
+        }
+        final SpannableStringBuilder joined = new SpannableStringBuilder(s);
+        int cursor = Selection.getSelectionEnd(s);
+        for (int i = last; i >= 0; i--) {
+            if (joined.charAt(i) == '\n') {
+                joined.delete(i, i + 1);
+                if (i < cursor) cursor--;
+            }
+        }
+        s.replace(0, s.length(), joined);
+        // The styles the change kept in the text may have moved with it.
+        for (Object span : joined.getSpans(0, joined.length(), Object.class)) {
+            final int start = joined.getSpanStart(span), end = joined.getSpanEnd(span);
+            if (s.getSpanStart(span) != start || s.getSpanEnd(span) != end) {
+                s.setSpan(span, start, end, joined.getSpanFlags(span));
+            }
+        }
+        if (cursor >= 0) Selection.setSelection(s, cursor);
+        return true;
     }
 
     @Override
