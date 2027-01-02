@@ -116,4 +116,29 @@ done
 adb shell settings put global always_finish_activities 0
 picture 5-remade
 dump 4-remade
+
+# The map opened in its tab, and the app left with Back and opened again each time.
+for _ in 1 2 3; do
+  shows 'text="Chats"' || start_app
+  adb shell input tap 224 612
+  sleep 10
+  picture 6-maps
+  adb shell input tap 32 612
+  sleep 2
+  back
+  start_app
+done
+dump 5-maps
+
+# The page made again by the system with the map open: the app leaves a change of the font's size to it.
+adb logcat -b events -c
+for scale in 1.15 1.0 1.15; do
+  adb shell input tap 224 612
+  sleep 10
+  adb shell settings put system font_scale "$scale"
+  sleep 10
+done
+step "made again with the map open: $(adb logcat -d -b events | grep -c "wm_relaunch.*$PACKAGE") of 3"
+picture 7-maps-remade
+dump 6-maps-remade
 adb logcat -d -b crash > "$OUT/crash.txt" || true
